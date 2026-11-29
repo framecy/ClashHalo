@@ -681,6 +681,21 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
     var tunLossWindow = TunLossWindow()
     /// 内核退出恢复去抖（见 `scheduleKernelExitRecovery`）。
     var kernelExitRecoveryInFlight = false
+    /// 1 s 一次的内核存亡探针。root 内核退出没有 XPC 事件（见 `KernelProcessProbe`），
+    /// 靠这个定时器把「内核已死」从 3 s 级探测提前到 1 s 级。
+    var kernelLivenessTimer: Timer?
+    /// 上一次在进程表里看到的本应用内核 pid；nil 表示「还没起来/已确认退出」。
+    var lastObservedKernelPID: Int32?
+    /// 撤回旧静态路由后复核发现有对端网段失去承载 —— 需要用户点一下「重建 Tailscale 路由」。
+    ///
+    /// 为什么不能只记日志：tailscaled 只在 Reconfig 时装路由，外部删掉后不会
+    /// 自愈（1.6.0 附录实测），而这条前缀背后是整条 tailnet。用户不该靠读
+    /// 日志才知道 100.x 为什么不通。
+    @Published var peerRoutingNeedsReplay = false
+    /// 手动重建 Tailscale 路由进行中（UI 据此禁用按钮）。
+    @Published var replayingPeerRouting = false
+    /// 无人承载的前缀 → 连续未恢复轮数（`RouteAuditPolicy.escalateMissing`）。
+    var peerMissingRounds: [String: Int] = [:]
     /// 旧版本静态绕行路由是否已确认撤回（本进程内）。
     ///
     /// 只有 Helper 明确应答成功才置真；拒绝或不可达都保留假值并按退避重试，
@@ -942,6 +957,12 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
             self.logKernel(text)
             self.scheduleKernelExitRecovery()
         }
+        // 引擎层的整份 reload 也会拆 utun；把「重建窗口」声明给它，而不是让
+        // 每个调用点各自记得先开免签。
+        engine.onWillReload = { [weak self] in
+            self?.tunLossWindow.expectDisruption(for: 30, at: Date())
+        }
+        startKernelLivenessWatch()
         XPCManager.shared.onLog = { [weak self] msg in
             Task { @MainActor in self?.logKernel(msg) }
         }
@@ -1062,7 +1083,7 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
                 // 劫持 ts.net。这里必须确定性重载，不能靠 api.reachable——它在
                 // 本次探测之前是初始化值，正是上面这段被跳过的地方。
                 if tailnetReport.configChanged {
-                    do { try await api.reloadConfig(path: engine.configFilePath) }
+                    do { try await reloadConfigExpectingTUNWindow(engine.configFilePath) }
                     catch { logKernel("按清理后配置重载内核失败：\(error.localizedDescription)") }
                 }
             } else if store.profiles.isEmpty {
@@ -1177,6 +1198,50 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
             self.kernelExitRecoveryInFlight = false
             await self.reconnect()
         }
+    }
+
+    /// 1 s 内核存亡探针（事件源，不是轮询业务状态）。
+    ///
+    /// 为什么需要它：root 内核退出时 Helper 只写自己的日志，App 拿不到
+    /// terminationHandler；原来的发现路径是 3 s 一次的连接快照（失败两次才
+    /// 重连）或配置刷新。2026-09-16 现场内核在 06:22:03 消失，直到 06:22:32
+    /// 的 30 s 巡检才有人处理，而系统 DNS 仍是 `198.18.0.0` —— 53 s 的解析黑洞。
+    ///
+    /// 放在 `.common` 模式：默认模式下只要用户在拖窗口/开菜单，定时器就会被
+    /// 挂起，而这恰好是用户最可能注意到"网断了"的时刻。
+    func startKernelLivenessWatch() {
+        guard kernelLivenessTimer == nil else { return }
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.checkKernelLiveness() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        kernelLivenessTimer = timer
+        logKernel("内核存亡探针启动：1 s 进程表检查（root 内核退出不再等 3 s 刷新）")
+    }
+
+    func stopKernelLivenessWatch() {
+        kernelLivenessTimer?.invalidate()
+        kernelLivenessTimer = nil
+        lastObservedKernelPID = nil
+    }
+
+    /// 只做「从见过到没见过」的状态迁移；从没启动过内核时不触发。
+    ///
+    /// 不能只看 `pid == nil` 就重连：App 启动、内核切换、TUN 重建的正常窗口里
+    /// 进程本来就不存在，那样会把自己变成重连风暴的源头。
+    private func checkKernelLiveness() {
+        guard !sleeping, !engine.isBusy else { return }
+        if let pid = KernelProcessProbe.pid() {
+            lastObservedKernelPID = pid
+            return
+        }
+        guard let last = lastObservedKernelPID else { return }
+        lastObservedKernelPID = nil
+        logKernel("内核进程已消失（pid \(last)，1 s 存亡探针）——立即回滚 DNS 并重连")
+        // 内核已确认不在，系统 DNS 若还指着 fake-ip 网关就是纯黑洞；这里不依赖
+        // `reconnect()` 的 wasReachable 门（App 状态可能先一步变成不可达）。
+        Task { await self.restoreTunnelDNS() }
+        scheduleKernelExitRecovery()
     }
 
     func reconnect() async {
@@ -2556,7 +2621,7 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
         for w in repairWarnings { logKernel("网关自愈：\(w)") }
         engine.setTopLevelScalars(repairPatch)
         do {
-            try await api.reloadConfig(path: engine.configFilePath)
+            try await reloadConfigExpectingTUNWindow(engine.configFilePath)
             await refreshConfigs()
         } catch {
             logKernel("网关配置恢复失败：\(error.localizedDescription)")
@@ -2672,7 +2737,10 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
                 engine.isBusy = false
                 tunAutoTeardownInFlight = false
             }
-            logKernel("TUN 接口已连续缺失 \(Int(seconds))s 且内核仍可达（可能与其他 utun 服务并存导致冲突），正在自动关闭...")
+            // 归因只写已经证实的事实：连续缺失超过窗口、且内核 API 仍可达。
+            // 旧文案「可能与其他 utun 服务并存导致冲突」是猜测，现场报告里它
+            // 误导了整轮排查（真正原因是整份重载拆了接口，或内核已死）。
+            logKernel("TUN 接口已连续缺失 \(Int(seconds))s 且内核仍可达，重载/重建免签窗口已排除，正在自动关闭...")
             // Both teardown sites must feed the flap breaker, or a flap driven by
             // this 30 s probe alone never counts and the loop runs forever.
             // `noteTunInterfaceTeardown` emits its own terminal toast when it
@@ -2797,7 +2865,7 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
         showToast("正在重载配置…")
         persistTunStateForReload()    // preserve running TUN *and its pinned device* across the reload
         do {
-            try await api.reloadConfig(path: engine.configFilePath)
+            try await reloadConfigExpectingTUNWindow(engine.configFilePath)
             await refreshConfigs()
             await refreshProxies()
             await refreshRules()
@@ -2861,7 +2929,7 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
 
         persistTunStateForReload()
         do {
-            try await api.reloadConfig(path: path)
+            try await reloadConfigExpectingTUNWindow(path)
             await refreshConfigs()
             await refreshProxies()
             await refreshRules()

@@ -61,3 +61,50 @@ enum KernelRSS {
         }
     }
 }
+
+// MARK: - Kernel liveness
+//
+// Root kernels report their exit to the helper's log, not to the app: the XPC
+// protocol has no state method (`HelperProtocol`), and adding one would force
+// a `kSharedHelperVersion` bump plus a user-authorized helper upgrade just to
+// learn a pid. The app's previous knowledge came from a 3 s API probe or a
+// failed connection snapshot — seconds during which `198.18.0.0` was still the
+// system resolver while the fake-ip gateway behind it was gone.
+//
+// This reads the process table directly (`sysctl KERN_PROC_ALL` + `proc_pidpath`,
+// both syscalls, no fork) and matches the same path suffix as `KernelRSS.read`,
+// so "which mihomo is mine" has one answer for both memory and liveness.
+enum KernelProcessProbe {
+    /// pid of the managed kernel, or nil when it is not running.
+    ///
+    /// `proc_pidpath` on another uid's process needs no entitlement on macOS for
+    /// the path (unlike `proc_pidinfo`'s resident size), so this works against
+    /// the root kernel too.
+    nonisolated static func pid(pathSuffix: String = KernelRSS.kernelPathSuffix) -> Int32? {
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0]
+        var size = 0
+        guard sysctl(&mib, u_int(mib.count), nil, &size, nil, 0) == 0, size > 0 else { return nil }
+        let stride = MemoryLayout<kinfo_proc>.stride
+        guard stride > 0 else { return nil }
+        // +16 absorbs processes spawned between the two sysctl calls, so a
+        // growth race does not need a second round trip.
+        var procs = [kinfo_proc](repeating: kinfo_proc(), count: size / stride + 16)
+        size = procs.count * stride
+        guard sysctl(&mib, u_int(mib.count), &procs, &size, nil, 0) == 0 else { return nil }
+        let count = min(procs.count, size / stride)
+        for i in 0..<count {
+            let pid = procs[i].kp_proc.p_pid
+            guard pid > 0 else { continue }
+            let comm = withUnsafeBytes(of: procs[i].kp_proc.p_comm) { raw -> String in
+                String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
+            }
+            // Cheap prefilter before the path syscall: most rows are not mihomo.
+            guard comm.contains("mihomo") else { continue }
+            var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+            let n = proc_pidpath(pid, &path, UInt32(path.count))
+            guard n > 0 else { continue }
+            if String(cString: path).hasSuffix(pathSuffix) { return pid }
+        }
+        return nil
+    }
+}

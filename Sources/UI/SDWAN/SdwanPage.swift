@@ -166,6 +166,9 @@ struct SdwanPage: View {
     /// 进行中再点会并行两条链，route-exclude-address 的归属记录（provenance）
     /// 会被互相覆盖——与 DNS 修复的 `repairingDNS` 同一交互形态。
     @State private var repairingRoutes = false
+    /// 撤回旧静态路由后复核损失 / 巡检连续两轮无人承载 → 显示手动重建入口。
+    @State private var confirmingPeerReplay = false
+    @State private var replayingPeerRoutes = false
     @State private var subnetGaps: [Coexistence.PeerSubnetGap] = []
     /// Whether the local tailscaled accepts subnet routes (`tailscale debug
     /// prefs` → `RouteAll`). nil = cannot ask (CLI absent / daemon down); the
@@ -350,10 +353,48 @@ struct SdwanPage: View {
                                 if r.fixed.isEmpty && r.remaining.isEmpty {
                                     Text("本轮无需改动。").font(.dsBody).foregroundColor(.secondary)
                                 }
-                                Text("修复在路由表上逐条执行（route delete/add），不重载内核、不中断既有连接。"
-                                     + "完整过程见\u{201C}日志\u{201D}页。")
+                                Text("巡检发现对端网段被本机 TUN 抢占时，只重推 TUN 排除项，不改路由表；"
+                                     + "无人承载时不会代装路由（那是 1.6.0 静态接管的事故根因），"
+                                     + "连续两轮仍未恢复才提示手动重建。完整过程见\u{201C}日志\u{201D}页。")
                                     .font(.dsBody).foregroundColor(.secondary).padding(.top, DS.Spacing.xs)
                             }
+                        }
+                    }
+
+                    // 手动重建对端路由：tailscaled 只在 Reconfig 时装路由，外部
+                    // 删除后不会自愈（1.6.0 附录实测）。本应用不替它装，所以
+                    // 这里给一个显式、可预期的动作，而不是在后台偷偷 route add。
+                    if M.peerRoutingNeedsReplay {
+                        Card(title: "对端网段失去承载", icon: "arrow.triangle.2.circlepath") {
+                            VStack(alignment: .leading, spacing: DS.Spacing.xs) {
+                                Text("Tailscale 的网段路由已不在本机路由表里，而 tailscaled 不会自行重装。"
+                                     + "重建会让 tailnet 短暂断开几秒，但不需要管理员权限。")
+                                    .font(.dsBody).foregroundColor(.secondary)
+                                HStack {
+                                    Spacer()
+                                    Button(replayingPeerRoutes ? "重建中…" : "重建 Tailscale 路由") {
+                                        confirmingPeerReplay = true
+                                    }
+                                    .dsButton(.warning)
+                                    .disabled(replayingPeerRoutes || M.replayingPeerRouting)
+                                }
+                                .padding(.top, DS.Spacing.xs)
+                            }
+                        }
+                        .confirmationDialog("重建 Tailscale 路由？",
+                                            isPresented: $confirmingPeerReplay,
+                                            titleVisibility: .visible) {
+                            Button("重建（tailscale down → up）", role: .destructive) {
+                                replayingPeerRoutes = true
+                                Task {
+                                    await M.replayPeerRoutingViaTailscale()
+                                    replayingPeerRoutes = false
+                                    rescan()
+                                }
+                            }
+                            Button("取消", role: .cancel) {}
+                        } message: {
+                            Text("会短暂断开 tailnet 内所有连接，随后由 tailscaled 重新安装网段路由。")
                         }
                     }
 
@@ -548,7 +589,7 @@ struct SdwanPage: View {
                         }
                     }
 
-                    Label("路由注入由特权 Helper 执行（v1.0 起已启用）；进程级分流由内核 find-process-mode 实现（设置 → 高级设置）。",
+                    Label("对端网段路由由 Tailscale 自己维护，本应用不再静态接管；仅在巡检发现被本机 TUN 抢占时重推排除项。进程级分流由内核 find-process-mode 实现（设置 → 高级设置）。",
                           systemImage: "lock.shield").font(.dsBody).foregroundColor(.secondary)
                     Spacer(minLength: 0)
                 }

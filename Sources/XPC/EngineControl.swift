@@ -5,6 +5,10 @@ import Network
 import SystemConfiguration
 
 @MainActor final class EngineControl: ObservableObject {
+    /// reload 前通知。整份 reload 会拆掉再建 utun，而引擎层不知道 App 那边的
+    /// 「接口丢失免签窗口」；由 App 注入，避免 EngineControl 反向依赖 AppModel。
+    var onWillReload: (() -> Void)?
+
     static let shared = EngineControl()
     /// Expected version of the installed helper. When the running helper reports a
     /// different version the app auto-reinstalls it (new binary = new permissions fix).
@@ -198,15 +202,8 @@ import SystemConfiguration
             writeConfig(initial, to: configPath)
         }
 
-        // Bundled geodata setup
-        for f in ["GeoSite.dat", "geoip.metadb", "ASN.mmdb"] {
-            if let g = Bundle.main.resourceURL?.appendingPathComponent(f), fm.fileExists(atPath: g.path) {
-                let dst = appSupport + "/" + f
-                if !fm.fileExists(atPath: dst) {
-                    try? fm.copyItem(atPath: g.path, toPath: dst)
-                }
-            }
-        }
+        // Bundled geodata setup（含坏文件自愈，见 `installGeoAssets`）
+        installGeoAssets()
 
         // Panel: seed the kernel's external-ui dir with the bundled zashboard
         // dist so http://127.0.0.1:<port>/ui/zashboard/ works from the very
@@ -1674,12 +1671,76 @@ import SystemConfiguration
     /// "invalid" and "could not be checked (offline / geo download)" must not be
     /// the same answer.
     ///
+    /// geo 数据库的最小可信体积。不是「正确大小」，而是「绝不可能是下载失败的
+    /// 错误页」：2026-11-27 现场 `geoip.metadb` 只有 79 字节，内容正是 jsDelivr
+    /// 的 `Couldn't find the requested file /country.mmdb …`。
+    ///
+    /// 体积阈值刻意宽松：这里只负责拦住「明显不是数据库」的文件，判断库的内容
+    /// 是否最新不归它管。
+    static let geoAssets: [(name: String, minBytes: Int)] = [
+        ("GeoSite.dat", 1_000_000),
+        ("geoip.metadb", 1_000_000),
+        ("ASN.mmdb", 50_000),
+    ]
+
+    private func geoAssetSize(_ path: String) -> Int {
+        let attrs = try? FileManager.default.attributesOfItem(atPath: path)
+        return (attrs?[.size] as? NSNumber)?.intValue ?? 0
+    }
+
+    /// 装箱 + 坏文件自愈。返回是否动过磁盘。
+    ///
+    /// 旧实现只做「目标不存在才 copy」：一个 79 字节的错误页因此可以永久冒充
+    /// MMDB，每次 `-t` 都失败、每次写入都被整份回滚，而用户看到的只是「配置
+    /// 无效」。现在：bundle 有可信副本就覆盖；没有就把它改名隔离（不删，留证），
+    /// 让内核按已归一的 `geox-url` 重新下载。
+    @discardableResult
+    func installGeoAssets() -> Bool {
+        let fm = FileManager.default
+        var repaired = false
+        for (name, minBytes) in Self.geoAssets {
+            let dst = appSupport + "/" + name
+            let size = geoAssetSize(dst)
+            if size >= minBytes { continue }
+
+            if let bundled = Bundle.main.resourceURL?.appendingPathComponent(name).path,
+               geoAssetSize(bundled) >= minBytes {
+                try? fm.removeItem(atPath: dst)
+                do {
+                    try fm.copyItem(atPath: bundled, toPath: dst)
+                    repaired = true
+                    onLog?("已用内置 \(name) 覆盖不可信的 \(size) 字节副本")
+                } catch {
+                    onLog?("内置 \(name) 复制失败（\(error.localizedDescription)），保留内核下载路径")
+                }
+                continue
+            }
+
+            guard fm.fileExists(atPath: dst) else { continue }
+            let quarantine = dst + ".broken-\(Int(Date().timeIntervalSince1970))"
+            do {
+                try fm.moveItem(atPath: dst, toPath: quarantine)
+                repaired = true
+                onLog?("geo 资产不可信（\(name) 仅 \(size) 字节，疑似下载失败的错误页），已隔离为 \((quarantine as NSString).lastPathComponent)")
+            } catch {
+                onLog?("geo 资产不可信（\(name) 仅 \(size) 字节）且无法隔离：\(error.localizedDescription)")
+            }
+        }
+        return repaired
+    }
+
     /// 为什么校验结果要连**原始输出尾部**一起带出来：旧实现只把正则抠到的
     /// 片段交给调用方，而那段正好在被测引号处截断（`… Get \`），用户与支持
     /// 日志都拿不到完整原因。现在每次失败都写一行含最后 5 行的日志。
     func validateConfig(candidate: String? = nil) async -> ConfigValidation {
         let bin = kernelPath, dir = appSupport
         guard FileManager.default.fileExists(atPath: bin) else { return .valid }
+
+        // 2026-11-27 现场：`geoip.metadb` 只有 79 字节，内容是一段
+        // `Couldn't find the requested file /country.mmdb` 的 404 响应体。
+        // `-t` 因此报 `can't download MMDB`，整份配置被判无效。校验前先让
+        // 坏资产有机会被替换/隔离，并在确实动过文件时给一次重试。
+        let geoRepaired = installGeoAssets()
 
         // Staged candidate. Lives in appSupport so relative geox/geosite paths
         // in the file resolve the same way they would for the real config.
@@ -1697,11 +1758,40 @@ import SystemConfiguration
         }
         defer { if let staged { try? FileManager.default.removeItem(atPath: staged) } }
 
+        var (verdict, tail) = await runValidationProcess(bin: bin, dir: dir, staged: staged)
+
+        // 刚隔离/替换过 geo 资产，且失败仍指向 MMDB：再校验一次。第一次的 `-t`
+        // 可能已经把（归一化 URL 上的）正确库下载回来，只是发生在它读库之后。
+        if geoRepaired, case .unavailable(let first) = verdict,
+           first.lowercased().contains("mmdb") {
+            let retry = await runValidationProcess(bin: bin, dir: dir, staged: staged)
+            if case .valid = retry.verdict {
+                onLog?("geo 资产已修复，配置校验重试通过")
+            } else {
+                onLog?("geo 资产修复后配置校验仍未通过：\(retry.verdict.message ?? "无输出")")
+                if !retry.tail.isEmpty { onLog?("配置校验输出（最后 5 行）：\n\(retry.tail)") }
+            }
+            verdict = retry.verdict
+            tail = retry.tail
+        }
+
+        if let msg = verdict.message {
+            let kind = verdict.isEnvironmentFailure ? "环境原因，配置未必有问题" : "配置内容不合法"
+            onLog?("配置校验未通过（\(kind)）：\(msg)")
+            if !tail.isEmpty { onLog?("配置校验输出（最后 5 行）：\n\(tail)") }
+        }
+        return verdict
+    }
+
+    /// 跑一次 `mihomo -t`，返回判定与输出尾部。
+    ///
+    /// 抽成独立方法是为了让「修复 geo 资产后重试一次」复用它，而不是把整段
+    /// Process 调用复制一份 —— 复制出来的第二份迟早会和第一份的口径漂开。
+    private func runValidationProcess(bin: String, dir: String, staged: String?) async -> (verdict: ConfigValidation, tail: String) {
         var args = ["-d", dir]
         if let staged { args += ["-f", staged] }
         args.append("-t")
-
-        let (verdict, tail) = await withCheckedContinuation { (cont: CheckedContinuation<(ConfigValidation, String), Never>) in
+        return await withCheckedContinuation { (cont: CheckedContinuation<(ConfigValidation, String), Never>) in
             DispatchQueue.global().async {
                 let p = Process()
                 p.executableURL = URL(fileURLWithPath: bin)
@@ -1723,12 +1813,6 @@ import SystemConfiguration
                 cont.resume(returning: (verdict, tail))
             }
         }
-        if let msg = verdict.message {
-            let kind = verdict.isEnvironmentFailure ? "环境原因，配置未必有问题" : "配置内容不合法"
-            onLog?("配置校验未通过（\(kind)）：\(msg)")
-            if !tail.isEmpty { onLog?("配置校验输出（最后 5 行）：\n\(tail)") }
-        }
-        return verdict
     }
 
     func setConfig(_ yaml: String) async -> (ok: Bool, error: String?) {
@@ -1770,6 +1854,7 @@ import SystemConfiguration
             } else {
                 forceTUNDisabled()     // TUN is runtime-only — don't let a profile auto-enable it
             }
+            onWillReload?()
             try await api.reloadConfig(path: path)
             return (true, nil)
         } catch {

@@ -561,7 +561,7 @@ extension AppModel {
                 ])
                 noteConfigContentChanged()
                 // Best-effort live reload; ignore failures (kernel may be down).
-                try? await api.reloadConfig(path: engine.configFilePath)
+                try? await reloadConfigExpectingTUNWindow(engine.configFilePath)
                 if var dns = configs["dns"] as? [String: Any] {
                     dns["listen"] = Self.defaultDNSListen
                     configs["dns"] = dns
@@ -1195,7 +1195,7 @@ extension AppModel {
         // Reload so mihomo re-reads the file and binds 53
         let cfgPath = engine.configFilePath
         do {
-            try await api.reloadConfig(path: cfgPath)
+            try await reloadConfigExpectingTUNWindow(cfgPath)
             logKernel("内核配置已重载（DNS 监听端口切换）")
         } catch {
             logKernel("内核重载失败：\(error.localizedDescription)")
@@ -1447,14 +1447,14 @@ extension AppModel {
             engine.persistTunState(enabled: oldTun, device: pinnedTunDevice)
             showToast("正在应用网关配置…")
             do {
-                try await api.reloadConfig(path: cfgPath)
+                try await reloadConfigExpectingTUNWindow(cfgPath)
                 await refreshConfigs()
             } catch {
                 if let b = backup {
                     // CFG-8（同类）：回滚保持 0600，走统一快照还原。
                     await restoreConfigSnapshot(b, at: cfgPath)
                     showToast("端口冲突，正在回滚配置…", kind: .warn)
-                    try? await api.reloadConfig(path: cfgPath)
+                    try? await reloadConfigExpectingTUNWindow(cfgPath)
                     await refreshConfigs()
                 }
                 preGatewayAllowLan = nil; preGatewayBindAddress = nil; preGatewayDNSListen = nil
@@ -1471,7 +1471,7 @@ extension AppModel {
                     if let b = backup {
                         // CFG-8（同类）：回滚保持 0600。
                         await restoreConfigSnapshot(b, at: cfgPath)
-                        try? await api.reloadConfig(path: cfgPath)
+                        try? await reloadConfigExpectingTUNWindow(cfgPath)
                         await refreshConfigs()
                     }
                     preGatewayAllowLan = nil; preGatewayBindAddress = nil; preGatewayDNSListen = nil
@@ -1516,7 +1516,7 @@ extension AppModel {
                 gatewayModeOn = false
                 gatewayDevices.removeAll(keepingCapacity: false)
                 do {
-                    try await api.reloadConfig(path: engine.configFilePath)
+                    try await reloadConfigExpectingTUNWindow(engine.configFilePath)
                     await refreshConfigs()
                     noteConfigContentChanged()
                     showToast("网关中枢已关闭", kind: .ok)
@@ -2117,6 +2117,10 @@ extension AppModel {
         var drift = expected.isEmpty ? [] : Coexistence.auditRoutes(expected: expected)
 
         guard !drift.isEmpty || addressNeedsRepush else {
+            // 没有异常：升级计数与提示一起清掉。只在"确实全部恢复"时清，
+            // 不能因为一轮没采样到就撤销用户还没处理的提示。
+            peerMissingRounds.removeAll()
+            peerRoutingNeedsReplay = false
             if Date() >= routeAuditHeartbeatDue {
                 routeAuditHeartbeatDue = Date().addingTimeInterval(600)
                 let where_ = expected.isEmpty ? "未检测到需排除的对端网段" : "\(expected.count) 个对端网段归属正常"
@@ -2152,9 +2156,20 @@ extension AppModel {
         } else if action == .reportOnly {
             // 对端隧道自己会重建这条路由。替它装一条是本版本已经删掉的接管行为，
             // 这里只留痕：真正的修复者是 tailscaled / wireguard-go 等。
-            logKernel("路由巡检：以上网段当前没有任何接口承载，等待对端隧道自行恢复（本机不再代装路由）")
+            let escalated = RouteAuditPolicy.escalateMissing(drift.map(\.cidr), streak: &peerMissingRounds)
+            if escalated.isEmpty {
+                logKernel("路由巡检：以上网段当前没有任何接口承载，等待对端隧道自行恢复（本轮第 1 次，先观察）")
+            } else {
+                peerRoutingNeedsReplay = true
+                logKernel("路由巡检：\(escalated.joined(separator: "、")) 连续 \(RouteAuditPolicy.missingEscalationRounds) 轮无人承载，"
+                          + "对端不会自行恢复；已在网络拓扑页提供「重建 Tailscale 路由」")
+            }
         }
 
+        if drift.isEmpty {
+            peerMissingRounds.removeAll()
+            peerRoutingNeedsReplay = false
+        }
         lastRouteRepair = RouteRepairReport(
             at: Date(),
             fixed: repaired,
@@ -2174,13 +2189,36 @@ extension AppModel {
     func withdrawLegacyStaticRoutesIfNeeded() async {
         guard !legacyRouteWithdrawalDone else { return }
         guard Date() >= legacyRouteWithdrawalNextAttempt else { return }
+
+        // 撤回前后各拍一次路由表：记账只能证明这条路由是本应用 add 的，不能
+        // 证明对端不需要它。1.6.0 的现场就是撤回后 `100.64/10` 整条消失，
+        // tailscaled 不会自己补，100.x 全断。删完不回头看，等于把一次清理
+        // 变成一次断网。
+        let expected = Coexistence.excludeRouteMap(await Coexistence.detect())
+        let before = expected.isEmpty ? [] : (RouteTable.currentOrNil() ?? [])
         let ok = await XPCManager.shared.callCleanupAllExcludeRoutes()
         switch ok {
         case true?:
             // Helper 逐条重验了归属才删，所以这里的成功只代表「表里已经没有
-            // 属于我们的绕行路由」，不代表它一定删过什么。
+            // 属于我们的绕行路由」，不代表它一定删过什么 —— 所以还要复核。
             legacyRouteWithdrawalDone = true
             logKernel("已撤回旧版本遗留的静态绕行路由（本版本不再接管对端网段）")
+            let after = expected.isEmpty ? [] : (RouteTable.currentOrNil() ?? [])
+            let losses = PeerRouteWithdrawal.losses(expected: expected, before: before, after: after)
+            if losses.isEmpty {
+                logKernel("撤回后复核：对端网段承载完整（\(expected.count) 条）")
+            } else {
+                peerRoutingNeedsReplay = true
+                logKernel("撤回后复核：\(losses.count) 个对端网段失去承载（tailscaled 只在 Reconfig 时装路由，不会自愈）")
+                for loss in losses { logKernel("　· \(loss.describe)") }
+                lastRouteRepair = RouteRepairReport(
+                    at: Date(),
+                    fixed: [],
+                    remaining: losses.map(\.describe),
+                    addressChanges: []
+                )
+                showToast("撤回旧静态路由后 Tailscale 网段失去承载，请在「网络拓扑」点「重建 Tailscale 路由」", kind: .warn, duration: 10)
+            }
         case false?:
             legacyRouteWithdrawalNextAttempt = Date().addingTimeInterval(300)
             if throttleAllows("routes.legacyWithdraw", interval: 300) {
@@ -2192,6 +2230,97 @@ extension AppModel {
                 logKernel("撤回旧版本静态绕行路由：特权服务不可达，60 秒后再试")
             }
         }
+    }
+
+    /// 让 tailscaled 重新安装对端路由（`down` → `up`，无需管理员权限）。
+    ///
+    /// 为什么需要用户点一下：tailscaled 只在自己的 Reconfig 时装路由；被外部
+    /// （包括旧版本 ClashHalo 的清理）删掉后不会自愈 —— 1.6.0 附录实测，
+    /// 恢复方式就是 `tailscale down && tailscale up`。本版本不再替对端装路由
+    /// （那正是 1.6.0 的事故根因），所以把这一步做成显式、可撤销的操作，
+    /// 而不是在后台偷偷 `route add`。
+    @discardableResult
+    func replayPeerRoutingViaTailscale() async -> Bool {
+        guard !replayingPeerRouting else { return false }
+        replayingPeerRouting = true
+        defer { replayingPeerRouting = false }
+
+        let candidates = [
+            "/usr/local/bin/tailscale",
+            "/opt/homebrew/bin/tailscale",
+            "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+        ]
+        guard let bin = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+            logKernel("重建 Tailscale 路由：找不到 tailscale 命令")
+            showToast("找不到 tailscale 命令，请在终端执行：tailscale down && tailscale up", kind: .warn, duration: 10)
+            return false
+        }
+
+        logKernel("重建 Tailscale 路由：\(bin) down → up（只重启隧道自身，不改本机路由表）")
+        guard await runTailscale(bin, ["down"]) == 0 else {
+            showToast("tailscale down 失败，未继续；请检查 Tailscale 状态", kind: .error)
+            return false
+        }
+        // tailscaled 处理 down 后需要一拍才接受 up；立即 up 偶发被折叠成一次 no-op。
+        try? await Task.sleep(nanoseconds: 800_000_000)
+        guard await runTailscale(bin, ["up"]) == 0 else {
+            showToast("tailscale up 失败，请在终端手动执行 tailscale up", kind: .error)
+            return false
+        }
+
+        // 给 tailscaled 装路由留出时间，再以**路由表**判定，而不是在这里宣布成功。
+        // 不走 `auditAndRepairPeerRoutes`：它要求 TUN 开着，而撤回旧路由的
+        // 场景（切回系统代理）恰好是 TUN 关着的，走它会把「已恢复」判成失败。
+        try? await Task.sleep(nanoseconds: 3_000_000_000)
+        let expected = Coexistence.excludeRouteMap(await Coexistence.detect())
+        let missing = expected.isEmpty ? [] : Coexistence.auditRoutes(expected: expected)
+            .filter { $0.inner.kind == .missing }
+        let recovered = missing.isEmpty
+        if recovered {
+            peerRoutingNeedsReplay = false
+            peerMissingRounds.removeAll()
+            logKernel("重建 Tailscale 路由：\(expected.count) 个对端网段已恢复承载")
+        } else {
+            peerRoutingNeedsReplay = true
+            logKernel("重建 Tailscale 路由后仍有 \(missing.count) 个网段无承载："
+                      + missing.map(\.cidr).joined(separator: "、"))
+            lastRouteRepair = RouteRepairReport(at: Date(), fixed: [],
+                                                remaining: missing.map(\.describe), addressChanges: [])
+        }
+        showToast(recovered ? "已重建 Tailscale 路由，对端网段恢复" : "Tailscale 已重启，但仍有网段未恢复；请检查 tailscale status",
+                  kind: recovered ? .ok : .warn, duration: 8)
+        return recovered
+    }
+
+    /// 在后台线程跑 tailscale 子命令，返回退出码（nil = 启动失败）。
+    private func runTailscale(_ bin: String, _ args: [String]) async -> Int32? {
+        await withCheckedContinuation { cont in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: bin)
+                p.arguments = args
+                let out = Pipe()
+                p.standardOutput = out
+                p.standardError = out
+                do { try p.run() } catch {
+                    cont.resume(returning: nil)
+                    return
+                }
+                _ = out.fileHandleForReading.readDataToEndOfFile()
+                p.waitUntilExit()
+                cont.resume(returning: p.terminationStatus)
+            }
+        }
+    }
+
+    /// `api.reloadConfig` 的包装：整份重载会拆掉再建 utun，1–3 秒里接口不在。
+    ///
+    /// 不给窗口的话，3 秒一次的 `refreshConfigs` 正好会撞上这个空档，把「正常
+    /// 重建」判成「接口丢失」并关掉 TUN —— 1.6.0 问题 3 的现场。窗口只延长不
+    /// 缩短，连续重载不会把它越叠越短。
+    func reloadConfigExpectingTUNWindow(_ path: String) async throws {
+        tunLossWindow.expectDisruption(for: 30, at: Date())
+        try await api.reloadConfig(path: path)
     }
 
     /// Peer subnets the tailnet advertises that the local route table does not
@@ -2248,7 +2377,7 @@ extension AppModel {
             break
         }
         do {
-            try await api.reloadConfig(path: path)
+            try await reloadConfigExpectingTUNWindow(path)
         } catch {
             await rollback(error.localizedDescription)
             return false
@@ -2301,6 +2430,16 @@ extension AppModel {
     /// 失败整份回滚 —— 一次失败的写入只能影响这一次操作。
     @discardableResult
     func applyCoexistenceDNSPreset() async -> Bool {
+        // 这条路径会写盘 + reload，必须和用户的长耗时内核操作互斥：否则 reload
+        // 期间巡检/另一笔写入可以插进来，把候选与磁盘状态搅乱。手动持锁 + defer
+        // 复位，沿用「自动 teardown 例外」的同一写法规避 fire-and-forget 的丢 body。
+        guard !engine.isBusy else {
+            showToast("内核正忙，请稍后再试", kind: .warn)
+            return false
+        }
+        engine.isBusy = true
+        defer { engine.isBusy = false }
+
         let plan = Coexistence.plan(await Coexistence.detect())
         guard !plan.fakeIPFilters.isEmpty || !plan.nameserverPolicy.isEmpty else {
             showToast("当前没有需要写入的共存 DNS 预设", kind: .ok)
@@ -2347,7 +2486,7 @@ extension AppModel {
         }
         persistTunStateForReload()      // a reload re-reads the file; keep TUN as-is
         do {
-            try await api.reloadConfig(path: path)
+            try await reloadConfigExpectingTUNWindow(path)
         } catch {
             await restoreConfigSnapshot(original, at: path)
             showToast("共存 DNS 预设重载失败，已回滚：\(error.localizedDescription)",
@@ -2777,6 +2916,9 @@ extension AppModel {
                     usedRestartPath = true
                     showToast("热切换未生成隧道，正在重启内核重建（约数秒），现有连接会中断…")
                     engine.persistTunState(enabled: true, device: pinnedTunDevice)
+                    // 重启同样会拆掉 utun：给丢失窗口一个免签期，避免 3 s 刷新
+                    // 在重建中途把「正在恢复」判成「接口丢失」。
+                    tunLossWindow.expectDisruption(for: 30, at: Date())
                     // Same blackout window as the root switch above.
                     await withSystemProxySuspended("TUN 重启重试") {
                         await engine.restart()
@@ -4343,7 +4485,7 @@ extension AppModel {
         }
 
         do {
-            try await api.reloadConfig(path: path)
+            try await reloadConfigExpectingTUNWindow(path)
             await refreshConfigs()
             noteConfigContentChanged()
             return true
@@ -4463,7 +4605,7 @@ extension AppModel {
         }, apply: {
             if kernelWasReachable {
                 attemptedReload = true
-                try await api.reloadConfig(path: engine.configFilePath)
+                try await reloadConfigExpectingTUNWindow(engine.configFilePath)
             }
             guard store.finishProviderProfile(profileID, text: nextProfile, applied: kernelWasReachable) else {
                 throw ProviderOperationError.message("订阅配置索引保存失败")
@@ -4497,7 +4639,7 @@ extension AppModel {
             if !store.save() { rollbackFailed = true }
             // 元数据恢复失败不能阻止内核回到已还原的运行配置/节点。
             if attemptedReload && runtimeRestored {
-                do { try await api.reloadConfig(path: engine.configFilePath) }
+                do { try await reloadConfigExpectingTUNWindow(engine.configFilePath) }
                 catch { rollbackFailed = true }
             }
             noteConfigContentChanged()
@@ -4644,7 +4786,7 @@ extension AppModel {
             break
         }
         do {
-            try await api.reloadConfig(path: path)
+            try await reloadConfigExpectingTUNWindow(path)
             await refreshConfigs()
             noteConfigContentChanged()
             showToast(isEmpty ? "端口转发已清空" : "端口转发已保存并重载", kind: .ok)

@@ -59,6 +59,71 @@ var short = TunLossWindow(threshold: 2)
 expect(verdict(of: &short, missing: true, 0) == .pending(elapsed: 0), "2 秒窗：首次 pending")
 expect(verdict(of: &short, missing: true, 2) == .confirmed(seconds: 2), "2 秒窗：结案")
 
+// MARK: - 应用自报的重载免签期
+
+section("免签期：重载超过固定阈值也不结案")
+var held = TunLossWindow(threshold: 10)
+held.expectDisruption(for: 30, at: at(0))
+expect(verdict(of: &held, missing: true, 0) == .pending(elapsed: 0), "免签开始时缺失 → pending")
+if case .pending(let e) = verdict(of: &held, missing: true, 25) {
+    expect(abs(e - 25) < 0.001, "25 秒（超过 10 秒阈值）仍在免签期内 → pending，而不是 confirmed")
+} else {
+    expect(false, "免签期内不应结案")
+}
+expect(verdict(of: &held, missing: true, 30) == .confirmed(seconds: 30), "免签到期仍缺失 → 按真实缺失时长结案")
+expect(verdict(of: &held, missing: true, 45) == .confirmed(seconds: 45), "结案后时长继续累计")
+
+section("免签期只延长，不缩短")
+var extend = TunLossWindow(threshold: 10)
+_ = extend.observe(missing: true, at: at(0))      // 计时从 0s 起
+extend.expectDisruption(for: 30, at: at(0))
+extend.expectDisruption(for: 5, at: at(0))       // 后到的短免签不能砍掉前一条
+if case .pending(let e) = extend.observe(missing: true, at: at(20)) {
+    expect(e == 20, "短免签没有覆盖长免签（\(e)s 仍 pending）")
+} else {
+    expect(false, "长免签应继续生效")
+}
+extend.expectDisruption(for: 60, at: at(20))      // 后到的长免签可以延长
+expect(extend.observe(missing: true, at: at(40)) == .pending(elapsed: 40), "延长后的免签期内仍 pending")
+expect(extend.observe(missing: true, at: at(60)) == .pending(elapsed: 60), "延长到 80s 的免签在 60s 仍 pending")
+expect(extend.observe(missing: true, at: at(81)) == .confirmed(seconds: 81), "延长后的免签到期才结案")
+
+section("免签不清空缺失计时")
+var keepTimer = TunLossWindow(threshold: 10)
+_ = keepTimer.observe(missing: true, at: at(0))   // 先记录一次真实缺失
+keepTimer.expectDisruption(for: 5, at: at(1))
+expect(keepTimer.observe(missing: true, at: at(3)) == .pending(elapsed: 3), "免签期内 pending，但计时从 0s 起")
+if case .confirmed(let s) = keepTimer.observe(missing: true, at: at(12)) {
+    expect(s == 12, "免签到期后按首次缺失起算（\(s)s，而不是从免签结束重新计时）")
+} else {
+    expect(false, "免签到期后应结案")
+}
+
+section("接口回来不会撤销已声明的免签")
+var cleared = TunLossWindow(threshold: 10)
+cleared.expectDisruption(for: 60, at: at(0))
+_ = cleared.observe(missing: false, at: at(1))
+expect(cleared.observe(missing: true, at: at(2)) == .pending(elapsed: 0), "present 之后重新缺失 → 从 0 计时，但免签仍在")
+if case .pending(let e) = cleared.observe(missing: true, at: at(12)) {
+    expect(e == 10, "免签未到期：即使已连续缺失 10s 也不结案")
+} else {
+    expect(false, "免签期内不应结案")
+}
+if case .confirmed(let s) = cleared.observe(missing: true, at: at(61)) {
+    expect(s == 59, "免签到期后按本轮首次缺失（2s）起算（\(s)s）")
+} else {
+    expect(false, "免签到期后应结案")
+}
+var hardReset = TunLossWindow(threshold: 10)
+hardReset.expectDisruption(for: 60, at: at(0))
+hardReset.reset()
+expect(verdict(of: &hardReset, missing: true, 5) == .pending(elapsed: 0), "reset 清空计时")
+if case .confirmed(let s) = hardReset.observe(missing: true, at: at(15)) {
+    expect(s == 10, "reset 同时清掉免签，按常规阈值结案（\(s)s，而不是等 60s）")
+} else {
+    expect(false, "reset 后不应继续免签")
+}
+
 // MARK: - 采样结论到开关语义
 
 section("pending 必须仍算「在」")
