@@ -68,3 +68,7 @@ netwatch*/
 .workbuddy-ai/
 # Tests/ 已重新纳入版本管理；仅忽略在 Tests/ 下随手编译出的无后缀二进制产物
 Tests/*/verify-boundary-fix
+
+# Rust UI workspace：整个 Rust 重写都不入库，只在本地保留（含 target/dist）
+Rust/
+/Docs/RustUIBridge.md
