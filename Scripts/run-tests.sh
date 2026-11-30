@@ -131,6 +131,16 @@ add_suite applydrift-tests \
   "$ROOT/Sources/Core/YamlEditor/YamlScalar.swift" \
   "$ROOT/Tests/ApplyDrift/main.swift"
 
+# 共存 DNS 预设写入器：`dns.fake-ip-filter`（序列）与 `dns.nameserver-policy`
+# （映射）只能按行改写。旧版没有写入器，预设永远停在日志建议里，`.ts.net` 被
+# 分配 198.18 假地址。钉住三件事：只在缺项时动、重复应用不产生第二份、新条目
+# 必须落在映射自己的嵌套列表之后（第一版插在中间，mihomo 报 `line 145:
+# did not find expected key`）。
+add_suite yamldnsblock-tests \
+  "$ROOT/Sources/Core/YamlEditor/YamlDNSBlock.swift" \
+  "$ROOT/Sources/Core/YamlEditor/YamlScalar.swift" \
+  "$ROOT/Tests/YamlDNSBlock/main.swift"
+
 # 规则编辑器引擎：值内 `#` 是数据而非注释（旧版截断导致保存即删规则）。
 add_suite yamlruleengine-tests \
   "$ROOT/Sources/Model/RuleNode.swift" \

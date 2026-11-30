@@ -2260,6 +2260,119 @@ extension AppModel {
         return true
     }
 
+    /// 共存 DNS 预设里还没落地的项，供 UI 展示（只读，不写盘）。
+    ///
+    /// 为什么需要它：`fake-ip-filter`/`nameserver-policy` 只能靠改写
+    /// config.yaml 生效，`PATCH /configs` 对 dns 是空操作（见 `dnsAdvice`）。
+    /// 所以「需要用户点一下」这件事必须看得见，否则预设永远停在日志里。
+    func missingCoexistenceDNSPreset() async -> [String] {
+        let plan = Coexistence.plan(await Coexistence.detect())
+        guard !plan.fakeIPFilters.isEmpty || !plan.nameserverPolicy.isEmpty else { return [] }
+        guard let text = try? String(contentsOfFile: engine.configFilePath, encoding: .utf8) else { return [] }
+        let (_, change) = YamlDNSBlock.applying(fakeIPFilters: plan.fakeIPFilters,
+                                               nameserverPolicy: plan.nameserverPolicy,
+                                               to: text)
+        var missing: [String] = []
+        for f in change.fakeIPFiltersAdded {
+            missing.append("dns.fake-ip-filter 缺少 \(f)（该域名的解析会被分配 fake-ip）")
+        }
+        for d in change.nameserverPoliciesSet {
+            let resolvers = plan.nameserverPolicy[d]?.joined(separator: "、") ?? ""
+            missing.append("dns.nameserver-policy 缺少 \(d) → \(resolvers)")
+        }
+        for d in change.nameserverPoliciesReplaced {
+            let resolvers = plan.nameserverPolicy[d]?.joined(separator: "、") ?? ""
+            missing.append("dns.nameserver-policy 的 \(d) 指向需要改成 \(resolvers)")
+        }
+        // 单值以外的解析器列表本写入器不碰（见 `Change.skippedMultiResolver`），
+        // 因此不进"待应用"清单——列一个按不动的按钮只会让人反复点。
+        if !change.skippedMultiResolver.isEmpty,
+           throttleAllows("dns.preset.multiResolver", interval: 600) {
+            logKernel("共存 DNS 预设：\(change.skippedMultiResolver.joined(separator: "、")) 有多个解析器，未自动写入")
+        }
+        return missing
+    }
+
+    /// 一键把共存 DNS 预设写进 config.yaml 并重载。
+    ///
+    /// 与自动路径的分工：进程内的 reconcile 从不碰 DNS（三条实测理由见
+    /// `dnsAdvice`），这一步只在用户明确点击时发生，因为重载会重启 DNS 并
+    /// 断开现有连接。写入前先按候选内容校验，校验不过就不落盘；落盘后重载
+    /// 失败整份回滚 —— 一次失败的写入只能影响这一次操作。
+    @discardableResult
+    func applyCoexistenceDNSPreset() async -> Bool {
+        let plan = Coexistence.plan(await Coexistence.detect())
+        guard !plan.fakeIPFilters.isEmpty || !plan.nameserverPolicy.isEmpty else {
+            showToast("当前没有需要写入的共存 DNS 预设", kind: .ok)
+            return true
+        }
+        let path = engine.configFilePath
+        guard let original = try? String(contentsOfFile: path, encoding: .utf8) else {
+            showToast("读取 config.yaml 失败，未写入任何内容", kind: .error)
+            return false
+        }
+        let (candidate, change) = YamlDNSBlock.applying(fakeIPFilters: plan.fakeIPFilters,
+                                                        nameserverPolicy: plan.nameserverPolicy,
+                                                        to: original)
+        // 多解析器域不进任何自动写入（见 `Change.skippedMultiResolver`）：只提醒，
+        // 并且只在它确实挡了路时才让按钮看起来失败。
+        if !change.skippedMultiResolver.isEmpty {
+            let names = change.skippedMultiResolver.joined(separator: "、")
+            logKernel("共存 DNS 预设：\(names) 有多个解析器，需手动写入")
+            if change.isNoOp {
+                showToast("多解析器的预设需手动写入：\(names)", kind: .warn, duration: 8)
+                return false
+            }
+        }
+        guard !change.isNoOp else {
+            for line in plan.dnsAdvice { logKernel("TUN 共存（已就位）：\(line)") }
+            showToast("共存 DNS 预设已是最新，无需写入", kind: .ok)
+            return true
+        }
+
+        switch await engine.validateConfig(candidate: candidate) {
+        case .invalid(let err):
+            logKernel("共存 DNS 预设未写入：候选配置校验不通过（\(err)）")
+            showToast("配置无效，未写入：\(err)", kind: .error, duration: 8)
+            return false
+        case .unavailable(let why):
+            logKernel("共存 DNS 预设：配置校验无法完成（\(why)），按原样写入并由重载判定")
+        case .valid:
+            break
+        }
+
+        guard engine.writeConfigFile(candidate, writer: "applyCoexistenceDNSPreset") else {
+            showToast("写入 config.yaml 失败，配置未改动", kind: .error)
+            return false
+        }
+        persistTunStateForReload()      // a reload re-reads the file; keep TUN as-is
+        do {
+            try await api.reloadConfig(path: path)
+        } catch {
+            await restoreConfigSnapshot(original, at: path)
+            showToast("共存 DNS 预设重载失败，已回滚：\(error.localizedDescription)",
+                      kind: .error, duration: 8)
+            return false
+        }
+        await refreshConfigs()
+        noteConfigContentChanged()
+        for f in change.fakeIPFiltersAdded {
+            logKernel("共存 DNS 预设：dns.fake-ip-filter 已加入 \(f)")
+        }
+        for d in change.nameserverPoliciesSet {
+            let r = plan.nameserverPolicy[d]?.joined(separator: "、") ?? ""
+            logKernel("共存 DNS 预设：dns.nameserver-policy 已写入 \(d) → \(r)")
+        }
+        for d in change.nameserverPoliciesReplaced {
+            let r = plan.nameserverPolicy[d]?.joined(separator: "、") ?? ""
+            logKernel("共存 DNS 预设：dns.nameserver-policy 的 \(d) 已改指 \(r)")
+        }
+        let n = change.fakeIPFiltersAdded.count + change.nameserverPoliciesSet.count
+            + change.nameserverPoliciesReplaced.count
+        showToast("已写入共存 DNS 预设 \(n) 项，配置已重载", kind: .ok)
+        return true
+    }
+
     /// Re-establish the user's TUN state after a kernel (re)start (restart button /
     /// kernel version switch / reinstall). A restart re-reads config.yaml where
     /// `tun.enable` is always false — TUN is a runtime-only PATCH that never
@@ -2826,6 +2939,29 @@ extension AppModel {
                 let detail = patchReason.map { "：\($0)" } ?? "（写入被接受但回读未生效）"
                 logKernel("TUN 阶段：\(want ? "开启" : "关闭")未生效\(detail)")
                 tunLossWindow.reset()
+                if allowRestartFallback {
+                    // 问题 4：`tun.*` 不是可靠的运行期热改字段。现场实测
+                    // `PATCH {"tun":{"enable":true}}` 返回 204、回读也变成 true，
+                    // 6 秒后 utun 仍不存在。可靠答案只有一条：把开关写进
+                    // config.yaml，让内核在初始化阶段建/撤隧道。这条路会断流，
+                    // 所以文案必须把「会中断」说在前面。
+                    logKernel("TUN 阶段：内核不接受运行期热改 tun，改走「写入配置 + 重启内核」路径")
+                    showToast(want ? "热切换未生效，正在重启内核重建隧道（约数秒），现有连接会中断…"
+                                   : "关闭未生效，正在重启内核撤下隧道（约数秒），现有连接会中断…")
+                    let rebuilt = await rebuildTunnelByRestart(want: want,
+                                                               reason: "\(reason)/PATCH 未被采纳")
+                    if rebuilt {
+                        if want, let fp = pendingCoexistenceFingerprint {
+                            lastCoexistenceFingerprint = fp
+                        }
+                        showToast(want ? "TUN 模式已开启（经重启内核重建隧道）" : "TUN 模式已关闭",
+                                  kind: .ok)
+                    } else {
+                        showToast("TUN 模式\(want ? "开启" : "关闭")失败：重启内核后仍未采纳\(detail)",
+                                  kind: .error, duration: 8)
+                    }
+                    return
+                }
                 showToast("TUN 模式\(want ? "开启" : "关闭")失败\(detail)",
                           kind: .error, duration: want ? 8 : 6)
             } else {
@@ -2839,6 +2975,39 @@ extension AppModel {
                 return
             }
         }
+    }
+
+    /// 走「写盘 + 重启内核」这条唯一可靠的 TUN 重建路径；返回目标状态是否达成。
+    ///
+    /// 抽出来的原因：`tun.*` 不是可靠的运行期热改字段（问题 4），而两条失败
+    /// 形态（PATCH 被拒、PATCH 被接受但没生成 utun）需要的是同一个答案。
+    /// 代价明确：内核重启会断开全部在途连接，所以只有用户在等的那条交互路径
+    /// 才允许走到这里（`allowRestartFallback`）。
+    private func rebuildTunnelByRestart(want: Bool, reason: String) async -> Bool {
+        engine.persistTunState(enabled: want, device: want ? pinnedTunDevice : nil)
+        await withSystemProxySuspended("TUN 重启重建") {
+            await engine.restart()
+            guard await waitForKernelReady(maxAttempts: 18) else {
+                logKernel("TUN 重启重建：内核就绪等待超时（来源：\(reason)）")
+                return
+            }
+            await reconnect()
+            if !engine.runningAsRoot { await engine.syncRunningAsRootIfNeeded() }
+            if want { _ = await waitForTUNInterface() }
+            NetScanner.invalidateTunCache()
+        }
+        await refreshConfigs()
+        tunLossWindow.reset()
+        if want, tunOn {
+            // 重启把默认接口挪走了，与 PATCH 成功路径一样武装稳定窗。
+            tunStateSettleUntil = Date().addingTimeInterval(Self.kTunBringUpSettleWindow)
+            lastTunEnableAcceptedAt = Date()
+        }
+        if !want, !tunOn, TunnelDNSLedger.record(for: .tun) != nil {
+            await restoreTunnelDNS()
+        }
+        logKernel("TUN 重启重建：目标 \(want ? "开启" : "关闭")，实际 tunOn=\(tunOn)（来源：\(reason)）")
+        return tunOn == want
     }
 
     /// 启用 TUN 前的运行态出网口确认。失败必须阻止 enable，而不是让

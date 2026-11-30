@@ -43,6 +43,7 @@
 		ACFVR /* ConfigValidationReport.swift in Sources */ = {isa = PBXBuildFile; fileRef = BCFVR /* ConfigValidationReport.swift */; };
 		ATLW /* TunLossWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = BTLW /* TunLossWindow.swift */; };
 		ARAP /* RouteAuditPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = BRAP /* RouteAuditPolicy.swift */; };
+		AYDB /* YamlDNSBlock.swift in Sources */ = {isa = PBXBuildFile; fileRef = BYDB /* YamlDNSBlock.swift */; };
 		AV6H1 /* TUNIPv6Health.swift in Sources */ = {isa = PBXBuildFile; fileRef = BV6H1 /* TUNIPv6Health.swift */; };
 		ATLS1 /* TUNLoopSentinel.swift in Sources */ = {isa = PBXBuildFile; fileRef = BTLS1 /* TUNLoopSentinel.swift */; };
 		ACOR1 /* ConnOrigin.swift in Sources */ = {isa = PBXBuildFile; fileRef = BCOR1 /* ConnOrigin.swift */; };
@@ -135,6 +136,7 @@
 		BCFVR /* ConfigValidationReport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConfigValidationReport.swift; sourceTree = "<group>"; };
 		BTLW /* TunLossWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TunLossWindow.swift; sourceTree = "<group>"; };
 		BRAP /* RouteAuditPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RouteAuditPolicy.swift; sourceTree = "<group>"; };
+		BYDB /* YamlDNSBlock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Core/YamlEditor/YamlDNSBlock.swift; sourceTree = SOURCE_ROOT; };
 		BV6H1 /* TUNIPv6Health.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TUNIPv6Health.swift; sourceTree = "<group>"; };
 		BTLS1 /* TUNLoopSentinel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TUNLoopSentinel.swift; sourceTree = "<group>"; };
 		BCOR1 /* ConnOrigin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnOrigin.swift; sourceTree = "<group>"; };
@@ -255,6 +257,7 @@
 			isa = PBXGroup;
 			children = (
 				G_SOURCES /* Sources */,
+				BYDB /* YamlDNSBlock.swift */,
 				G_PRODUCTS /* Products */,
 				6293BDBC99DBD2AA6E7426F3 /* RuleNode.swift */,
 				4ED2BED37C00E10C70F34AC9 /* RuleValidator.swift */,
@@ -430,6 +433,7 @@
 				ACFVR /* ConfigValidationReport.swift in Sources */,
 				ATLW /* TunLossWindow.swift in Sources */,
 				ARAP /* RouteAuditPolicy.swift in Sources */,
+				AYDB /* YamlDNSBlock.swift in Sources */,
 				AV6H1 /* TUNIPv6Health.swift in Sources */,
 				ATLS1 /* TUNLoopSentinel.swift in Sources */,
 				ACOR1 /* ConnOrigin.swift in Sources */,

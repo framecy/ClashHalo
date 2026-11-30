@@ -156,6 +156,12 @@ struct SdwanPage: View {
     @State private var conflicts: [RouteConflict] = []
     @State private var dnsDrift: [Coexistence.ResolverDrift] = []
     @State private var repairingDNS = false
+    /// 共存 DNS 预设（`fake-ip-filter` + `nameserver-policy`）里还没写进
+    /// config.yaml 的项。非空才显示卡片 —— 空的卡片只是噪音。
+    @State private var dnsPresetMissing: [String] = []
+    /// 写入 + 重载的重入守卫：这条链会改写文件并 reload，连点两次会拿到两份
+    /// 互相覆盖的备份。
+    @State private var applyingDNSPreset = false
     /// P1-3：「一键修复」重入守卫。修复链含内核 PATCH + 800ms 等待 + rescan，
     /// 进行中再点会并行两条链，route-exclude-address 的归属记录（provenance）
     /// 会被互相覆盖——与 DNS 修复的 `repairingDNS` 同一交互形态。
@@ -469,6 +475,41 @@ struct SdwanPage: View {
                         }
                     }
 
+                    // 共存 DNS 预设：唯一能真正改 DNS 的通道是改写 config.yaml
+                    // 再 reload（内核忽略运行期的 dns PATCH），所以它只能是一个
+                    // 用户显式点的按钮 —— 代价是重载期间连接会断。
+                    if !dnsPresetMissing.isEmpty {
+                        Card(title: "共存 DNS 预设 · \(dnsPresetMissing.count)", icon: "globe") {
+                            VStack(spacing: DS.Spacing.xs) {
+                                ForEach(dnsPresetMissing, id: \.self) { line in
+                                    HStack(spacing: DS.Spacing.s) {
+                                        Image(systemName: "questionmark.circle")
+                                            .foregroundColor(DS.Palette.warn).font(.dsBody).frame(width: 20)
+                                        Text(line).font(.dsBody).foregroundColor(.secondary)
+                                        Spacer()
+                                    }
+                                    .padding(.vertical, DS.Spacing.xs)
+                                }
+                                HStack {
+                                    Text("这些预设写进 config.yaml 才会生效；写入后会重载配置（会断开当前连接）。")
+                                        .font(.dsBody).foregroundColor(.secondary)
+                                    Spacer()
+                                    Button(applyingDNSPreset ? "写入中…" : "一键应用") {
+                                        applyingDNSPreset = true
+                                        Task {
+                                            await M.applyCoexistenceDNSPreset()
+                                            applyingDNSPreset = false
+                                            rescan()
+                                        }
+                                    }
+                                    .dsButton(.warning)
+                                    .disabled(applyingDNSPreset)
+                                }
+                                .padding(.top, DS.Spacing.xs)
+                            }
+                        }
+                    }
+
                     // Topology view of the network routing relation map
                     SdwanTopologyView(ifaces: ifaces, routes: routes)
 
@@ -532,6 +573,7 @@ struct SdwanPage: View {
             async let c = NetScanner.conflictingRoutes()
             let (routes_, conflicts_) = await (r, c)
             let drift_ = await M.dnsInterfaceDrift()
+            let preset_ = await M.missingCoexistenceDNSPreset()
             let gaps_ = await M.peerSubnetGaps()
             // Only worth a fork when there is a gap to explain; an empty scan
             // must not pay for the CLI round-trip on every visit.
@@ -541,6 +583,7 @@ struct SdwanPage: View {
                 routes = routes_
                 conflicts = conflicts_
                 dnsDrift = drift_
+                dnsPresetMissing = preset_
                 subnetGaps = gaps_
                 tsAcceptsRoutes = accepts_
                 defaultRouteHolder = holder_
