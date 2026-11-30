@@ -439,7 +439,12 @@ extension AppModel {
         // a utun with the fake-ip range (198.18.x.x) is present before reporting TUN as active.
         if let tun = c["tun"] as? [String: Any] {
             let configEnabled = (tun["enable"] as? Bool) == true
-            let hasInterface = await NetScanner.mihomoTunInterface() != nil
+            let interfacePresent = await NetScanner.mihomoTunInterface(maxAge: 0.5) != nil
+            let lossVerdict = tunLossWindow.observe(missing: !interfacePresent, at: Date())
+            // 重载窗口里的缺失（`.pending`）仍算「在」：`shouldBeOn` 由它派生，
+            // 若在这里就认丢失，3 秒后的一拍会立刻触发整条 OFF 级联 —— 回滚 DNS、
+            // 翻掉开关，用户看到「点一下应用，代理就没了」。
+            let hasInterface = lossVerdict.interfaceUsable
             // reachable is required: a stale in-flight /configs response after
             // stopKernel must not re-arm the TUN switch when the core is already
             // dead. runningAsRoot alone is insufficient (it was historically not
@@ -456,12 +461,24 @@ extension AppModel {
             // cannot await its body, so the in-flight guard would clear before
             // the teardown finishes. Manual isBusy + defer guarantees the guard
             // clears only after `applyTUNState(false)` truly completes.
+            // 结案（持续缺失超过阈值）之前先确认内核还活着。内核退出时「接口没了」
+            // 是结果而不是故障，那条链路属于 reconnect()（它负责立刻回滚 DNS）；
+            // 在这里关 TUN 只会把一个可恢复的进程退出变成不可恢复的配置破坏。
+            if !hasInterface, tunOn, reachable {
+                await api.probe()
+                if !api.reachable {
+                    tunLossWindow.reset()
+                    logKernel("TUN 接口缺失且内核 API 不可达（\(api.lastProbeError ?? "无响应")）——按内核退场处置（回滚 DNS），不关闭 TUN 配置")
+                    await reconnect()
+                    return
+                }
+            }
             if reachable && configEnabled && engine.runningAsRoot && !hasInterface && tunOn,
                !engine.isBusy, !tunAutoTeardownInFlight,
                Date() >= tunStateSettleUntil {
                 tunAutoTeardownInFlight = true
                 engine.isBusy = true
-                logKernel("检测到 TUN 接口丢失（可能与其他 utun 服务冲突），正在自动关闭...")
+                logKernel("TUN 接口已连续缺失 \(Int(lossVerdict.confirmedSeconds ?? 0))s（可能与其他 utun 服务冲突），正在自动关闭...")
                 noteTunInterfaceTeardown()
                 Task {
                     defer {
@@ -619,43 +636,12 @@ extension AppModel {
         // above are dead forever. Sweep on observed system state instead.
         await sweepOrphanedTunnelDNS()
 
-        // Align static routes for excluded prefixes in sync with the real TUN state.
-        // Fresh XPC (not cached helper()) — same silent-drop issue as start/sysproxy.
-        //
-        // P0-3 两处修正：
-        //  · 「这一拍没有路由要注入」≠「已经注入过了」。旧代码把空路由图直接置
-        //    `staticRoutesInjected = true`，于是之后即使检测出真实对端网段，
-        //    `tunOn && !staticRoutesInjected` 永远为假 —— 绕行路由一辈子不再注入。
-        //    改为到期复查（30s），既不每拍 fork 探测，也不会永久锁死。
-        //  · 注入/清理失败不再只写一行日志：限流 toast 让用户知道绕行没做成，同时
-        //    `staticRoutesInjected` 保持假值让下一轮继续重试（重试语义本来就是对的，
-        //    这里只补可观测性，**不**改成放弃）。
-        if tunOn && !staticRoutesInjected {
-            if Date() >= staticRoutesCheckedUntil {
-                staticRoutesCheckedUntil = Date().addingTimeInterval(Self.kStaticRoutesRecheck)
-                let excludeRoutes = Coexistence.excludeRouteMap(await Coexistence.detect()) { cidr, kept, droppedPeer, droppedIface in
-                    self.logKernel("TUN 共存：网段 \(cidr) 被多条隧道同时声明——保留 \(kept)，忽略 \(droppedPeer)→\(droppedIface)（首赢取自检测顺序而非仲裁；若该网段黑洞请查此条）")
-                }
-                if !excludeRoutes.isEmpty {
-                    let ok = await XPCManager.shared.callSetupExcludeRoutes(excludeRoutes)
-                    logKernel("XPC Helper 注入静态路由: \(ok == true ? "成功" : (ok == nil ? "失败（特权服务不可达）" : "失败（被拒绝）"))")
-                    if ok == true { staticRoutesInjected = true } else { noteRouteXPCFailure("注入", ok: ok) }
-                } else if throttleAllows("routes.empty", interval: 300) {
-                    // 空图只做诊断记录（5 分钟一次），绝不能当成“已注入”。
-                    logKernel("TUN 共存：本次检测无对端网段需要注入静态绕行路由（\(Int(Self.kStaticRoutesRecheck))s 后复查）")
-                }
-            }
-        } else if !tunOn && staticRoutesInjected {
-            let ok = await XPCManager.shared.callCleanupAllExcludeRoutes()
-            logKernel("XPC Helper 清理静态路由: \(ok == true ? "成功" : (ok == nil ? "失败（特权服务不可达）" : "失败（被拒绝）"))")
-            if ok == true { staticRoutesInjected = false } else { noteRouteXPCFailure("清理", ok: ok) }
-        }
+        // 静态路由接管已废弃（2026-11-27，见 `auditAndRepairPeerRoutes` 的文档）：
+        // 本机不再把对端网段装成静态路由 —— 那种接管会把接口地址钉死，节点换
+        // IP 之后整段 100.x 进黑洞。这里只负责把旧版本装过的撤掉一次
+        // （Helper 逐条重验接口归属再删，不是我们的绝不动）。
+        await withdrawLegacyStaticRoutesIfNeeded()
     }
-
-    /// 静态路由注入/清理的到期复查间隔（P0-3）。`Coexistence.detect()` 会 fork
-    /// `ipconfig`/`netstat`，3 s 一拍太贵；30 s 足够跟上“用户刚打开 Tailscale”
-    /// 这种分钟级变化。
-    static let kStaticRoutesRecheck: TimeInterval = 30
 
     /// `/configs` 取失败时的统一处置（P0-3）。
     ///
@@ -672,17 +658,9 @@ extension AppModel {
         await reconnect()
     }
 
-    /// 路由 XPC 失败的限流可观测性（P0-3）：一个永远失败的注入会每轮重试，
-    /// 不能每轮弹一次 toast，但也不能只在日志里留一行。
-    private func noteRouteXPCFailure(_ action: String, ok: Bool?) {
-        guard throttleAllows("routes.xpc", interval: 60) else { return }
-        let why = ok == nil ? "特权服务不可达" : "特权服务拒绝执行"
-        showToast("静态路由\(action)失败（\(why)），将自动重试", kind: .warn)
-    }
-
     /// 同一类事件在窗口内只放行一次（日志/toast 限频）。窗口状态在
     /// `AppModel.throttleStamps`，按 key 隔离，互不影响。
-    private func throttleAllows(_ key: String, interval: TimeInterval) -> Bool {
+    func throttleAllows(_ key: String, interval: TimeInterval) -> Bool {
         let now = Date()
         if let last = throttleStamps[key], now.timeIntervalSince(last) < interval { return false }
         throttleStamps[key] = now
@@ -2087,110 +2065,133 @@ extension AppModel {
         }
         Coexistence.commitProvenance(field: "route-exclude-address", injected: ex.record)
 
-        // The system route table is the other half of the same plan. Leaving it
-        // to `staticRoutesInjected` — a latch set once when TUN came up — meant
-        // the kernel's exclusions and the real routes drifted apart for as long
-        // as TUN stayed on, and a stale route pointing into a peer tunnel is the
-        // half that actually breaks traffic. Re-push both together.
-        let excludeRoutes = Coexistence.excludeRouteMap(peers) { cidr, kept, droppedPeer, droppedIface in
-            self.logKernel("TUN 共存：网段 \(cidr) 被多条隧道同时声明——保留 \(kept)，忽略 \(droppedPeer)→\(droppedIface)（首赢取自检测顺序而非仲裁；若该网段黑洞请查此条）")
-        }
-        var routesHardFailed = false
-        if !excludeRoutes.isEmpty {
-            let routesOK = await XPCManager.shared.callSetupExcludeRoutes(excludeRoutes)
-            logKernel("TUN 共存：静态路由同步 \(routesOK == true ? "成功" : "失败")（\(excludeRoutes.count) 条）")
-            staticRoutesInjected = routesOK == true
-            // 中-7（2026-10-14）：`false` = Helper 应答了但推送失败。旧实现此时
-            // 照样提交指纹，reconcile 从此认定「已对齐」永不重试，对端网段黑洞
-            // 只能等 auditAndRepairPeerRoutes 的 600s 慢心跳。现在明确失败就不
-            // 提交指纹，下一拍 reconcile（事件驱动/60s 慢兜底）整块重推。
-            // `nil`（Helper 缺失/过旧/XPC 超时）不同：重试也不会成功，照旧提交
-            // ——否则无 Helper 的机器每拍都白做一次整块 PATCH。
-            routesHardFailed = routesOK == false
-        } else {
-            _ = await XPCManager.shared.callCleanupAllExcludeRoutes()
-            staticRoutesInjected = false
-        }
-        if routesHardFailed {
-            logKernel("TUN 共存：指纹未提交（静态路由推送被 Helper 明确拒绝），下一拍 reconcile 将重试")
-        } else {
-            lastCoexistenceFingerprint = fp
-        }
+        // 静态路由接管已废弃（2026-11-27，见 auditAndRepairPeerRoutes 的文档）。
+        // 这里原来会把 `excludeRouteMap` 派生的网段推成真实静态路由；那是
+        // `100.x` 全 `EADDRNOTAVAIL` 的成因，现在是「把旧版本装过的撤掉一次」。
+        await withdrawLegacyStaticRoutesIfNeeded()
+        lastCoexistenceFingerprint = fp
     }
 
-    /// Periodic route-table audit, and a surgical repair when it finds drift.
+    /// Periodic route-table audit — and the one repair this app still owns.
     ///
-    /// Separate from `reconcileCoexistenceIfChanged` on purpose. That one asks
-    /// "have the peers changed?" and pushes a `tun` PATCH when they have; this
-    /// one asks "does the route table still match what we already agreed?" and
-    /// touches nothing but the routes. They catch different faults and the
-    /// cheap one must not be gated on the expensive one's trigger.
+    /// ## 为什么不再装静态路由（2026-11-27）
     ///
-    /// Nothing here reloads or PATCHes the kernel. The repair is `route delete`
-    /// + `route add` on individual prefixes, which does not disturb the tunnel
-    /// or drop a single connection — the whole reason to fix this at the route
-    /// layer instead of by re-applying config.
+    /// 1.6.0 及以前，本机把对端网段装成真实静态路由
+    /// （`route add -net X -interface utunN`）。那种接管有两个致命副作用，都在
+    /// 现场机上复现过：
+    ///
+    ///  * **把接口地址钉死了**。Tailscale 换节点（换机、重装、换 tailnet）后，
+    ///    `100.100.1.20/32` 这条静态路由仍指向 utun3，而 utun3 上已没有那个
+    ///    地址 —— 所有 100.x 连接 `EADDRNOTAVAIL`；想补一条新地址的 /32，又因
+    ///    前缀相同被 `route add` 拒绝。路由表里留着一张过期地图，比没有地图糟。
+    ///  * **巡检只比"网段归谁"**。地址变了但网段归属没变，巡检一路报"归属
+    ///    正常"，用户看到的却是满屏连接失败 —— 自愈能力在错误的方向上"健康"。
+    ///
+    /// 现在分工是单向的：路由由对端隧道自己维护（它本来就是这些网段的属主），
+    /// 本机只负责让 mihomo 别抢（`tun.route-exclude-address`）。于是巡检有三
+    /// 种结论，各自的动作写在 `RouteAuditPolicy.auditAction` 里：
+    ///
+    ///  * 对端接口**地址**变了 → 重推排除项（新地址需要新的 `/32`），并逐条
+    ///    打印新旧地址；
+    ///  * 本机 TUN **抢了**对端网段 → 也只重推排除项，绝不动路由表；
+    ///  * 网段没有任何接口承载 → 只记录，不动手（对端重连时会自己恢复；替它
+    ///    装路由正是上一版的黑洞来源）。
     func auditAndRepairPeerRoutes() async {
         guard tunOn, reachable, !engine.isBusy, !sleeping else { return }
         guard Date() >= tunStateSettleUntil else { return }
 
         let peers = await Coexistence.detect()
         // LIFE-3（同形态）：detect() 的 fork 窗口内用户可能已关 TUN / 自动
-        // teardown 已持锁。往系统路由表重推对端网段之前复查入口条件，
-        // 否则会给一个已经关闭的 TUN 会话续装绕行路由。
+        // teardown 已持锁。下面要推 PATCH 之前复查入口条件。
         guard tunOn, reachable, !engine.isBusy, !sleeping, !tunAutoTeardownInFlight else { return }
-        let expected = Coexistence.excludeRouteMap(peers)
-        guard !expected.isEmpty else { return }
 
-        let drift = Coexistence.auditRoutes(expected: expected)
-        guard !drift.isEmpty else {
-            // A silent pass and a pass that never ran look identical, which makes
-            // the whole self-heal unverifiable — the mistake the Gateway loop
-            // made in the other direction by logging success unconditionally.
-            // Heartbeat on a slow cadence: enough to prove liveness in a support
-            // log, too rare to bury the lines that matter.
+        // ① 接口地址层：以前完全没有检查过的一层。
+        let snapshot = Coexistence.peerAddressSnapshot(peers)
+        let addressChanges = snapshot.changes(from: lastPeerAddressSnapshot)
+        lastPeerAddressSnapshot = snapshot
+        for line in addressChanges { logKernel("对端接口地址变化：\(line)") }
+        let addressNeedsRepush = RouteAuditPolicy.addressChangeRequiresRepush(addressChanges)
+
+        // ② 网段归属层。
+        let expected = Coexistence.excludeRouteMap(peers)
+        var drift = expected.isEmpty ? [] : Coexistence.auditRoutes(expected: expected)
+
+        guard !drift.isEmpty || addressNeedsRepush else {
             if Date() >= routeAuditHeartbeatDue {
                 routeAuditHeartbeatDue = Date().addingTimeInterval(600)
-                logKernel("路由巡检：\(expected.count) 个对端网段归属正常，无需修复")
+                let where_ = expected.isEmpty ? "未检测到需排除的对端网段" : "\(expected.count) 个对端网段归属正常"
+                logKernel("路由巡检：\(where_)，本机不接管对端路由")
             }
             return
         }
 
-        logKernel("路由巡检：发现 \(drift.count) 条对端网段异常，正在修复…")
-        for d in drift { logKernel("　· \(d.describe)") }
-
-        let replied = await XPCManager.shared.callSetupExcludeRoutes(expected)
-
-        // Verify against the table, not against the reply. A repair that
-        // reports success and changes nothing is the failure mode that let the
-        // Gateway self-heal claim "已自动恢复" 113 times in a row.
-        let after = Coexistence.auditRoutes(expected: expected)
-        let stillBroken = Set(after.map(\.cidr))
-        let fixed = drift.filter { !stillBroken.contains($0.cidr) }
-
-        for d in fixed {
-            logKernel("　✓ \(d.cidr) 已改回 \(d.expected)")
+        if !drift.isEmpty {
+            logKernel("路由巡检：发现 \(drift.count) 条对端网段异常")
+            for d in drift { logKernel("　· \(d.describe)") }
         }
-        for d in after {
-            logKernel("　✗ \(d.describe) —— 修复未生效")
+
+        let action = RouteAuditPolicy.auditAction(for: drift.map(\.inner))
+        var repaired: [String] = []
+        if action == .repushExclusions || addressNeedsRepush {
+            // 重推排除项即可，不碰路由表：mihomo 把 `tun.route-exclude-address`
+            // 里的前缀从 auto-route 里摘掉，对端隧道自己的路由就重新生效了。
+            logKernel("路由巡检：正在重推 TUN 排除项（不接管路由表）…")
+            lastCoexistenceFingerprint = ""
+            await reconcileCoexistenceIfChanged(force: true)
+
+            // 以路由表复核，而不是以日志自证 —— 声称修好却没生效，正是
+            // Gateway 自愈连报 113 次"已自动恢复"的失败形态。
+            let after = expected.isEmpty ? [] : Coexistence.auditRoutes(expected: expected)
+            let stillBroken = Set(after.map(\.cidr))
+            repaired = drift.filter { !stillBroken.contains($0.cidr) }.map { "\($0.cidr) → \($0.expected)" }
+            drift = after
+            for d in after { logKernel("　✗ \(d.describe) —— 重推排除项后仍未生效") }
+            if !repaired.isEmpty {
+                for r in repaired { logKernel("　✓ \(r) 已恢复由对端承载") }
+            }
+        } else if action == .reportOnly {
+            // 对端隧道自己会重建这条路由。替它装一条是本版本已经删掉的接管行为，
+            // 这里只留痕：真正的修复者是 tailscaled / wireguard-go 等。
+            logKernel("路由巡检：以上网段当前没有任何接口承载，等待对端隧道自行恢复（本机不再代装路由）")
         }
-        if fixed.isEmpty && replied != true {
-            logKernel("路由巡检：特权服务未响应，本轮未做任何改动")
-        }
-        logKernel("路由巡检：修复 \(fixed.count) 条，仍异常 \(after.count) 条")
 
         lastRouteRepair = RouteRepairReport(
             at: Date(),
-            fixed: fixed.map { "\($0.cidr) → \($0.expected)" },
-            remaining: after.map(\.describe)
+            fixed: repaired,
+            remaining: drift.map(\.describe),
+            addressChanges: addressChanges
         )
-        // 低-a 语义注记（2026-10-14）：`staticRoutesInjected` 的含义是「排除路由
-        // 当前归我们所有、已在系统路由表上」，不是「本轮全新注入成功」。修复
-        // 路径刷新它是正当的：上面的整表重推就是注入本身，留 false 只会让
-        // refreshConfigs 的 `tunOn && !staticRoutesInjected` 门在下一拍把同一批
-        // 路由再注一遍。全新注入失败仍在其原位可见（reconcile 打「同步失败」
-        // 且不提交指纹，见中-7）——两个通道各自记账，不靠这一个布尔区分。
-        staticRoutesInjected = true
+        logKernel("路由巡检：恢复 \(repaired.count) 条，仍异常 \(drift.count) 条，地址变化 \(addressChanges.count) 处")
+    }
+
+    /// 撤回旧版本留下的静态绕行路由（每个进程生命周期只试一次）。
+    ///
+    /// 1.6.0 及以前由本机把对端网段装成真实静态路由，那份表记在 Helper 的
+    /// `added-routes.plist` 里，重启 App、重启电脑都不会消失。本版本不再接管，
+    /// 但升级上来的机器表里仍留着指向**旧节点地址**的路由 —— 那正是 100.x
+    /// 全部 `EADDRNOTAVAIL` 的直接原因。所以升级后主动清一次：Helper 会逐条
+    /// 重验接口归属再删，不是我们的绝不动。
+    func withdrawLegacyStaticRoutesIfNeeded() async {
+        guard !legacyRouteWithdrawalDone else { return }
+        guard Date() >= legacyRouteWithdrawalNextAttempt else { return }
+        let ok = await XPCManager.shared.callCleanupAllExcludeRoutes()
+        switch ok {
+        case true?:
+            // Helper 逐条重验了归属才删，所以这里的成功只代表「表里已经没有
+            // 属于我们的绕行路由」，不代表它一定删过什么。
+            legacyRouteWithdrawalDone = true
+            logKernel("已撤回旧版本遗留的静态绕行路由（本版本不再接管对端网段）")
+        case false?:
+            legacyRouteWithdrawalNextAttempt = Date().addingTimeInterval(300)
+            if throttleAllows("routes.legacyWithdraw", interval: 300) {
+                logKernel("撤回旧版本静态绕行路由：Helper 拒绝执行，5 分钟后再试")
+            }
+        case nil:
+            legacyRouteWithdrawalNextAttempt = Date().addingTimeInterval(60)
+            if throttleAllows("routes.legacyWithdraw", interval: 300) {
+                logKernel("撤回旧版本静态绕行路由：特权服务不可达，60 秒后再试")
+            }
+        }
     }
 
     /// Peer subnets the tailnet advertises that the local route table does not
@@ -2235,9 +2236,16 @@ extension AppModel {
             if let b = backup { await restoreConfigSnapshot(b, at: path) }
             showToast("DNS 出口修复失败，已回滚：\(reason)", kind: .error)
         }
-        if let err = await engine.validateConfig() {
+        // 三态：只有"内容确实写坏了"才回滚；离线导致校验做不完，不该让用户
+        // 的 DNS 修复被撤销（那正是旧实现把网络问题报成配置错误的形态）。
+        switch await engine.validateConfig() {
+        case .invalid(let err):
             await rollback(err)
             return false
+        case .unavailable(let why):
+            logKernel("DNS 出口修复：配置校验无法完成（\(why)），继续由内核重载判定")
+        case .valid:
+            break
         }
         do {
             try await api.reloadConfig(path: path)
@@ -2535,29 +2543,9 @@ extension AppModel {
             // 失败结果）。先停流量层（清静态路由 + 物理清残留），再恢复
             // 解析层：DNS 恢复的一刻路由已经直连，新连接一次成功。对齐
             // performCleanup「先断流量层、再恢复解析层」的既有分层。
-            // The kernel that owned these is gone — same teardown intent as
-            // `stopEngine`, and (X-1) the same three-state semantics: only a
-            // confirmed cleanup clears the latch.
-            if staticRoutesInjected {
-                let ok = await XPCManager.shared.callCleanupAllExcludeRoutes()
-                switch ok {
-                case .some(true):
-                    staticRoutesInjected = false
-                    logKernel("XPC Helper 清理静态路由: 成功")
-                case .some(false):
-                    logKernel("XPC Helper 清理静态路由: 失败（特权服务拒绝执行），保留标记待续清")
-                case .none:
-                    // X-1：nil 只表示「Helper 不可达」，不等于「没有路由要清」。
-                    // 旧实现 `ok == true || ok == nil` 把标记清掉，孤儿静态路由
-                    // 从此无人认领（与 stopEngine 的三态语义相反）。保留标记：
-                    // Helper 恢复后自身会回收孤儿路由，内核恢复后 refreshConfigs
-                    // 的 `!tunOn && staticRoutesInjected` 分支也会继续续清。
-                    logKernel("XPC Helper 清理静态路由: 失败（特权服务不可达），保留标记待下次续清")
-                    if throttleAllows("routes.deadKernelCleanup", interval: 120) {
-                        showToast("关闭 TUN 时未能清理静态路由（特权服务不可达），已留待续清", kind: .warn)
-                    }
-                }
-            }
+            // 静态路由接管已废弃：这里只需撤回旧版本装过的路由（一次，失败
+            // 带退避重试），不再有「本进程注入过」的标记可清。
+            await withdrawLegacyStaticRoutesIfNeeded()
             if NetScanner.hasDownedMihomoTun() {
                 logKernel("关闭 TUN 时检测到残留 utun，请求特权服务物理清理…")
                 _ = await XPCManager.shared.callCleanupTUNResidual()
@@ -2829,12 +2817,26 @@ extension AppModel {
                 }
             }
         } else {
+            let patchReason = engine.lastPatchError
             await api.probe()
             if api.reachable {
-                showToast(want ? "TUN 模式开启失败" : "TUN 模式关闭失败", kind: .error)
+                // 内核还活着：失败要么是它不接受这块配置，要么是接受了但回读
+                // 未生效。两种都得把原因说出来 —— 旧实现只有一句"拒绝"，用户
+                // 与支持都无从判断是字段名、权限还是版本问题（问题 7）。
+                let detail = patchReason.map { "：\($0)" } ?? "（写入被接受但回读未生效）"
+                logKernel("TUN 阶段：\(want ? "开启" : "关闭")未生效\(detail)")
+                tunLossWindow.reset()
+                showToast("TUN 模式\(want ? "开启" : "关闭")失败\(detail)",
+                          kind: .error, duration: want ? 8 : 6)
             } else {
-                // Kernel died mid-flight — surface it instead of failing silently.
-                showToast(want ? "TUN 开启失败（内核未运行）" : "TUN 已随内核停止关闭", kind: want ? .error : .ok)
+                // 内核在 PATCH 途中退出。旧实现只换一句 toast 就结束，系统 DNS
+                // 仍指着 198.18（一个随内核消失的假网关）—— 现场 53 秒黑洞。
+                // 所有权交给 reconnect()：它负责回滚 DNS/系统代理，并按真实
+                // 状态收敛开关。
+                logKernel("TUN 阶段：PATCH 失败且内核 API 不可达（\(api.lastProbeError ?? "无响应")），按内核退场处置（回滚 DNS）")
+                tunLossWindow.reset()
+                await reconnect()
+                return
             }
         }
     }
@@ -4106,22 +4108,44 @@ extension AppModel {
             return false
         }
 
-        engine.setTopLevelScalars(overrides)
-        persistTunStateForReload()
+        // 2026-11-27：校验从「写完再看」改成「先合成候选、校验通过才落盘」。
+        //
+        // 旧顺序（写盘 → `-t` → 失败就把整份备份覆盖回去）在离线环境里是有害
+        // 的：只要 `-t` 因为拿不到 geo 数据而失败，用户在设置页改的每一项都会被
+        // 静默回滚，而他看到的是一句「配置无效」。现在：
+        //   1. 候选内容在内存里合成（这笔写入 + 运行态 TUN 状态），一次生成、
+        //      校验与落盘共用同一个字符串 —— 校验 A 却写 B 的形态就此消失；
+        //   2. `-t` 校验的是候选（`-f`），磁盘上还是旧内容；
+        //   3. 只有 `.invalid`（内容确实写坏了）才拒绝，而且**一个字节都没写过**，
+        //      所以失败的影响范围就是本次写入，不需要、也不存在回滚；
+        //   4. `.unavailable`（离线 / geo 数据缺失）只记警告，照常写入 —— 那是
+        //      网络的错，不是用户配置的错。
+        guard let candidate = engine.composedConfig(applying: overrides,
+                                                    tunEnabled: tunOn,
+                                                    tunDevice: pinnedTunDevice) else {
+            logKernel("持久化写入取消：无法合成候选配置内容（读不到 \(path)）")
+            showToast("无法读取当前配置，已取消修改", kind: .error)
+            return false
+        }
 
-        if let err = await engine.validateConfig() {
-            await restoreConfigSnapshot(backup, at: path)
-            // 区分“这一笔写入写坏了”和“文件本来就不合法”：两者都必须回滚，
-            // 但责任方不同，用户看到的措辞必须能分辨，否则改个日志级别也会被
-            // 告知“配置无效”却不知道是谁弄坏的。
-            if await engine.validateConfig() != nil {
-                logKernel("持久化写入回滚：config.yaml 本身校验不通过（\(err)）")
-                showToast("配置本身校验不通过，已回滚：\(err)", kind: .error)
-            } else {
-                logKernel("持久化写入回滚：写入导致配置无效（\(err)）")
-                showToast("配置无效，已回滚：\(err)", kind: .error)
-            }
+        switch await engine.validateConfig(candidate: candidate) {
+        case .invalid(let err):
+            logKernel("持久化写入取消：候选配置校验不通过（\(err)），磁盘未改动")
+            showToast("配置无效，未写入：\(err)", kind: .error)
             await refreshConfigs()
+            return false
+        case .unavailable(let why):
+            logKernel("候选配置校验无法完成（\(why)），按原样写入，重载时由内核再判定")
+            if throttleAllows("config.validate.unavailable", interval: 300) {
+                showToast("当前无法校验配置（离线或 geo 数据缺失），已按原样写入", kind: .warn)
+            }
+        case .valid:
+            break
+        }
+
+        guard engine.writeConfigFile(candidate, writer: "patchPersistentTransactionalBody") else {
+            logKernel("持久化写入失败：config.yaml 未写入成功，磁盘保持原样")
+            showToast("配置写入失败，已保持原配置不变", kind: .error)
             return false
         }
 
@@ -4256,8 +4280,15 @@ extension AppModel {
             attemptedProfile = true
             try store.writeProviderProfile(profileID, text: nextProfile)
         }, validate: {
-            if await engine.validateConfig() != nil {
-                throw ProviderOperationError.message("订阅修改后的配置校验失败，已回滚")
+            // 只拒绝确证的配置错误：离线/geo 数据缺失时 `-t` 也会失败，但那
+            // 与订阅写入是否合法无关，不能因此回滚用户的整笔修改。
+            let verdict = await engine.validateConfig()
+            if let err = verdict.message {
+                if verdict.isEnvironmentFailure {
+                    logKernel("订阅写入：配置校验无法完成（\(err)），由内核重载判定")
+                } else {
+                    throw ProviderOperationError.message("订阅修改后的配置校验失败：\(err)，已回滚")
+                }
             }
             try requireProviderSnapshot(profileID, runtime: expectedWritten)
         }, apply: {
@@ -4431,12 +4462,17 @@ extension AppModel {
         }
 
         persistTunStateForReload()
-        if let err = await engine.validateConfig() {
+        switch await engine.validateConfig() {
+        case .invalid(let err):
             // CFG-8：回滚走 restoreConfigSnapshot（atomic write 后补 0600）。
             await restoreConfigSnapshot(backup, at: path)
             noteConfigContentChanged()
             showToast("转发配置无效，已回滚：\(err)", kind: .error)
             return false
+        case .unavailable(let why):
+            logKernel("端口转发：配置校验无法完成（\(why)），继续由内核重载判定")
+        case .valid:
+            break
         }
         do {
             try await api.reloadConfig(path: path)
@@ -4461,7 +4497,6 @@ extension AppModel {
         // disk to preserve a live root TUN — force it back off so the next
         // ensureRunning cannot auto-bring TUN up from a dead session.
         let hadTun = tunOn
-        let hadStaticRoutes = staticRoutesInjected
         await engine.stopKernel()
         reachable = false
         tunOn = false
@@ -4481,30 +4516,9 @@ extension AppModel {
             _ = await engine.setSystemProxy(enabled: false, port: port)
             systemProxyOn = false
         }
-        // Clear SD-WAN static routes that were injected while TUN was live.
-        // stopKernel does not touch Helper route state; without this, excluded
-        // prefixes stay pinned after the core is gone. Fresh XPC only.
-        if hadStaticRoutes {
-            let ok = await XPCManager.shared.callCleanupAllExcludeRoutes()
-            switch ok {
-            case .some(true):
-                staticRoutesInjected = false
-                logKernel("XPC Helper 清理静态路由: 成功")
-            case .some(false):
-                // Helper 明确拒绝：路由可能还在。保留标记，让下一拍 refreshConfigs
-                // 的清理分支（`!tunOn && staticRoutesInjected`）继续续清。
-                logKernel("XPC Helper 清理静态路由: 失败（特权服务拒绝执行），保留标记待续清")
-            case .none:
-                // P1-4：nil 只表示“Helper 不可达”，**不等于**“没有路由要清”。
-                // 旧代码在这里把标记置假，退出留下的孤儿静态路由就再也没人认领
-                // （Helper 升级后出现过同类事故）。保留标记：Helper 恢复后它自身会
-                // 回收孤儿路由，本进程下一拍的清理分支也会继续尝试。
-                logKernel("XPC Helper 清理静态路由: 失败（特权服务不可达），保留标记待下次续清")
-                if throttleAllows("routes.exitCleanup", interval: 120) {
-                    showToast("退出时未能清理静态路由（特权服务不可达），已留待续清", kind: .warn)
-                }
-            }
-        }
+        // 撤回旧版本留下的静态绕行路由。stopKernel 不碰 Helper 的路由状态，
+        // 不撤的话那些前缀会留在表里指着已经消失的 utun。Fresh XPC only。
+        await withdrawLegacyStaticRoutesIfNeeded()
         // Physical residual: killall may leave a downed 198.18 utun whose
         // Supplemental DNS resolver still pins the fake-ip gateway. Only act
         // when a downed proxyTun is present (or TUN was on and still visible).
@@ -4541,7 +4555,13 @@ extension AppModel {
                 }
 
                 // Not reachable after retries — surface the REAL reason.
-                if let cfgErr = await self.engine.validateConfig() {
+                let verdict = await self.engine.validateConfig()
+                if let cfgErr = verdict.message, verdict.isEnvironmentFailure {
+                    // 离线/geo 数据缺失也会让 `-t` 失败：这时报"配置错误"是错的，
+                    // 用户会去翻一份其实没问题的配置文件。
+                    self.logKernel("配置校验无法完成（\(cfgErr)）——核心未响应与配置内容无关，请检查内核/权限/网络")
+                    self.showToast("核心启动失败：无法校验配置（\(cfgErr)）", kind: .error)
+                } else if let cfgErr = verdict.message {
                     self.logKernel("配置错误，核心无法启动：\(cfgErr)")
                     self.showToast("配置错误：\(cfgErr)", kind: .error)
                 } else {

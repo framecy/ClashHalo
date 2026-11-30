@@ -293,6 +293,15 @@ func log(_ msg: String) {
     }
 }
 
+/// 内核日志的最后若干行（单行拼接，便于随一行 helper.log 一起落盘）。
+func tailOfKernelLog(_ path: String, lines: Int) -> String {
+    guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return "" }
+    return text.split(separator: "\n")
+        .suffix(lines)
+        .map { $0.trimmingCharacters(in: .whitespaces) }
+        .joined(separator: " | ")
+}
+
 /// 写一个 sysctl 键（`sysctl -w key=value`），退出码 0 为成功，失败记日志。
 /// setGatewayMode 的正写/回滚与 handleClientExit 的死亡清理共用。
 private func runSysctl(_ key: String, _ value: String) -> Bool {
@@ -473,6 +482,7 @@ class Helper: NSObject, HelperProtocol {
         let logDir = "/Library/Logs/ClashHalo"
         try? FileManager.default.createDirectory(atPath: logDir, withIntermediateDirectories: true)
         let logFile = "\(logDir)/mihomo-root.log"
+        var rootLogHandle: FileHandle?
         FileManager.default.createFile(atPath: logFile, contents: nil)
         if let handle = try? FileHandle(forWritingTo: URL(fileURLWithPath: logFile)) {
             // Hard size cap: the 2026-09-12 incident burned 63 GB in one hour
@@ -485,8 +495,13 @@ class Helper: NSObject, HelperProtocol {
                 try? handle.truncate(atOffset: 0)
                 log("startMihomo: mihomo-root.log over cap, truncated")
             }
+            // 追加，不覆盖：`FileHandle(forWritingTo:)` 打开即 offset=0，旧行为
+            // 会把上一轮内核的最后几行（退出原因）原地抹掉，于是"内核为什么死"
+            // 在日志里永远查不到。
+            handle.seekToEndOfFile()
             process.standardOutput = handle
             process.standardError = handle
+            rootLogHandle = handle
         }
 
         do {
@@ -494,6 +509,22 @@ class Helper: NSObject, HelperProtocol {
             Self.mihomoProcess = process
             Self.setState { mihomo, _, _ in mihomo = true }
             Self.armWatchForCurrentClient()
+            // 启动边界：两轮输出首尾相接时，这一行是唯一的归属证据。
+            if let handle = rootLogHandle {
+                let stamp = ISO8601DateFormatter().string(from: Date())
+                try? handle.write(contentsOf: Data("=== ClashHalo spawn pid=\(process.processIdentifier) at \(stamp) mode=root ===\n".utf8))
+            }
+            // 反向监视内核：进程退出是事件，不该靠 App 下一次探活去猜。旧实现
+            // 里 root 内核安静死掉，Helper 与 App 都没有任何记录。
+            process.terminationHandler = { proc in
+                let status = proc.terminationStatus
+                let signalled = proc.terminationReason == .uncaughtSignal
+                let tail = tailOfKernelLog(logFile, lines: 20)
+                log("内核进程已退出（root 模式）：pid \(proc.processIdentifier)，"
+                    + (signalled ? "被信号终止（signal \(status)）" : "退出码 \(status)")
+                    + (tail.isEmpty ? "；日志无内容" : "；最后 20 行：\(tail)"))
+                Helper.setState { mihomo, _, _ in mihomo = false }
+            }
             log("startMihomo: started pid \(process.processIdentifier)")
             reply(true)
         } catch {

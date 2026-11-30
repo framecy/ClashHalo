@@ -380,9 +380,27 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
     func noteConnectionsFetchFailure(_ error: Error) {
         connFetchFailStreak += 1
         let now = Date()
+        // 连续两次拿不到快照就不再只是"这一拍运气不好"：内核要么在重载，要么
+        // 已经走了。旧实现只写一行日志（还限频 30s），于是内核退出后 App 静默
+        // 空转，直到下一次 `/configs` 失败才反应过来 —— 现场量到的 DNS 黑洞
+        // 是 53 秒。这里主动把探活权交给 reconnect()（它拥有 DNS 回滚）。
+        if connFetchFailStreak >= 2, reachable, throttleAllows("connFetch.reconnect", interval: 10) {
+            logKernel("连接快照连续 \(connFetchFailStreak) 次获取失败（\(error.localizedDescription)），触发内核探活与恢复")
+            Task { await self.reconnect() }
+        }
         guard now.timeIntervalSince(connFetchFailLastLogged) >= 30 else { return }
         connFetchFailLastLogged = now
-        logKernel("连接快照获取失败（连续 \(connFetchFailStreak) 次）：\(error.localizedDescription)")
+        let endpoint = "\(api.host):\(api.port)"
+        logKernel("连接快照获取失败（连续 \(connFetchFailStreak) 次，端点 \(endpoint)，内核 pid \(kernelPIDDescription())）：\(error.localizedDescription)")
+    }
+
+    /// 内核进程号的诊断描述（用户模式可直读；根模式由 Helper 持有，App 只知
+    /// 道"在跑/不在跑"）。写进日志是为了让"快照拿不到"能对上"哪个进程没了"。
+    private func kernelPIDDescription() -> String {
+        if let p = engine.userKernelProcess {
+            return String(p.processIdentifier) + (p.isRunning ? "" : "（已退出）")
+        }
+        return engine.runningAsRoot ? "root 模式（由特权服务持有）" : "未知"
     }
 
     func noteConnectionsFetchSuccess() {
@@ -405,12 +423,6 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
             updateKeepAwakeAssertion()
         }
     }
-    var staticRoutesInjected = false
-    /// `staticRoutesInjected` 的“到期复查”时间戳。
-    ///
-    /// 空路由图不再把自己标成“已注入”（那会把后续真实出现的对端网段永久锁死），
-    /// 改为按这个时间点重新检测；检测要 fork `ipconfig`/`netstat`，所以不能每拍做。
-    var staticRoutesCheckedUntil: Date = .distantPast
     /// 限频时间戳表（日志与 toast 共用，键由调用点自己定）。
     ///
     /// 失败原因会被 3 s / 60 s 两种节拍重复撞见；不限频就等于把日志刷满，而刷满的
@@ -648,10 +660,36 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
         let fixed: [String]
         /// Drifts the repair did not resolve, described in full.
         let remaining: [String]
+        /// 本轮观察到的对端接口地址变化（"tailscale / utun3：新增 100.100.1.21，
+        /// 消失 100.100.1.20"）。以前这类变化根本不被检查：网段归属没变，
+        /// 巡检照旧报"正常"，而本机钉住老地址的静态路由已经在黑洞所有 100.x。
+        let addressChanges: [String]
+
+        init(at: Date, fixed: [String], remaining: [String], addressChanges: [String] = []) {
+            self.at = at
+            self.fixed = fixed
+            self.remaining = remaining
+            self.addressChanges = addressChanges
+        }
     }
     @Published var lastRouteRepair: RouteRepairReport?
     /// Earliest time the route audit may log a "nothing to do" heartbeat.
     var routeAuditHeartbeatDue: Date = .distantPast
+    /// 上一轮巡检看到的对端接口地址（peer → iface → IPv4）。用于发现"节点换了"。
+    var lastPeerAddressSnapshot = PeerAddressSnapshot()
+    /// 「utun 不见了」的持续观察窗（问题 3）：只有连续缺失超过阈值才认作故障。
+    var tunLossWindow = TunLossWindow()
+    /// 内核退出恢复去抖（见 `scheduleKernelExitRecovery`）。
+    var kernelExitRecoveryInFlight = false
+    /// 旧版本静态绕行路由是否已确认撤回（本进程内）。
+    ///
+    /// 只有 Helper 明确应答成功才置真；拒绝或不可达都保留假值并按退避重试，
+    /// 否则「升级后第一次启动时 Helper 正好没响应」会让那批过期路由永久留在
+    /// 表里 —— 而它们存在一天，100.x 就一天是 EADDRNOTAVAIL。
+    var legacyRouteWithdrawalDone = false
+    /// 下次允许重试撤回旧静态路由的时间（失败退避：Helper 拒绝 5 分钟、
+    /// 特权服务不可达 60 秒）。
+    var legacyRouteWithdrawalNextAttempt: Date = .distantPast
     /// True while `applyGatewayMode(true)` is midway through writing and
     /// reloading the Gateway overrides.
     ///
@@ -896,6 +934,14 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
         // referencing AppModel directly (decoupling — they no longer call
         // AppModel.shared).
         engine.onLog = { [weak self] msg in self?.logKernel(msg) }
+        // 内核退出是事件，不是"探测失败"。收到就立刻走一次重连：那条链路的
+        // 首要动作是回滚 DNS（`restoreTunnelDNS`），否则系统解析器还指着
+        // 198.18.0.1 —— 一个已经随内核消失的假网关，整机 DNS 全黑。
+        engine.onKernelExit = { [weak self] text in
+            guard let self else { return }
+            self.logKernel(text)
+            self.scheduleKernelExitRecovery()
+        }
         XPCManager.shared.onLog = { [weak self] msg in
             Task { @MainActor in self?.logKernel(msg) }
         }
@@ -1118,6 +1164,21 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
         }
     }
 
+    /// 内核退出后的一次性恢复：立刻重探 + 回滚 DNS，并把开关状态对齐真实情况。
+    ///
+    /// 用 200 ms 去抖，而不是直接 `await reconnect()`：内核退出往往伴随
+    /// Helper 的清理回调与 App 自己的 3 s 探活同时到达，三路各跑一次重连等于
+    /// 把 DNS 回滚做三遍（每次都要写系统 DNS 并等 `scutil`）。
+    private func scheduleKernelExitRecovery() {
+        guard !kernelExitRecoveryInFlight else { return }
+        kernelExitRecoveryInFlight = true
+        Task {
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            self.kernelExitRecoveryInFlight = false
+            await self.reconnect()
+        }
+    }
+
     func reconnect() async {
         stopStreams()
 
@@ -1147,6 +1208,14 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
             if let why = api.lastProbeError, why != lastLoggedProbeError {
                 lastLoggedProbeError = why
                 logKernel("内核 API 不可达：\(why)")
+            }
+            // 根模式下内核由 Helper 持有，App 拿不到退出码，日志文件仍可读：
+            // 把它的最后 20 行留在 App 日志里，用户报障时不必再教他去找
+            // /Library/Logs（现场报告的原话是「内核自行退出且零日志」）。
+            if wasReachable, engine.runningAsRoot, throttleAllows("kernel.rootExitEvidence", interval: 60) {
+                let tail = await engine.rootKernelLogTail(lines: 20)
+                logKernel("内核进程不告而别（root 模式，Helper 未上报退出码）"
+                          + (tail.isEmpty ? "；root 日志无内容" : "；最后 20 行：\(tail)"))
             }
         } else if lastLoggedProbeError != nil {
             lastLoggedProbeError = nil
@@ -2526,11 +2595,66 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
     /// This catches two failure modes:
     /// 1. DNS drift: system DNS was reset by macOS (e.g. network change)
     /// 2. Interface loss: mihomo's utun disappeared while other utun interfaces remain
+    /// 一次 TUN 接口存在性采样，并判断「内核还活不活」。
+    ///
+    /// 三种结论刻意分开，因为处置完全不同：
+    ///
+    ///  * `.present`  —— 接口在，继续做 DNS/共存校验。
+    ///  * `.reloading`—— 缺了但还在观察窗内（默认 10s）。`PUT /configs?force=true`
+    ///    会拆掉 utun 再重建，这段空窗期里**任何**基于单次快照的判定都会把一次
+    ///    正常重载读成故障 —— 旧实现正是在这里永久关掉 TUN，还顺手删静态路由。
+    ///  * `.kernelGone`—— 缺了，而且内核 API 也不可达。这时「接口消失」是结果而
+    ///    不是故障：处置权属于 `reconnect()`（它负责 1s 级回滚 DNS 与系统代理）。
+    ///    在这里关 TUN 只会把一次可恢复的进程退出变成不可恢复的配置破坏。
+    ///  * `.lost`     —— 缺了、内核仍可达、且持续超阈值：这才是真的接口丢失。
+    enum TUNInterfaceSample: Equatable {
+        case present
+        case reloading(elapsed: TimeInterval)
+        case kernelGone(reason: String)
+        case lost(seconds: TimeInterval)
+    }
+
+    /// 采样一次并用 `tunLossWindow` 结案。会顺带刷新 `api.reachable`。
+    func sampleTUNInterface(reason: String) async -> TUNInterfaceSample {
+        let present = await NetScanner.mihomoTunInterface(maxAge: 0.5) != nil
+        let verdict = tunLossWindow.observe(missing: !present, at: Date())
+        switch verdict {
+        case .present:
+            return .present
+        case .pending(let elapsed):
+            if throttleAllows("tun.lossWindow", interval: 300) {
+                logKernel("TUN 接口暂不可见（已 \(Int(elapsed))s，\(reason)）：内核可能正在重载，本轮不判定丢失")
+            }
+            return .reloading(elapsed: elapsed)
+        case .confirmed(let seconds):
+            // 先探活：内核已退出时「接口消失」只是结果，不该按接口故障处置。
+            await api.probe()
+            guard api.reachable else {
+                return .kernelGone(reason: api.lastProbeError ?? "内核 API 无响应")
+            }
+            return .lost(seconds: seconds)
+        }
+    }
+
     private func verifyTUNConfig() async {
         guard tunOn && reachable && !sleeping else { return }
 
-        // Check 1: Verify the TUN interface actually exists
-        if await NetScanner.mihomoTunInterface() == nil {
+        // Check 1: 接口还在不在 —— 但先分清「真的没了 / 正在重载 / 内核已退出」。
+        //
+        // 旧实现只看一次快照，而 `PUT /configs?force=true` 是整份重建（拆 utun →
+        // 建 utun），1–3 秒内路由表里没有那个名字。巡检撞上这个窗口就宣布接口
+        // 丢失、永久关掉 TUN，用户看到的却是「改个规则代理就没了」。
+        switch await sampleTUNInterface(reason: "30s 巡检") {
+        case .present:
+            break
+        case .reloading:
+            return
+        case .kernelGone(let why):
+            tunLossWindow.reset()
+            logKernel("TUN 巡检：接口缺失且内核已退出（\(why)）——按内核退场处置（回滚 DNS），不关闭 TUN 配置")
+            await reconnect()
+            return
+        case .lost(let seconds):
             // Share the in-flight guard with refreshConfigs' B10 auto-teardown so
             // the 3 s poll and this 30 s probe never both fire `applyTUNState`.
             // Also hold `engine.isBusy` for the duration so a user toggle / restart
@@ -2548,7 +2672,7 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
                 engine.isBusy = false
                 tunAutoTeardownInFlight = false
             }
-            logKernel("检测到 TUN 接口丢失（可能与其他 utun 服务并存导致冲突），正在自动关闭...")
+            logKernel("TUN 接口已连续缺失 \(Int(seconds))s 且内核仍可达（可能与其他 utun 服务并存导致冲突），正在自动关闭...")
             // Both teardown sites must feed the flap breaker, or a flap driven by
             // this 30 s probe alone never counts and the loop runs forever.
             // `noteTunInterfaceTeardown` emits its own terminal toast when it
@@ -2556,7 +2680,7 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
             if !noteTunInterfaceTeardown() {
                 showToast("TUN 接口异常，已自动关闭", kind: .warn)
             }
-            await applyTUNState(false, reason: "30s 巡检：接口丢失自动关闭")
+            await applyTUNState(false, reason: "30s 巡检：接口连续缺失 \(Int(seconds))s 自动关闭")
             // Fallback (shared with refreshConfigs B10): physically neutralize a
             // lingering downed mihomo utun via the privilege Helper so its DNS
             // resolver can't keep pinning 198.18.0.1. Gated on hasDownedMihomoTun

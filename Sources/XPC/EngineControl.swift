@@ -44,7 +44,21 @@ import SystemConfiguration
     private var userProcess: Process?
 
     /// Injected log sink (set by AppModel) — avoids referencing AppModel here.
+    /// 最近一次 `PATCH /configs` 的失败原因（成功即清空）。
+    var lastPatchError: String?
+    /// 用户模式内核进程（只读镜像，供诊断日志取 pid / 存活状态）。
+    var userKernelProcess: Process? { userProcess }
     var onLog: ((String) -> Void)?
+    /// 内核进程退出时回调（用户模式由 `terminationHandler` 驱动）。
+    ///
+    /// 现场报告（1.6.0）：内核自己退出，App 侧**一行日志都没有**，用户只看到
+    /// 「网页打不开」，53 秒后 DNS 才被回滚。全仓此前没有任何一处监听内核退出
+    /// （`terminationHandler`/`waitpid`/`SIGCHLD` 零命中），所以「内核什么时候
+    /// 死的、退出码是什么、最后说了什么」这些现场根本不存在。这个回调就是补上
+    /// 这条证据链：App 收到后立刻记日志并触发一次 `reconnect()`（1s 级回滚 DNS）。
+    var onKernelExit: ((String) -> Void)?
+    /// 根模式内核日志（Helper 写入），App 只读。
+    static let rootKernelLogPath = "/Library/Logs/ClashHalo/mihomo-root.log"
 
     /// Optional redactor for secrets that land in on-disk YAML (auth keys, …).
     /// Applied only when the caller asks for a *display* copy; the live file
@@ -227,12 +241,21 @@ import SystemConfiguration
     /// Cheap single-read precondition for the launch-time config normalizers.
     /// Returns false only when every invariant they enforce already holds, which
     /// is the steady state after the first launch.
+    /// 已知必然 404 的 MMDB 源（`Loyalsoldier/v2ray-rules-dat` 不发布 mmdb）。
+    /// `normalizeGeoxURL` 修它，`configNeedsNormalizing` 检查它，两处共用一份常量。
+    static let brokenGeoxMMDB = "Loyalsoldier/v2ray-rules-dat@release/country.mmdb"
+
     private func configNeedsNormalizing() -> Bool {
         guard let text = try? String(contentsOfFile: configFilePath, encoding: .utf8) else {
             return true   // unreadable: let the normalizers deal with it
         }
         // Any of these means at least one normalizer has work to do.
         if text.contains("geodata.kelee.one") { return true }
+        // 2026-11-27：`normalizeGeoxURL` 一直在修这条必然 404 的 MMDB 源，但
+        // 这个前置门从不检查它 —— 于是线上 config.yaml 至今指着一个 404 的
+        // country.mmdb，每次 `-t` 都要下载、每次失败都让整份写入被回滚。
+        // 修的病与检查的病必须是同一个，否则"已经修好了"永远不成立。
+        if text.contains(Self.brokenGeoxMMDB) { return true }
         if !text.contains("geodata-mode") { return true }
         if !text.contains("geodata-loader") { return true }
 
@@ -294,8 +317,17 @@ import SystemConfiguration
     func setTunEnabled(_ on: Bool, writer: String = #function) {
         let path = configFilePath
         guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return }
+        let next = Self.applyingTunEnabled(on, to: text)
+        if next != text { writeConfig(next, to: path, writer: writer) }
+    }
+
+    /// 纯文本版 `setTunEnabled`：只返回改好的内容，不碰磁盘。
+    ///
+    /// 抽出来的唯一理由，是让持久化事务能**先校验候选内容、再落盘**。事务若另
+    /// 写一套编辑器，校验的是一份内容、写下去的是另一份 —— 那等于没校验。
+    static func applyingTunEnabled(_ on: Bool, to text: String) -> String {
         var lines = text.components(separatedBy: "\n")
-        var inTun = false, changed = false
+        var inTun = false
         for i in lines.indices {
             let line = lines[i]
             // Top-level key (no leading whitespace) ends the previous block.
@@ -307,14 +339,11 @@ import SystemConfiguration
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.hasPrefix("enable:") {
                 let indent = String(line.prefix(while: { $0 == " " || $0 == "\t" }))
-                let want = "\(indent)enable: \(on)"
-                if line != want { lines[i] = want; changed = true }
+                lines[i] = "\(indent)enable: \(on)"
                 inTun = false   // only the first enable: under tun:
             }
         }
-        if changed {
-            writeConfig(lines.joined(separator: "\n"), to: path, writer: writer)
-        }
+        return lines.joined(separator: "\n")
     }
 
     /// Read the `tun.device` pin currently on disk, if any (line scan, same
@@ -392,6 +421,13 @@ import SystemConfiguration
             onLog?("写入 tun.device 失败：无法读取 \(path)（权限或文件不存在）")
             return false
         }
+        let next = Self.applyingTunDevice(name, to: text)
+        return next == text ? true : writeConfig(next, to: path, writer: writer)
+    }
+
+    /// 纯文本版 `setTunDevice`：`nil` 删掉 `device:` 键，非 nil 改写或补插。
+    /// 与 `applyingTunEnabled` 同一口径，供事务在内存里合成候选内容。
+    static func applyingTunDevice(_ name: String?, to text: String) -> String {
         var lines = text.components(separatedBy: "\n")
         var inTun = false, changed = false, tunIdx = -1
         var i = 0
@@ -423,10 +459,7 @@ import SystemConfiguration
             lines.insert("  device: \(name)", at: tunIdx + 1)
             changed = true
         }
-        if changed {
-            return writeConfig(lines.joined(separator: "\n"), to: path, writer: writer)
-        }
-        return true
+        return lines.joined(separator: "\n")
     }
 
     // MARK: - DNS resolver interface pins (config.yaml editing)
@@ -495,6 +528,12 @@ import SystemConfiguration
     func setTopLevelScalars(_ kv: [String: Any], writer: String = #function) -> Bool {
         let path = configFilePath
         guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return false }
+        return writeConfig(Self.applyingScalars(kv, to: text), to: path, writer: writer)
+    }
+
+    /// 纯文本版 `setTopLevelScalars`：把标量/一层嵌套块渲染进 YAML 文本。
+    /// 抽出来给持久化事务做「候选内容预校验」用（见 `composedConfig`）。
+    static func applyingScalars(_ kv: [String: Any], to text: String) -> String {
         var lines = text.components(separatedBy: "\n")
         func render(_ v: Any) -> String {
             if let b = v as? Bool { return b ? "true" : "false" }
@@ -503,11 +542,11 @@ import SystemConfiguration
             if let s = v as? String { return Self.quoteYAMLScalarIfNeeded(s) }
             return "\(v)"
         }
-        
+
         for (key, value) in kv {
             if let nested = value as? [String: Any] {
                 // Handle one level of nesting for known blocks: tun, dns, sniffer
-                setNestedScalars(parent: key, kv: nested, in: &lines)
+                applyingNestedScalars(parent: key, kv: nested, in: &lines)
             } else {
                 let val = render(value)
                 var found = false
@@ -521,7 +560,27 @@ import SystemConfiguration
                 if !found { lines.insert("\(key): \(val)", at: 0) }
             }
         }
-        return writeConfig(lines.joined(separator: "\n"), to: path, writer: writer)
+        return lines.joined(separator: "\n")
+    }
+
+    /// 事务用的候选内容：把这笔写入和运行态 TUN 状态一次渲染到内存，**不落盘**。
+    ///
+    /// 顺序与 `patchPersistentTransactionalBody` 的旧流程一致（先是调用方的
+    /// overrides，再是 `persistTunStateForReload` 的 tun 状态），差别是结果既
+    /// 用于校验也用于落盘 —— 同一个字符串，就不存在"校验 A、写 B"。
+    /// 读不到文件时返回 nil：没有原文就没有候选，调用方必须放弃这笔写入。
+    func composedConfig(applying overrides: [String: Any],
+                        tunEnabled: Bool,
+                        tunDevice: String?) -> String? {
+        guard let text = try? String(contentsOfFile: configFilePath, encoding: .utf8) else { return nil }
+        var next = Self.applyingScalars(overrides, to: text)
+        next = Self.applyingTunEnabled(tunEnabled, to: next)
+        // 与 persistTunState 同样的口径：只有开启时才写 device pin，
+        // 关闭时保留 pin 供下一次开启复用。
+        if tunEnabled, let tunDevice {
+            next = Self.applyingTunDevice(tunDevice, to: next)
+        }
+        return next
     }
 
     /// Quote a string scalar when the raw text would not survive a round-trip
@@ -538,7 +597,7 @@ import SystemConfiguration
         YamlScalar.quoteIfNeeded(s)
     }
 
-    private func setNestedScalars(parent: String, kv: [String: Any], in lines: inout [String]) {
+    static func applyingNestedScalars(parent: String, kv: [String: Any], in lines: inout [String]) {
         func render(_ v: Any) -> String {
             if let b = v as? Bool { return b ? "true" : "false" }
             if let i = v as? Int { return "\(i)" }
@@ -866,7 +925,7 @@ import SystemConfiguration
     /// kelee.one lines are touched, so a user's working geox-url is left intact.
     func normalizeGeoxURL() {
         let path = configFilePath
-        let brokenMMDB = "Loyalsoldier/v2ray-rules-dat@release/country.mmdb"
+        let brokenMMDB = Self.brokenGeoxMMDB
         guard let text = try? String(contentsOfFile: path, encoding: .utf8),
               text.contains("geodata.kelee.one") || text.contains(brokenMMDB) else { return }
         let replacements = [
@@ -1270,19 +1329,43 @@ import SystemConfiguration
         // behind but the caller's generic "内核启动超时": the reason went to the
         // app's stdout, which nobody reads in a released build.
         let kernelLog = appSupport + "/mihomo-user.log"
+        var kernelLogHandle: FileHandle?
         FileManager.default.createFile(atPath: kernelLog, contents: nil)
         if let handle = try? FileHandle(forWritingTo: URL(fileURLWithPath: kernelLog)) {
             // Same size cap the helper applies to the root sink: an error loop
             // inside the kernel must never eat the disk between launches.
             let logBytes = ((try? FileManager.default.attributesOfItem(atPath: kernelLog))?[.size] as? Int64) ?? 0
             if logBytes > 50 * 1024 * 1024 { try? handle.truncate(atOffset: 0) }
+            // 追加而不是从文件头覆盖。`FileHandle(forWritingTo:)` 打开时 offset=0，
+            // 旧代码每次启动都把上一轮内核的最后几行（往往正是它退出的原因）
+            // 原地抹掉 —— 于是「内核为什么死」永远查不到，日志看起来像"停止写入"。
+            handle.seekToEndOfFile()
             process.standardOutput = handle
             process.standardError = handle
+            kernelLogHandle = handle
         }
         do {
             try process.run()
             userProcess = process
             runningAsRoot = false
+            Self.appendSpawnBanner(to: kernelLogHandle, pid: process.processIdentifier)
+            // 反过来盯住内核：进程退出是**事件**，不该靠"下一次 API 探测失败"去
+            // 猜。旧实现里内核安静地死掉，App 要到 3 秒后的 `/configs` 失败才
+            // 察觉，而 DNS 还指着 198.18 —— 现场量到的黑洞是 53 秒。
+            process.terminationHandler = { [weak self] proc in
+                let status = proc.terminationStatus
+                let signalled = proc.terminationReason == .uncaughtSignal
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if self.userProcess === proc { self.userProcess = nil }
+                    let tail = Self.tail(of: kernelLog, lines: 20)
+                    let text = "内核进程已退出：pid \(proc.processIdentifier)，"
+                        + (signalled ? "被信号终止（signal \(status)）" : "退出码 \(status)")
+                        + (tail.isEmpty ? "；日志无内容" : "；最后 20 行：\(tail)")
+                    self.onLog?(text)
+                    self.onKernelExit?(text)
+                }
+            }
         } catch {
             print("ensureRunning: failed to start: \(error)")
             onLog?("用户模式启动失败：\(error.localizedDescription)")
@@ -1413,6 +1496,20 @@ import SystemConfiguration
     }
 
     /// Last `lines` lines of a log file, flattened for a one-line log entry.
+    /// 往内核日志里写一行启动边界。没有它，两轮启动的输出首尾相接，读者无法
+    /// 判断某条错误属于哪一次启动 —— 现场排查时这一行比十行日志都值钱。
+    nonisolated private static func appendSpawnBanner(to handle: FileHandle?, pid: Int32) {
+        guard let handle else { return }
+        let formatter = ISO8601DateFormatter()
+        let line = "=== ClashHalo spawn pid=\(pid) at \(formatter.string(from: Date())) ===\n"
+        try? handle.write(contentsOf: Data(line.utf8))
+    }
+
+    /// 根模式内核日志的最后若干行（App 对 `/Library/Logs/ClashHalo/` 只读）。
+    nonisolated func rootKernelLogTail(lines: Int) async -> String {
+        Self.tail(of: Self.rootKernelLogPath, lines: lines)
+    }
+
     nonisolated private static func tail(of path: String, lines: Int) -> String {
         guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return "" }
         return text.split(separator: "\n")
@@ -1549,45 +1646,89 @@ import SystemConfiguration
     }
 
     /// Patch config via REST API
+    ///
+    /// 失败原因留在 `lastPatchError` 里：调用方需要在"内核拒绝了这个字段"与
+    /// "内核已经不在了"之间分辨处置方式，而 `Bool` 把两者抹平了。
     @discardableResult
     func patchConfig(_ overrides: [String: Any]) async -> Bool {
         do {
             try await api.patchConfig(overrides)
+            lastPatchError = nil
             return true
         } catch {
+            lastPatchError = error.localizedDescription
             print("patchConfig error: \(error)")
             return false
         }
     }
 
     /// Set config via REST API (reload from path or direct patch)
-    /// Validate the on-disk config via `mihomo -d <dir> -t`. Returns the first
-    /// error message (e.g. a bad proxy-group reference) or nil if valid. Lets the
-    /// app surface the *real* reason a kernel won't start instead of a generic
-    /// "timeout / permission" message.
-    func validateConfig() async -> String? {
+    /// Validate a config with `mihomo -t`.
+    ///
+    /// Default target is the on-disk `config.yaml`. Pass `candidate` to validate
+    /// **content that has not been written yet** — it is staged in
+    /// `appSupport` and checked with `-f`, so a rejected candidate never touches
+    /// the live file (and `-d` still supplies the geo databases beside it).
+    ///
+    /// Returns three states instead of `String?`; see `ConfigValidation` for why
+    /// "invalid" and "could not be checked (offline / geo download)" must not be
+    /// the same answer.
+    ///
+    /// 为什么校验结果要连**原始输出尾部**一起带出来：旧实现只把正则抠到的
+    /// 片段交给调用方，而那段正好在被测引号处截断（`… Get \`），用户与支持
+    /// 日志都拿不到完整原因。现在每次失败都写一行含最后 5 行的日志。
+    func validateConfig(candidate: String? = nil) async -> ConfigValidation {
         let bin = kernelPath, dir = appSupport
-        guard FileManager.default.fileExists(atPath: bin) else { return nil }
-        return await withCheckedContinuation { (cont: CheckedContinuation<String?, Never>) in
+        guard FileManager.default.fileExists(atPath: bin) else { return .valid }
+
+        // Staged candidate. Lives in appSupport so relative geox/geosite paths
+        // in the file resolve the same way they would for the real config.
+        var staged: String?
+        if let candidate {
+            let path = dir + "/.config-candidate-\(UUID().uuidString).yaml"
+            do {
+                try candidate.write(toFile: path, atomically: true, encoding: .utf8)
+                try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
+                staged = path
+            } catch {
+                onLog?("配置校验候选写入失败（\(error.localizedDescription)），本次跳过校验")
+                return .unavailable("候选文件写入失败：\(error.localizedDescription)")
+            }
+        }
+        defer { if let staged { try? FileManager.default.removeItem(atPath: staged) } }
+
+        var args = ["-d", dir]
+        if let staged { args += ["-f", staged] }
+        args.append("-t")
+
+        let (verdict, tail) = await withCheckedContinuation { (cont: CheckedContinuation<(ConfigValidation, String), Never>) in
             DispatchQueue.global().async {
                 let p = Process()
                 p.executableURL = URL(fileURLWithPath: bin)
-                p.arguments = ["-d", dir, "-t"]
+                p.arguments = args
                 let pipe = Pipe(); p.standardOutput = pipe; p.standardError = pipe
-                do { try p.run() } catch { cont.resume(returning: nil); return }
+                do { try p.run() } catch {
+                    cont.resume(returning: (.unavailable("无法启动 \(bin)：\(error.localizedDescription)"), ""))
+                    return
+                }
                 let data = pipe.fileHandleForReading.readDataToEndOfFile()
                 p.waitUntilExit()
-                if p.terminationStatus == 0 { cont.resume(returning: nil); return }
                 let out = String(data: data, encoding: .utf8) ?? ""
-                let errLine = out.split(separator: "\n").last { $0.contains("level=error") }
-                if let line = errLine,
-                   let r = line.range(of: #"msg="[^"]+""#, options: .regularExpression) {
-                    cont.resume(returning: String(line[r].dropFirst(5).dropLast()))
-                } else {
-                    cont.resume(returning: errLine.map(String.init) ?? "配置校验失败")
-                }
+                let verdict = ConfigValidationReport.classify(exitStatus: p.terminationStatus, output: out)
+                let tail = out.split(separator: "\n", omittingEmptySubsequences: false)
+                    .map { $0.trimmingCharacters(in: .whitespaces) }
+                    .filter { !$0.isEmpty }
+                    .suffix(5)
+                    .joined(separator: "\n")
+                cont.resume(returning: (verdict, tail))
             }
         }
+        if let msg = verdict.message {
+            let kind = verdict.isEnvironmentFailure ? "环境原因，配置未必有问题" : "配置内容不合法"
+            onLog?("配置校验未通过（\(kind)）：\(msg)")
+            if !tail.isEmpty { onLog?("配置校验输出（最后 5 行）：\n\(tail)") }
+        }
+        return verdict
     }
 
     func setConfig(_ yaml: String) async -> (ok: Bool, error: String?) {

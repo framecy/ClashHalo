@@ -186,8 +186,16 @@ private struct SafeDecoder: @unchecked Sendable {
     func patchConfig(_ patch: [String: Any]) async throws {
         let data = try JSONSerialization.data(withJSONObject: patch)
         guard let req = request("/configs", method: "PATCH", body: data) else { throw MihomoError.badURL }
-        let (_, resp) = try await session.data(for: req)
-        if let h = resp as? HTTPURLResponse, h.statusCode >= 400 { throw MihomoError.http(h.statusCode) }
+        let (respData, resp) = try await session.data(for: req)
+        guard let h = resp as? HTTPURLResponse, h.statusCode >= 400 else { return }
+        // 现场报告：`PATCH /configs {"tun":{"enable":true}}` 回 204（或 4xx）却不
+        // 生效，而日志里只有"拒绝"两个字 —— 用户与支持都无从判断是字段名错、
+        // 是内核拒绝了这块配置，还是根本没实现。mihomo 的 4xx 正文里有原因，
+        // 这里把它带出来（顺带说明"204 ≠ 生效"：状态码只表示请求被接受）。
+        let body = (try? JSONSerialization.jsonObject(with: respData)) as? [String: Any]
+        let message = body?["message"] as? String
+        throw MihomoError.reload("PATCH /configs 被拒（HTTP \(h.statusCode)）"
+                                 + (message.map { "：\($0)" } ?? "，无错误正文"))
     }
 
     /// Reload config from a file path (force). Surfaces mihomo's error message

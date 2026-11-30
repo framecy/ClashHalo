@@ -68,6 +68,28 @@ add_suite tundevicepin-tests \
   "$ROOT/Sources/Core/YamlEditor/YamlScalar.swift" \
   "$ROOT/Tests/TunDevicePin/main.swift"
 
+# TUN 丢失判定窗：一次快照不够。现场事故（1.6.0）：整份重载让 utun 消失 1–3 秒，
+# 30 秒巡检恰好采样就判「接口丢失」并永久关闭 TUN。钉住 pending/confirmed 语义：
+# 抖动回来一次必须撤销怀疑，pending 必须仍算「在」。
+add_suite tunlosswindow-tests \
+  "$ROOT/Sources/Model/TunLossWindow.swift" \
+  "$ROOT/Tests/TunLossWindow/main.swift"
+
+# 配置校验三态：离线时 `mihomo -t` 会为 GEOIP 规则下载 MMDB，下载失败曾导致整份
+# 写入被回滚、提示却是「配置无效」，且消息截断在转义引号处（`… Get \`）。
+# 钉住「环境失败不阻断写入」与 logfmt 反转义。
+add_suite configvalidation-tests \
+  "$ROOT/Sources/Model/ConfigValidationReport.swift" \
+  "$ROOT/Tests/ConfigValidationReport/main.swift"
+
+# 路由巡检策略：地址变化只有「新增」才值得重推排除项；被本机 TUN 抢占才动手，
+# 无人承载只报告（对端隧道自己会重建）。现场事故：换 IP 后静态路由全 EADDRNOTAVAIL
+# 而巡检一路报「归属正常」。
+add_suite routeaudit-tests \
+  "$ROOT/Sources/XPC/HelperProtocol.swift" \
+  "$ROOT/Sources/Model/RouteAuditPolicy.swift" \
+  "$ROOT/Tests/RouteAuditPolicy/main.swift"
+
 # TUN 系统 DNS 网关：2026-10-09 断网事故。配置里的 inet4-address 是**前缀**
 # （198.18.0.0/30），裸切掉 /30 写进系统 DNS 的是网络地址 .0 —— 内核永不应答，
 # TUN 一抖/一关就全网解析黑洞（实测 dig @198.18.0.0 → connection timed out，

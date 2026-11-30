@@ -68,6 +68,14 @@ struct CoexistencePeer: Equatable {
     var dnsDomains: [String] = []
     /// Resolver(s) authoritative for `dnsDomains`.
     var dnsResolvers: [String] = []
+    /// 接口 → 该接口当前的 IPv4 地址。
+    ///
+    /// 单独记一份的原因：`routeOwners` 只有"网段 → 接口"，看不出**接口地址
+    /// 变了**。Tailscale 换节点（换机器、重装、换 tailnet）时新地址会凭空
+    /// 出现、旧地址消失，而排除项里的 `100.100.1.20/32` 仍指向老地址 ——
+    /// 线上实测：那一轮之后所有 100.x 连接都是 `EADDRNOTAVAIL`，因为本机
+    /// 把对端网段静态绑到了旧地址上。巡检必须先能看见"地址变了"这件事。
+    var interfaceAddresses: [String: [String]] = [:]
 }
 
 /// The concrete config deltas a set of peers requires.
@@ -236,6 +244,7 @@ enum Coexistence {
                 displayName: vendor?.displayName ?? "虚拟接口 \(iface.id)"
             )
             peer.interfaces.append(iface.id)
+            peer.interfaceAddresses[iface.id] = iface.ipv4.sorted()
 
             // The two outputs are not interchangeable and must not share a filter.
             //
@@ -391,6 +400,17 @@ enum Coexistence {
             }
         }
         return acc
+    }
+
+    // MARK: Peer interface addresses
+
+    /// 把一次检测结果压成地址快照（比较与描述逻辑见 `PeerAddressSnapshot`）。
+    static func peerAddressSnapshot(_ peers: [CoexistencePeer]) -> PeerAddressSnapshot {
+        var snap = PeerAddressSnapshot()
+        for peer in peers where !peer.interfaceAddresses.isEmpty {
+            snap.byPeer[peer.id] = peer.interfaceAddresses
+        }
+        return snap
     }
 
     // MARK: Route-table drift
