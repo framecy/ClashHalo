@@ -293,7 +293,11 @@ extension AppModel {
                 // Refresh proxies after profile switch (event-driven)
                 await refreshProxies()
             } else {
-                showToast("配置错误：\(err ?? "")，已回滚", kind: .error)
+                // 内核的报错已经带行号，旧实现把它塞进一个 lineLimit(2) 的 toast
+                // 就截断了。这里翻译成中文（含第几行），原文与建议进日志。
+                let diagnosis = ImportDiagnostics.translateKernel(err ?? "")
+                showToast(diagnosis.headline, kind: .error)
+                AppModel.appendAppLog("[Config] 应用配置失败：\(diagnosis.rawMessage ?? err ?? "")；建议：\(diagnosis.suggestion)")
                 if !oldActiveID.isEmpty {
                     store.activeID = oldActiveID
                     if oldActiveID == id {
@@ -4940,13 +4944,23 @@ extension AppModel {
             }
             // 连 profile 同步能力也预检，避免下载完才发现目标文档不支持。
             _ = try ProviderDocument.synchronize(runtime: next, into: self.store.content(id))
-            guard let raw = await self.store.download(url) else {
-                throw ProviderOperationError.message("订阅下载失败，未修改原节点")
+            let payload: RawPayload
+            switch await self.store.fetchPayload(url) {
+            case .success(let value):
+                payload = value
+            case .failure(let failure):
+                // 旧实现只说「下载失败」；现在区分没网 / 链接过期 / 返回网页。
+                throw ProviderOperationError.message(
+                    ImportDiagnostics.fetchFailure(failure).headline + "，未修改原节点"
+                )
             }
-            guard NodeSubscription.detect(raw) == .shareLinks else {
-                throw ProviderOperationError.message("订阅不是可转换的分享链接列表；标准 YAML 订阅请使用内核刷新")
+            let sniff = SubscriptionSniff.detect(payload.text)
+            guard sniff.kind == .shareLinks else {
+                throw ProviderOperationError.message(
+                    Self.conversionRefusal(for: sniff) + "，未修改原节点"
+                )
             }
-            let rendered = NodeSubscription.renderProviderFile(raw)
+            let rendered = NodeSubscription.renderProviderFile(payload.text)
             guard let nodes = rendered.yaml, rendered.nodeCount > 0 else {
                 throw ProviderOperationError.message("订阅未解析出可用节点，未修改原节点")
             }
@@ -4960,24 +4974,75 @@ extension AppModel {
         return ok
     }
 
+    /// 「转为本地订阅」被拒时的中文原因：说明拿到的是什么、该走哪条路。
+    private static func conversionRefusal(for sniff: SubscriptionSniff.Result) -> String {
+        switch sniff.kind {
+        case .mihomoYAML:
+            return "这是标准 YAML 订阅，内核可直接刷新，无需转换"
+        case .htmlPage:
+            return "订阅地址返回的是网页（可能需要 token 或已登录），不是节点列表"
+        case .singboxJSON:
+            return "这是 sing-box 配置，请到机场后台切换到 Clash / mihomo 格式"
+        case .surgeLike:
+            return "这是 Surge / Quantumult X 格式，请到机场后台切换到 Clash / mihomo 格式"
+        case .shareLinks:
+            return "节点链接列表无法解析出可用节点"
+        case .unknownText, .empty:
+            return "订阅内容无法识别（\(sniff.reason)）"
+        }
+    }
+
     /// 单条与全部刷新共享入口。只更新节点，不调用结构保存、不重写策略组。
+    ///
+    /// 失败原因不再只数个数：每条失败都写进 `providerIssues`（订阅页显示），
+    /// 并出现在 toast 里。旧实现 `catch { failed += 1 }` 让「链接过期」和
+    /// 「机场返回登录页」看起来一模一样。
     @discardableResult
     func refreshProviderNodes(names requested: [String]? = nil, localOnly: Bool = false) async -> Bool {
         var success = 0, failed = 0, pending = 0
+        providerIssues = [:]
         let ok = await performProviderOperation("正在刷新订阅节点…") { id, runtime in
             let entries = ProviderConfiguration.entries(in: runtime)
             let names = requested ?? entries.filter { !localOnly || $0.type.lowercased() == "file" }.map(\.name)
             guard !names.isEmpty else { throw ProviderOperationError.message("当前配置没有可刷新的订阅") }
             for name in names {
                 try self.requireProviderSnapshot(id, runtime: runtime)
-                guard let entry = entries.first(where: { $0.name == name }) else { failed += 1; continue }
+                guard let entry = entries.first(where: { $0.name == name }) else {
+                    failed += 1
+                    self.providerIssues[name] = "配置里找不到这条订阅（可能已被删除）"
+                    continue
+                }
                 if entry.type.lowercased() == "file" {
                     let sources = self.store.providerSourceStore
                     // 只允许更新本配置拥有的路径；旧 global 源/用户自己的 file 不自动认领。
-                    guard let record = sources.source(profileID: id, name: name), record.path == entry.path,
-                          let raw = await self.store.download(record.url) else { failed += 1; continue }
-                    let rendered = NodeSubscription.renderProviderFile(raw)
-                    guard let nodes = rendered.yaml, rendered.nodeCount > 0 else { failed += 1; continue }
+                    guard let record = sources.source(profileID: id, name: name),
+                          record.path == entry.path else {
+                        failed += 1
+                        self.providerIssues[name] = "本地订阅文件不属于本配置，未自动认领"
+                        continue
+                    }
+                    let payload: RawPayload
+                    switch await self.store.fetchPayload(record.url) {
+                    case .success(let value):
+                        payload = value
+                    case .failure(let failure):
+                        failed += 1
+                        self.providerIssues[name] = ImportDiagnostics.fetchFailure(failure).headline
+                        continue
+                    }
+                    let sniff = SubscriptionSniff.detect(payload.text)
+                    guard sniff.kind == .shareLinks else {
+                        failed += 1
+                        self.providerIssues[name] = "内容不是节点链接列表（\(sniff.reason)）"
+                        continue
+                    }
+                    let rendered = NodeSubscription.renderProviderFile(payload.text)
+                    guard let nodes = rendered.yaml, rendered.nodeCount > 0 else {
+                        failed += 1
+                        let detail = rendered.skipped.first.map { "：\($0)" } ?? ""
+                        self.providerIssues[name] = "没有解析出可用节点\(detail)"
+                        continue
+                    }
                     try self.requireProviderSnapshot(id, runtime: runtime)
                     let snapshot = try sources.snapshot(profileID: id, name: name)
                     do {
@@ -4987,6 +5052,7 @@ extension AppModel {
                             success += 1
                         } else { pending += 1 }
                     } catch {
+                        self.providerIssues[name] = ImportDiagnostics.translateKernel(error.localizedDescription).headline
                         do {
                             try sources.restore(snapshot: snapshot)
                             if self.reachable { try await self.api.updateProvider(name) }
@@ -4996,17 +5062,32 @@ extension AppModel {
                         failed += 1
                     }
                 } else if entry.type.lowercased() == "http" {
-                    guard self.reachable else { failed += 1; continue }
-                    do { try await self.api.updateProvider(name); success += 1 }
-                    catch { failed += 1 }
-                } else { failed += 1 }
+                    guard self.reachable else {
+                        failed += 1
+                        self.providerIssues[name] = "内核未运行，无法刷新远程订阅"
+                        continue
+                    }
+                    do {
+                        try await self.api.updateProvider(name)
+                        success += 1
+                    } catch {
+                        failed += 1
+                        self.providerIssues[name] = ImportDiagnostics.translateKernel(error.localizedDescription).headline
+                    }
+                } else {
+                    failed += 1
+                    self.providerIssues[name] = "不支持的订阅类型「\(entry.type)」"
+                }
             }
             self.store.noteProviderSourcesChanged()
             self.noteConfigContentChanged()
             if self.reachable { await self.refreshProxies() }
         }
         if ok {
-            let text = "刷新完成：成功 \(success)，待内核加载 \(pending)，失败 \(failed)"
+            var text = "刷新完成：成功 \(success)，待内核加载 \(pending)，失败 \(failed)"
+            if failed > 0, let reason = providerIssues.values.first {
+                text += "（\(reason.prefix(60))）"
+            }
             showToast(text, kind: failed > 0 || pending > 0 ? .warn : .ok)
         }
         return ok && failed == 0

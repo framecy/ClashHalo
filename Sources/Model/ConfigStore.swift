@@ -40,36 +40,13 @@ struct YAMLPreview: Equatable {
     private var manifestPath: String { dir + "/manifest.json" }
     private let fm = FileManager.default
 
-    /// 订阅下载专用 session：**必须直连，禁止继承系统代理**。
-    ///
-    /// 原来用 `URLSessionConfiguration.default`，它会带上系统代理/PAC 设置。
-    /// ClashHalo 开系统代理时，订阅请求会先打到 127.0.0.1:mixed-port，再由
-    /// mihomo 转发。问题出在「切换内核」时序上：换内核要先 `stopKernel`，
-    /// 那 30s 窗口里 mixed-port 无人监听，此时任何订阅刷新都会黑洞（表现为
-    /// 订阅一直转圈或"网络错误"），而用户看到的却是"订阅突然坏了"。
-    /// 直连之后，订阅可用性只取决于用户的物理网络，不受内核重启窗口影响。
-    /// 写法对齐 `KernelManager.session`（同一理由：内核下载也必须直连）。
-    /// 超时保持原值：慢服务器 30s 内必须给出响应，整体 60s 封顶。
-    private let session: URLSession = {
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 30
-        config.timeoutIntervalForResource = 60
-        // 空 proxy 字典 = 本 session 忽略系统代理与 PAC，强制直连出口。
-        config.connectionProxyDictionary = [:]
-        return URLSession(configuration: config)
-    }()
 
     func path(_ id: String) -> String { dir + "/\(id).yaml" }
 
     /// 用订阅专用（直连、不吃系统代理）会话取回一份远程内容。
     /// 返回值只看 HTTP 200 + UTF-8；内容格式由 `NodeSubscription` 判定。
-    func download(_ url: String) async -> String? {
-        guard let u = URL(string: url) else { return nil }
-        guard let (data, response) = try? await session.data(from: u),
-              let http = response as? HTTPURLResponse, http.statusCode == 200,
-              let text = String(data: data, encoding: .utf8), !text.isEmpty else { return nil }
-        return text
-    }
+    // `download(_:)` 已删除：它把「没网 / 401 / 网页 / 非 UTF-8」全部折叠成 nil。
+    // 所有调用点改用 `fetchPayload(_:)`，失败原因才能显示到界面上。
 
     /// profiles/*.yaml 的唯一写盘入口：atomic write 默认落 0644，写完必须收回
     /// 0600——profile 与 config.yaml 含同样的订阅凭据，后者 0600 前者不能裸奔
@@ -249,9 +226,14 @@ struct YAMLPreview: Equatable {
     /// **not** reload the kernel. The returned id is meant to be passed to
     /// `commit(_:)` once the user explicitly confirms the apply.
     @discardableResult
-    func importLocalDraft(name: String, content: String) -> String {
+    func importLocalDraft(name: String, content: String) -> String? {
         let id = UUID().uuidString
-        writeProfileFile(id, Self.normalizeForWrite(content, context: "导入本地配置「\(name)」"))
+        // 写盘失败必须能被界面看见：旧实现丢弃返回值，用户以为导入成功了，
+        // 实际上列表里只有一个读不出内容的条目。
+        guard writeProfileFile(id, Self.normalizeForWrite(content, context: "导入本地配置「\(name)」")) else {
+            AppModel.appendAppLog("[Profiles] 导入「\(name)」失败：写入文件失败")
+            return nil
+        }
         let p = Profile(id: id, name: name, source: "local", url: nil,
                         importedAt: Date(), updatedAt: Date(), isApplied: false, appliedHash: nil)
         profiles.append(p); wiped = false; save(); return id
@@ -259,36 +241,42 @@ struct YAMLPreview: Equatable {
 
     /// Import a remote subscription from pre-downloaded content, persist it as a draft, return its id.
     @discardableResult
-    func importRemoteDraft(name: String, url: String, content: String) -> String {
+    func importRemoteDraft(name: String, url: String, content: String) -> String? {
         let id = UUID().uuidString
-        writeProfileFile(id, Self.normalizeForWrite(content, context: "导入订阅「\(name)」"))
+        guard writeProfileFile(id, Self.normalizeForWrite(content, context: "导入订阅「\(name)」")) else {
+            AppModel.appendAppLog("[Subscriptions] 导入「\(name)」失败：写入文件失败")
+            return nil
+        }
         let p = Profile(id: id, name: name, source: "remote", url: url,
                         importedAt: Date(), updatedAt: Date(), isApplied: false, appliedHash: nil)
         profiles.append(p); wiped = false; save(); return id
     }
 
-    /// Download a remote subscription, persist it as a draft, return its id.
-    /// Differentiates two degenerate responses: zero bytes, or a body that
-    /// does not look like YAML at all (no `:` separator). Mirrors the
-    /// pre-existing `importRemote` rule so a broken URL fails the same way
-    /// regardless of which method you call from.
-    @discardableResult
+    /// 抓取订阅内容的唯一入口：直连 + UA + 编码梯子 + 体积上限 + 可区分的原因。
+    ///
+    /// 旧实现把「没网 / DNS 失败 / 401 / 200 的 HTML 页面 / GBK 编码」全部折叠成
+    /// `nil`，界面只能说「下载失败」，用户无法判断该改链接、换网络还是到期了。
+    func fetchPayload(_ url: String) async -> Result<RawPayload, SubscriptionFetchFailure> {
+        await SubscriptionFetch.fetch(url)
+    }
+
     func importRemoteDraft(name: String, url: String) async -> String? {
-        guard let u = URL(string: url) else { return nil }
-        guard let (data, response) = try? await session.data(from: u),
-              let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 200,
-              let content = String(data: data, encoding: .utf8), !content.isEmpty else { return nil }
-        // 旧实现要求 `content.contains(":")`：base64 字母表不含冒号，于是所有
-        // `.txt` + base64 分享链接订阅在导入这一步就被判成「下载失败」。
-        // 归一化在 importRemoteDraft(content:) 里统一做。
-        return importRemoteDraft(name: name, url: url, content: content)
+        switch await fetchPayload(url) {
+        case .success(let payload):
+            // 内容格式由 `importRemoteDraft(content:)` 里的识别与归一化判定；
+            // 这里不再用 `contains(":")` 预筛（base64 字母表不含冒号）。
+            return importRemoteDraft(name: name, url: url, content: payload.text)
+        case .failure(let failure):
+            AppModel.appendAppLog("[Subscriptions] 导入「\(name)」失败：\(failure.message)")
+            return nil
+        }
     }
 
     /// Restore the legacy "import-and-apply in one shot" path for any
     /// existing call sites. Internally funnels through the new draft/commit
     /// split so the lifecycle stays consistent. Returns the profile id.
     @discardableResult
-    func addLocal(name: String, content: String) -> String {
+    func addLocal(name: String, content: String) -> String? {
         importLocalDraft(name: name, content: content)
     }
 
@@ -304,59 +292,99 @@ struct YAMLPreview: Equatable {
     /// `isApplied` flag intact. A profile that was already applied stays
     /// applied; a draft stays a draft (the caller decides when to promote).
     /// Does not overwrite the local file if download fails or returns invalid content.
-    func updateRemote(_ id: String) async -> Bool {
-        guard !providerMutationInFlight else { return false }
+    /// 刷新结果：带回**可显示的原因**。
+    ///
+    /// 旧签名是 `-> Bool`，调用方只能二选一（成功/失败），原因是 `nil`；而订阅
+    /// 失败最可能的三种原因（链接过期 401、机场返回登录页、base64 需要转换）对
+    /// 用户要做的下一步完全不同，所以必须把原因带出去。
+    enum ProfileRefreshOutcome: Equatable {
+        case ok
+        case failed(String)
+
+        var isSuccess: Bool { if case .ok = self { return true }; return false }
+        var message: String? { if case .failed(let m) = self { return m }; return nil }
+    }
+
+    func updateRemote(_ id: String) async -> ProfileRefreshOutcome {
+        guard !providerMutationInFlight else { return .failed("正在修改订阅，请稍后重试") }
         let before = content(id)
-        guard let p = profiles.first(where: { $0.id == id }),
-              let url = p.url,
-              let u = URL(string: url) else { return false }
-        
-        do {
-            let (data, response) = try await session.data(from: u)
-            guard let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 200 else {
-                return false
-            }
-            guard let content = String(data: data, encoding: .utf8), !content.isEmpty else {
-                return false
-            }
-            
-            // 先归一化：base64 分享链接订阅的 profile 内容是**转换后**的 YAML，
-            // 刷新时若把原始 base64 直接覆盖回去，下一次 reload 必然失败。
-            let normalized = Self.normalizeForWrite(content, context: "刷新订阅「\(p.name)」")
+        guard let p = profiles.first(where: { $0.id == id }) else { return .failed("配置文件不存在") }
+        guard let url = p.url else { return .failed("该配置没有订阅地址") }
 
-            // 内容必须带 mihomo 配置特征（CFG-18）：旧版只查 contains(":")，
-            // 200 的 HTML 错误页（<title>Error: …</title> 也含冒号）拦不住，
-            // 一次覆写就毁掉订阅文件。
-            guard Self.looksLikeMihomoConfig(normalized) else {
-                return false
-            }
-
-            guard !providerMutationInFlight, self.content(id) == before,
-                  profiles.contains(where: { $0.id == id }) else { return false }
-            backupProfileFile(id)
-            guard writeProfileFile(id, normalized) else { return false }
-            touch(id)
-            return true
-        } catch {
-            return false
+        let payload: RawPayload
+        switch await fetchPayload(url) {
+        case .success(let value):
+            payload = value
+        case .failure(let failure):
+            let message = ImportDiagnostics.fetchFailure(failure).headline
+            AppModel.appendAppLog("[Subscriptions] 刷新「\(p.name)」失败：\(message)")
+            return .failed(message)
         }
+
+        let sniff = SubscriptionSniff.detect(payload.text)
+        let normalized: String
+        switch sniff.kind {
+        case .mihomoYAML:
+            normalized = SubscriptionSniff.normalize(payload.text)
+        case .shareLinks:
+            // base64 分享链接订阅的 profile 内容是**转换后**的 YAML，刷新时必须
+            // 再转换一次；直接覆盖回原始 base64，下一次 reload 必然失败。
+            let converted = Self.normalizedForProfile(payload.text)
+            guard converted.converted, !converted.yaml.isEmpty else {
+                let message = "分享链接列表无法转换成配置：\(converted.skipped.joined(separator: "；"))"
+                return .failed(message)
+            }
+            normalized = converted.yaml
+        case .empty:
+            return .failed("订阅返回了空内容（可能是限流或链接失效）")
+        case .htmlPage, .singboxJSON, .surgeLike, .unknownText:
+            let message = ImportDiagnostics.message(for: sniff, asProfile: true).summary
+            AppModel.appendAppLog("[Subscriptions] 刷新「\(p.name)」失败：\(message)")
+            return .failed(message)
+        }
+
+        // 内容必须带 mihomo 配置特征（CFG-18）：旧版只查 contains(":")，200 的
+        // HTML 错误页（<title>Error: …</title> 也含冒号）拦不住，一次覆写就毁掉
+        // 订阅文件。现在由识别器保证，这里再兜一次。
+        guard Self.looksLikeMihomoConfig(normalized) else {
+            return .failed("订阅内容不是 mihomo 配置（缺少 proxies 等顶层键）")
+        }
+
+        Self.logSubscriptionRisks(sniff: sniff, payload: payload, name: p.name)
+
+        guard !providerMutationInFlight, self.content(id) == before,
+              profiles.contains(where: { $0.id == id }) else { return .failed("刷新期间配置被修改，已放弃写入") }
+        backupProfileFile(id)
+        guard writeProfileFile(id, normalized) else { return .failed("写入配置文件失败（检查磁盘权限）") }
+        touch(id)
+        return .ok
     }
 
     /// 订阅内容是否像 mihomo 配置：先拒 HTML/XML（配置不会以 `<` 开头），
     /// 再要求至少一个顶层配置键。纯节点订阅至少有 proxies:，混合配置会有
     /// proxy-groups:/rules:/mixed-port: 等。
+    /// 顶层键判据的**唯一**实现是 `SubscriptionSniff.isClashConfig`。
+    ///
+    /// 旧实现只认 6 个键（proxies / proxy-groups / rules / mixed-port / port /
+    /// socks-port），于是「只有 proxy-providers 的订阅文件」被判成非配置、
+    /// 带 UTF-8 BOM 的合法配置也判失败（首键前多了 U+FEFF）。
     private static func looksLikeMihomoConfig(_ content: String) -> Bool {
-        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.hasPrefix("<") { return false }
-        for raw in content.components(separatedBy: "\n") {
-            guard !raw.hasPrefix(" "), !raw.hasPrefix("\t") else { continue }
-            let t = raw.trimmingCharacters(in: .whitespaces)
-            if t.hasPrefix("proxies:") || t.hasPrefix("proxy-groups:") || t.hasPrefix("rules:")
-                || t.hasPrefix("mixed-port:") || t.hasPrefix("port:") || t.hasPrefix("socks-port:") {
-                return true
-            }
+        SubscriptionSniff.isClashConfig(content)
+    }
+
+    /// 把「能导入但可能不是用户想要」的风险写进日志，不拦写入。
+    private static func logSubscriptionRisks(sniff: SubscriptionSniff.Result,
+                                             payload: RawPayload,
+                                             name: String) {
+        if sniff.isBase64 {
+            AppModel.appendAppLog("[Subscriptions] 「\(name)」是 base64 节点列表，已自动转换")
         }
-        return false
+        if (payload.contentType ?? "").lowercased().contains("html") {
+            AppModel.appendAppLog("[Subscriptions] 「\(name)」Content-Type 是 HTML，但内容是 YAML")
+        }
+        if payload.encoding != "UTF-8" {
+            AppModel.appendAppLog("[Subscriptions] 「\(name)」按 \(payload.encoding) 解码")
+        }
     }
 
     // MARK: - 转换后的本地 provider（base64 节点订阅）
@@ -398,6 +426,8 @@ struct YAMLPreview: Equatable {
     /// 已经是 YAML 或无法识别时**原样返回**：拒绝坏内容的判定仍归
     /// `looksLikeMihomoConfig`（以及调用方），这里不做第二套准入规则。
     static func normalizedForProfile(_ raw: String) -> NormalizedContent {
+        // BOM 与 CRLF 先归一，否则 detect 在带 BOM 的文件上必然判失败。
+        let raw = SubscriptionSniff.normalize(raw)
         guard NodeSubscription.detect(raw) == .shareLinks else {
             return NormalizedContent(yaml: raw, converted: false, skipped: [])
         }

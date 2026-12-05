@@ -142,10 +142,13 @@ struct SubscriptionsPage: View {
                 HStack(spacing: DS.Spacing.s) {
                     Image(systemName: "icloud.fill").foregroundColor(DS.Palette.accent)
                     Text(p.name).font(.dsBodySemibold)
-                    Text("\(p.proxies?.count ?? 0) 节点").font(.dsBody)
+                    // 失败订阅的节点数是 0，但那是「没拉到」而不是「拉到了空订阅」：
+                    // 有失败原因时显示「未加载」，避免把失败读成订阅真的没有节点。
+                    Text(nodeCountLabel(p)).font(.dsBody)
                         .padding(.horizontal, DS.Spacing.xs)
                         .padding(.vertical, 1)
                         .background(Capsule().fill(DS.Palette.hairline))
+                        .help(M.providerIssues[p.name] ?? "内核返回的节点数")
                     if localFileProviders.contains(p.name) {
                         Text("本地")
                             .font(.dsCaption)
@@ -177,7 +180,7 @@ struct SubscriptionsPage: View {
                                 Image(systemName: "square.and.arrow.down")
                             }
                             .buttonStyle(.borderless)
-                            .help("转为本地订阅（mihomo 不认 base64 订阅内容）")
+                            .help("转为本地订阅：把节点链接列表固化成文件，不再依赖远程源；标准 YAML 订阅直接刷新即可")
                             .disabled(M.engine.isBusy)
                         }
                         Button { confirmDelete = p.name } label: { Image(systemName: "trash") }
@@ -203,6 +206,17 @@ struct SubscriptionsPage: View {
                     Text("该文件未绑定当前配置的远程源；点击链接图标绑定后可下载刷新。")
                         .font(.dsCaption).foregroundStyle(.secondary)
                 }
+                // 刷新失败的原因：内核只在 PUT 的 503 正文里给一次，刷新结束就没了，
+                // 所以留在这里直到下次刷新。它是用户区分「链接过期」和「机场返回
+                // 登录页」的唯一依据。
+                if let issue = M.providerIssues[p.name] {
+                    Label(issue, systemImage: "exclamationmark.triangle.fill")
+                        .font(.dsCaption)
+                        .foregroundColor(DS.Palette.error)
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
                 groupRow(p)
                 if let s = p.subscriptionInfo, let total = s.Total, total > 0 {
                     let used = (s.Upload ?? 0) + (s.Download ?? 0)
@@ -224,6 +238,13 @@ struct SubscriptionsPage: View {
                 }
             }
         }
+    }
+
+    private func nodeCountLabel(_ p: ProviderEntry) -> String {
+        if let issue = M.providerIssues[p.name] {
+            return p.proxies?.isEmpty ?? true ? "未加载" : "\(p.proxies?.count ?? 0) 节点"
+        }
+        return "\(p.proxies?.count ?? 0) 节点"
     }
 
     /// 归属行：显式 `use:` 的组名 chips + 「编辑分组」；一个组都没有时给出可操作提示。

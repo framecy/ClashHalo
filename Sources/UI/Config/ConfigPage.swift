@@ -250,15 +250,16 @@ struct ConfigPage: View {
             if p.source == "remote" {
                 Button {
                     Task {
-                        let ok = await M.store.updateRemote(p.id)
-                        if ok {
+                        switch await M.store.updateRemote(p.id) {
+                        case .ok:
                             if active { M.selectForApply(p.id) }
                             // P2-2（方案 B）：这里刷的是**磁盘上的配置文件**，不是
                             // 内核里的节点缓存。文案必须说清是哪一件事，否则用户在两个
                             // 页面都能看到“已更新”，却更新的不是一个东西。
                             M.showToast("配置文件「\(p.name)」已从订阅源更新", kind: .ok)
-                        } else {
-                            M.showToast("配置文件「\(p.name)」更新失败，已保留原文件", kind: .error)
+                        case .failed(let why):
+                            M.showToast("配置文件「\(p.name)」更新失败：\(why.prefix(40))，已保留原文件",
+                                        kind: .error)
                         }
                     }
                 } label: {
@@ -313,6 +314,15 @@ struct ImportRemoteSheet: View {
     /// 非 nil = 这次下载的内容是 base64 分享链接订阅，已自动转成配置。
     /// 订阅源给「N 个节点」而预览是别的数字时，这行是唯一的解释。
     @State private var conversionNote: String? = nil
+    /// 识别结论（「Clash 配置」/「base64 节点链接列表」/「网页」）。预览页第一行，
+    /// 让用户一眼知道拿到的是什么——旧实现只回一句「不是 YAML」。
+    @State private var headline: String? = nil
+    /// 非 nil = 识别失败或内核预检失败：禁止「导入并应用」，但保留「添加到配置列表」
+    /// （写进列表后用户仍可手动修，不被半坏的内容写进运行配置）。
+    @State private var diagnosis: ImportDiagnostics.Diagnosis? = nil
+    @State private var showDiagnosis = false
+    /// 预检结论（通过 / 跳过及其原因）。失败时 diagnosis 承担原因。
+    @State private var preflightNote: String? = nil
     enum Stage { case pick, preview }
 
     var body: some View {
@@ -323,11 +333,7 @@ struct ImportRemoteSheet: View {
                     .onSubmit { Task { await fetchPreview() } }
                 TextField("https://…/clash 或订阅链接", text: $url).inputStyle().font(.dsMono)
                     .onSubmit { Task { await fetchPreview() } }
-                Text(err ?? " ")
-                    .font(.dsBody)
-                    .foregroundColor(err == nil ? .clear : DS.Palette.error)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
+                messageRow
                 HStack {
                     Button("取消") { dismiss() }.dsButton()
                     Spacer()
@@ -340,23 +346,48 @@ struct ImportRemoteSheet: View {
 
             } else {
                 Text("导入预览").font(.dsCardLabel)
+                if let headline {
+                    Label(headline, systemImage: "doc.text.magnifyingglass")
+                        .font(.dsBody).foregroundColor(.secondary)
+                }
                 previewSummary
-                Text(err ?? " ")
-                    .font(.dsBody)
-                    .foregroundColor(err == nil ? .clear : DS.Palette.error)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
+                if let preflightNote {
+                    Label(preflightNote, systemImage: "checkmark.shield")
+                        .font(.dsBody).foregroundColor(.secondary)
+                }
+                messageRow
                 HStack {
                     Button("放弃") { stage = .pick }.dsButton()
                     Spacer()
                     Button("添加到配置列表") { Task { await saveOnly() } }.dsButton()
+                        .disabled(name.isEmpty || busy)
                     Button("导入并应用") { Task { await saveAndApply() } }
-                        .dsButton(.prominent).disabled(name.isEmpty || busy)
+                        .dsButton(.prominent)
+                        .disabled(name.isEmpty || busy || diagnosis != nil)
                         .keyboardShortcut(.defaultAction)
                 }
 
             }
-        }.padding(DS.Spacing.xl).frame(minWidth: 440, idealWidth: 480, maxWidth: 600)
+        }
+        .padding(DS.Spacing.xl).frame(minWidth: 440, idealWidth: 480, maxWidth: 600)
+        .sheet(isPresented: $showDiagnosis) {
+            if let diagnosis { ImportDiagnosisSheet(diagnosis: diagnosis) }
+        }
+    }
+
+    /// 错误行 + 「查看详情」。固定占位，出现/消失不挤动按钮（design.md §6.4）。
+    private var messageRow: some View {
+        HStack(alignment: .firstTextBaseline, spacing: DS.Spacing.s) {
+            Text(err ?? " ")
+                .font(.dsBody)
+                .foregroundColor(err == nil ? .clear : DS.Palette.error)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+            if diagnosis != nil {
+                Button("查看详情") { showDiagnosis = true }
+                    .dsButton(.plain)
+            }
+        }
     }
 
     private var previewSummary: some View {
@@ -377,57 +408,86 @@ struct ImportRemoteSheet: View {
         }
     }
 
+    /// 下载 → 识别 → 预检 → 进预览。
+    ///
+    /// 旧实现用 `URLSession.shared`（继承系统代理，换内核的 30 s 窗口里必然失败）
+    /// + `String(data:encoding:.utf8)`（非 UTF-8 直接变空串→「下载失败」）
+    /// + `contains(":")`（base64 没有冒号，于是所有 .txt 订阅被判成非 YAML）。
     private func fetchPreview() async {
-        busy = true; err = nil
-        guard let u = URL(string: url) else { err = "链接无效"; busy = false; return }
-        do {
-            let (data, _) = try await URLSession.shared.data(from: u)
-            let text = String(data: data, encoding: .utf8) ?? ""
-            // base64 分享链接订阅（`.txt` + `text/plain` 面板很常见）不是 mihomo
-            // 配置，但可以当场转换后预览。旧实现在这里直接拒绝并让用户「去订阅页
-            // 添加」——而订阅页走的是同一条下载/校验链，于是这类订阅永远进不来。
-            let normalized = ConfigStore.normalizedForProfile(text)
-            let yaml = normalized.yaml.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !yaml.isEmpty, normalized.converted || yaml.contains(":") else {
-                err = "下载失败或内容不是 YAML"
-                busy = false; return
-            }
-            previewContent = normalized.yaml
-            preview = M.store.previewOfContent(normalized.yaml)
-            if normalized.converted {
-                conversionNote = normalized.skipped.isEmpty
-                    ? "已从 base64 分享链接转换为 mihomo 配置"
-                    : "已转换；\(normalized.skipped.count) 条被跳过：\(normalized.skipped.joined(separator: "；"))"
-            } else {
-                conversionNote = nil
-            }
-            if name.isEmpty { name = u.host ?? "远程配置" }
-            stage = .preview
-        } catch {
-            err = "下载失败：\(error.localizedDescription)"
+        busy = true; err = nil; diagnosis = nil; headline = nil; preflightNote = nil
+        guard URL(string: url) != nil else { err = "链接无效"; busy = false; return }
+        let payload: RawPayload
+        switch await M.store.fetchPayload(url) {
+        case .success(let value):
+            payload = value
+        case .failure(let failure):
+            let d = ImportDiagnostics.fetchFailure(failure)
+            err = d.headline
+            diagnosis = d
+            busy = false
+            return
         }
+        await apply(payload.text, suggestedName: URL(string: url)?.host)
         busy = false
     }
 
+    /// 把已拿到的原文变成预览（两个导入入口共用这里的判定与预检）。
+    private func apply(_ text: String, suggestedName: String?) async {
+        let built = ImportPreviewBuilder.build(text: text, store: M.store)
+        headline = built.headline
+        if let failure = built.failure {
+            err = failure.headline
+            diagnosis = failure
+            return
+        }
+        previewContent = built.content
+        preview = built.preview
+        conversionNote = built.note
+        if name.isEmpty, let suggestedName { name = suggestedName }
+        switch await ImportPreflight.run(content: built.content, engine: M.engine) {
+        case .passed:
+            preflightNote = "内核预检通过"
+        case .skipped(let reason):
+            preflightNote = "已跳过内核预检（\(reason)）"
+        case .failed(let d):
+            preflightNote = nil
+            err = d.headline
+            diagnosis = d
+        }
+        stage = .preview
+    }
+
     private func saveOnly() async {
-        guard !previewContent.isEmpty else { dismiss(); return }
+        guard !previewContent.isEmpty else {
+            err = "内容没有被识别成可用配置，无法保存"
+            return
+        }
         let nameToUse = name.isEmpty ? (URL(string: url)?.host ?? "远程配置") : name
+        let saved: String?
         if url.lowercased().hasPrefix("http://") || url.lowercased().hasPrefix("https://") {
-            _ = M.store.importRemoteDraft(name: nameToUse, url: url, content: previewContent)
+            saved = M.store.importRemoteDraft(name: nameToUse, url: url, content: previewContent)
         } else {
-            _ = M.store.importLocalDraft(name: nameToUse, content: previewContent)
+            saved = M.store.importLocalDraft(name: nameToUse, content: previewContent)
+        }
+        guard saved != nil else {
+            err = "写入配置文件失败（检查磁盘空间与权限）"
+            return
         }
         dismiss()
     }
 
     private func saveAndApply() async {
-        guard !previewContent.isEmpty else { dismiss(); return }
+        guard !previewContent.isEmpty, diagnosis == nil else { dismiss(); return }
         let nameToUse = name.isEmpty ? (URL(string: url)?.host ?? "远程配置") : name
-        let id: String
+        let saved: String?
         if url.lowercased().hasPrefix("http://") || url.lowercased().hasPrefix("https://") {
-            id = M.store.importRemoteDraft(name: nameToUse, url: url, content: previewContent)
+            saved = M.store.importRemoteDraft(name: nameToUse, url: url, content: previewContent)
         } else {
-            id = M.store.importLocalDraft(name: nameToUse, content: previewContent)
+            saved = M.store.importLocalDraft(name: nameToUse, content: previewContent)
+        }
+        guard let id = saved else {
+            err = "写入配置文件失败（检查磁盘空间与权限）"
+            return
         }
         M.selectForApply(id)
         dismiss()
@@ -443,6 +503,12 @@ struct AddLocalSheet: View {
     @State private var preview = YAMLPreview()
     /// 非 nil = 选中的文件是 base64 分享链接订阅（.txt），已转成配置。
     @State private var conversionNote: String? = nil
+    @State private var headline: String? = nil
+    @State private var busy = false
+    @State private var err: String? = nil
+    @State private var diagnosis: ImportDiagnostics.Diagnosis? = nil
+    @State private var showDiagnosis = false
+    @State private var preflightNote: String? = nil
     enum Stage { case pick, preview }
 
     var body: some View {
@@ -450,6 +516,7 @@ struct AddLocalSheet: View {
             if stage == .pick {
                 Text("添加本地配置").font(.dsCardLabel)
                 TextField("名称", text: $name).inputStyle()
+                messageRow
                 HStack {
                     Button("从文件导入…") { pickFile() }.dsButton()
                     Spacer()
@@ -458,6 +525,10 @@ struct AddLocalSheet: View {
 
             } else {
                 Text("导入预览").font(.dsCardLabel)
+                if let headline {
+                    Label(headline, systemImage: "doc.text.magnifyingglass")
+                        .font(.dsBody).foregroundColor(.secondary)
+                }
                 Text("检测到 \(preview.nodeCount) 个节点、\(preview.groupCount) 个分组、\(preview.ruleCount) 条规则")
                     .font(.dsBody).foregroundColor(.secondary)
                 Text("文件大小：\(preview.bytes) 字节")
@@ -471,18 +542,42 @@ struct AddLocalSheet: View {
                         .font(.dsBody).foregroundColor(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                if let preflightNote {
+                    Label(preflightNote, systemImage: "checkmark.shield")
+                        .font(.dsBody).foregroundColor(.secondary)
+                }
+                messageRow
                 HStack {
                     Button("放弃") { stage = .pick }.dsButton()
                     Spacer()
                     Button("添加到配置列表") { Task { await saveDraft(apply: false) } }.dsButton()
-                        .disabled(name.isEmpty)
+                        .disabled(name.isEmpty || busy)
                     Button("导入并应用") { Task { await saveDraft(apply: true) } }
-                        .dsButton(.prominent).disabled(name.isEmpty)
+                        .dsButton(.prominent)
+                        .disabled(name.isEmpty || busy || diagnosis != nil)
                         .keyboardShortcut(.defaultAction)
                 }
 
             }
-        }.padding(DS.Spacing.xl).frame(minWidth: 440, idealWidth: 480, maxWidth: 600)
+        }
+        .padding(DS.Spacing.xl).frame(minWidth: 440, idealWidth: 480, maxWidth: 600)
+        .sheet(isPresented: $showDiagnosis) {
+            if let diagnosis { ImportDiagnosisSheet(diagnosis: diagnosis) }
+        }
+    }
+
+    private var messageRow: some View {
+        HStack(alignment: .firstTextBaseline, spacing: DS.Spacing.s) {
+            Text(err ?? " ")
+                .font(.dsBody)
+                .foregroundColor(err == nil ? .clear : DS.Palette.error)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+            if diagnosis != nil {
+                Button("查看详情") { showDiagnosis = true }
+                    .dsButton(.plain)
+            }
+        }
     }
 
     private func pickFile() {
@@ -490,38 +585,222 @@ struct AddLocalSheet: View {
         panel.allowedContentTypes = [.yaml, .plainText]
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        // UI-2：本 App 非沙箱（app-sandbox=false），NSOpenPanel 返回的 URL 不是
-        // security-scoped——startAccessingSecurityScopedResource() 返回 false。
-        // 旧实现把它放进条件链，整个导入分支被静默跳过、无任何报错。
-        // 现在直接读文件；仅当返回 true 时才配对 stop（将来若沙箱化也成立）。
+        Task { await load(url) }
+    }
+
+    /// 读取本地文件 → 识别 → 预检。
+    ///
+    /// 旧实现只 `String(contentsOf:encoding:.utf8)`：GBK / UTF-16 导出的配置
+    /// 直接抛错或读成乱码；base64 的 `.txt` 又因为不转换而显示 0 个节点。
+    private func load(_ url: URL) async {
+        busy = true; err = nil; diagnosis = nil; headline = nil; preflightNote = nil
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        do {
-            let content = try String(contentsOf: url, encoding: .utf8)
-            // 本地 `.txt` 也可能是 base64 分享链接订阅：转换后再预览，否则
-            // 预览会显示「0 个节点」而保存时内容又突然变成可用配置。
-            let normalized = ConfigStore.normalizedForProfile(content)
-            draftContent = normalized.yaml
-            preview = M.store.previewOfContent(normalized.yaml)
-            if normalized.converted {
-                conversionNote = normalized.skipped.isEmpty
-                    ? "已从 base64 分享链接转换为 mihomo 配置"
-                    : "已转换；\(normalized.skipped.count) 条被跳过：\(normalized.skipped.joined(separator: "；"))"
-            } else {
-                conversionNote = nil
-            }
-            if name.isEmpty { name = url.deletingPathExtension().lastPathComponent }
-            stage = .preview
-        } catch {
-            M.showToast("读取文件失败：\(error.localizedDescription)", kind: .error)
+        let text: String
+        switch SubscriptionFetch.readLocal(url) {
+        case .success(let payload):
+            text = payload.text
+        case .failure(let failure):
+            let d = ImportDiagnostics.fetchFailure(failure)
+            err = d.headline
+            diagnosis = d
+            busy = false
+            return
         }
+        let built = ImportPreviewBuilder.build(text: text, store: M.store)
+        headline = built.headline
+        if let failure = built.failure {
+            err = failure.headline
+            diagnosis = failure
+            busy = false
+            return
+        }
+        draftContent = built.content
+        preview = built.preview
+        conversionNote = built.note
+        if name.isEmpty { name = url.deletingPathExtension().lastPathComponent }
+        switch await ImportPreflight.run(content: built.content, engine: M.engine) {
+        case .passed:
+            preflightNote = "内核预检通过"
+        case .skipped(let reason):
+            preflightNote = "已跳过内核预检（\(reason)）"
+        case .failed(let d):
+            preflightNote = nil
+            err = d.headline
+            diagnosis = d
+        }
+        stage = .preview
+        busy = false
     }
 
     private func saveDraft(apply: Bool) async {
-        let id = M.store.importLocalDraft(name: name.isEmpty ? "未命名配置" : name,
-                                          content: draftContent)
+        guard diagnosis == nil else { dismiss(); return }
+        guard !draftContent.isEmpty else {
+            err = "内容没有被识别成可用配置，无法保存"
+            return
+        }
+        guard let id = M.store.importLocalDraft(name: name.isEmpty ? "未命名配置" : name,
+                                               content: draftContent) else {
+            err = "写入配置文件失败（检查磁盘空间与权限）"
+            return
+        }
         if apply { M.selectForApply(id) }
         dismiss()
+    }
+}
+
+// MARK: - 导入预览 / 预检 / 诊断（两个导入弹窗共用一套口径）
+
+/// 原始文本 → 可写盘内容 + 预览 + 识别结论 + 失败诊断。
+struct ImportPreview {
+    var content = ""
+    var preview = YAMLPreview()
+    var headline = ""
+    var note: String?
+    var failure: ImportDiagnostics.Diagnosis?
+}
+
+/// 导入预览的唯一构建入口（远程 / 本地两个弹窗共用）。
+///
+/// 旧实现有三套判据：ConfigPage 用 `contains(":")`、ConfigStore 用 6 个顶层键、
+/// NodeSubscription 又自带一份——同一条订阅在两条入口命运不同。现在统一走
+/// `SubscriptionSniff` + `ConfigStore.normalizedForProfile`。
+@MainActor
+enum ImportPreviewBuilder {
+    static func build(text: String, store: ConfigStore) -> ImportPreview {
+        let sniff = SubscriptionSniff.detect(text)
+        var result = ImportPreview()
+        result.headline = headline(for: sniff)
+        switch sniff.kind {
+        case .mihomoYAML:
+            let yaml = SubscriptionSniff.normalize(text)
+            result.content = yaml
+            result.preview = store.previewOfContent(yaml)
+        case .shareLinks:
+            let normalized = ConfigStore.normalizedForProfile(text)
+            guard normalized.converted, !normalized.yaml.isEmpty else {
+                result.failure = ImportDiagnostics.message(for: sniff)
+                return result
+            }
+            result.content = normalized.yaml
+            result.preview = store.previewOfContent(normalized.yaml)
+            result.note = normalized.skipped.isEmpty
+                ? "已从节点链接列表转换为 mihomo 配置"
+                : "已转换；\(normalized.skipped.count) 条被跳过：\(normalized.skipped.joined(separator: "；"))"
+        case .empty, .htmlPage, .singboxJSON, .surgeLike, .unknownText:
+            result.failure = ImportDiagnostics.message(for: sniff)
+        }
+        return result
+    }
+
+    static func headline(for sniff: SubscriptionSniff.Result) -> String {
+        switch sniff.kind {
+        case .mihomoYAML: return "Clash 配置"
+        case .shareLinks: return sniff.isBase64 ? "base64 节点链接列表" : "节点链接列表"
+        case .singboxJSON: return "sing-box 配置（JSON）"
+        case .surgeLike: return "Surge / Quantumult X 格式"
+        case .htmlPage: return "网页（HTML）"
+        case .unknownText: return "无法识别的文本"
+        case .empty: return "空内容"
+        }
+    }
+}
+
+/// 写盘/应用前的内核预检：复用 `EngineControl.validateConfig(candidate:)` 的
+/// `-t` 调用（约 1 s），不另起一套进程管理。
+@MainActor
+enum ImportPreflight {
+    enum Verdict: Equatable {
+        case passed
+        case skipped(String)
+        case failed(ImportDiagnostics.Diagnosis)
+    }
+
+    static func run(content: String, engine: EngineControl) async -> Verdict {
+        switch await engine.validateConfig(candidate: content) {
+        case .valid:
+            return .passed
+        case .unavailable(let message):
+            return .skipped(message)
+        case .invalid(let message):
+            return .failed(ImportDiagnostics.translateKernel(message) { line in
+                ImportDiagnostics.excerpt(line: line, in: content)
+            })
+        }
+    }
+}
+
+/// 诊断详情：内核原文 + 中文结论 + 出错行 + 建议，可整段复制给支持/机场。
+struct ImportDiagnosisSheet: View {
+    let diagnosis: ImportDiagnostics.Diagnosis
+    @Environment(\.dismiss) var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: DS.Spacing.m) {
+            Text(diagnosis.title).font(.dsCardLabel)
+            if !diagnosis.summary.isEmpty {
+                Text(diagnosis.summary)
+                    .font(.dsBody)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let line = diagnosis.lineNumber, let excerpt = diagnosis.lineExcerpt {
+                VStack(alignment: .leading, spacing: DS.Spacing.xs) {
+                    Text("出问题的行（第 \(line) 行）").font(.dsBody).foregroundColor(.secondary)
+                    Text(excerpt)
+                        .font(.dsMono)
+                        .textSelection(.enabled)
+                        .padding(DS.Spacing.s)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(DS.Palette.controlBg, in: RoundedRectangle(cornerRadius: DS.Radius.control))
+                }
+            }
+            if let detail = diagnosis.detail, !detail.isEmpty {
+                Text(detail)
+                    .font(.dsBody)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !diagnosis.suggestion.isEmpty {
+                Label(diagnosis.suggestion, systemImage: "lightbulb")
+                    .font(.dsBody)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let raw = diagnosis.rawMessage, !raw.isEmpty {
+                ScrollView {
+                    Text(raw)
+                        .font(.dsMono)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 120)
+                .padding(DS.Spacing.s)
+                .background(DS.Palette.controlBg, in: RoundedRectangle(cornerRadius: DS.Radius.control))
+            }
+            HStack {
+                Button("复制诊断") {
+                    let text = Self.copyText(for: diagnosis)
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(text, forType: .string)
+                }.dsButton()
+                Spacer()
+                Button("关闭") { dismiss() }.dsButton(.prominent)
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(DS.Spacing.xl)
+        .frame(minWidth: 460, idealWidth: 560, maxWidth: 720)
+    }
+
+    private static func copyText(for diagnosis: ImportDiagnostics.Diagnosis) -> String {
+        var rows: [String] = [diagnosis.title]
+        if !diagnosis.summary.isEmpty { rows.append(diagnosis.summary) }
+        if let line = diagnosis.lineNumber {
+            rows.append("第 \(line) 行：\(diagnosis.lineExcerpt ?? "")")
+        }
+        if let detail = diagnosis.detail, !detail.isEmpty { rows.append(detail) }
+        if !diagnosis.suggestion.isEmpty { rows.append("建议：\(diagnosis.suggestion)") }
+        if let raw = diagnosis.rawMessage, !raw.isEmpty { rows.append("内核原文：\(raw)") }
+        return rows.joined(separator: "\n")
     }
 }
 

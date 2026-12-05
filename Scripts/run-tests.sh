@@ -297,7 +297,27 @@ add_suite gatewaydns-tests \
 add_suite nodesubscription-tests \
   "$ROOT/Sources/Core/YamlEditor/YamlScalar.swift" \
   "$ROOT/Sources/Core/Subscription/NodeSubscription.swift" \
+  "$ROOT/Sources/Core/Subscription/SubscriptionSniff.swift" \
   "$ROOT/Tests/NodeSubscription/main.swift"
+
+# 内容识别唯一口径：同一条订阅在导入页（`contains(":")`）、刷新（6 个顶层键）、
+# NodeSubscription（第三份列表）三处判据不同，base64/带 BOM/只有 providers 的
+# 合法订阅会在某一条入口被判死。现在全部收敛到 SubscriptionSniff.detect。
+add_suite subscriptionsniff-tests \
+  "$ROOT/Sources/Core/YamlEditor/YamlScalar.swift" \
+  "$ROOT/Sources/Core/Subscription/NodeSubscription.swift" \
+  "$ROOT/Sources/Core/Subscription/SubscriptionSniff.swift" \
+  "$ROOT/Tests/SubscriptionSniff/main.swift"
+
+# 内核报错 → 中文诊断：行号、病因、建议、原文、脱敏必须都在。旧实现把内核原文
+# 塞进 lineLimit(2) 的 toast，用户只看到半句英文 + 「已回滚」。
+add_suite importdiagnostics-tests \
+  "$ROOT/Sources/Core/YamlEditor/YamlScalar.swift" \
+  "$ROOT/Sources/Core/Subscription/NodeSubscription.swift" \
+  "$ROOT/Sources/Core/Subscription/SubscriptionSniff.swift" \
+  "$ROOT/Sources/Core/Subscription/SubscriptionFetch.swift" \
+  "$ROOT/Sources/Core/Subscription/ImportDiagnostics.swift" \
+  "$ROOT/Tests/ImportDiagnostics/main.swift"
 
 # http provider 指向 base64 节点订阅 → 改写成本地 file provider。最危险的相邻
 # 字段是 health-check 里的 url：不分缩进地删「url:」会把健康检查一起删掉。

@@ -121,8 +121,14 @@ private struct SafeDecoder: @unchecked Sendable {
               var req = request("/providers/proxies/\(enc)", method: "PUT") else { throw MihomoError.badURL }
         // 更新会等待远端订阅下载，不能沿用本地状态轮询的 6 秒超时。
         req.timeoutInterval = 60
-        let (_, resp) = try await session.data(for: req)
+        let (respData, resp) = try await session.data(for: req)
         if let h = resp as? HTTPURLResponse, !(200..<300).contains(h.statusCode) {
+            // 订阅内容坏了时 mihomo 回 503 + `{"message": "yaml: line 3: …"}`；
+            // 这行正文是唯一能告诉用户「哪里错」的信息，必须带出来。
+            let message = ((try? JSONSerialization.jsonObject(with: respData)) as? [String: Any])?["message"] as? String
+            if let message, !message.isEmpty {
+                throw MihomoError.provider(message)
+            }
             throw MihomoError.http(h.statusCode)
         }
     }

@@ -14,6 +14,9 @@
 		04E0EC017CDC978C6D8D3025 /* YamlScalar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E2B17CDA9711348F1C170EC /* YamlScalar.swift */; };
 		A1B2C3D4E5F60718293A4B5C /* NodeSubscription.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B5D /* NodeSubscription.swift */; };
 		A1B2C3D4E5F60718293A4B5E /* ProviderRewrite.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B5F /* ProviderRewrite.swift */; };
+		A1B2C3D4E5F60718293A4B70 /* SubscriptionSniff.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B71 /* SubscriptionSniff.swift */; };
+		A1B2C3D4E5F60718293A4B72 /* SubscriptionFetch.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B73 /* SubscriptionFetch.swift */; };
+		A1B2C3D4E5F60718293A4B74 /* ImportDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B75 /* ImportDiagnostics.swift */; };
 		A1B2C3D4E5F60718293A460 /* ProviderConfiguration.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A461 /* ProviderConfiguration.swift */; };
 		0F32145D5136BC694424C663 /* RuleNode.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6293BDBC99DBD2AA6E7426F3 /* RuleNode.swift */; };
 		212075FD58BB63EBBCA8786A /* RuleEditorModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6DEDA31B7B33D5919A12DEB /* RuleEditorModel.swift */; };
@@ -101,6 +104,9 @@
 		5E2B17CDA9711348F1C170EC /* YamlScalar.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = YamlScalar.swift; path = Sources/Core/YamlEditor/YamlScalar.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F60718293A4B5D /* NodeSubscription.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = NodeSubscription.swift; path = Sources/Core/Subscription/NodeSubscription.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F60718293A4B5F /* ProviderRewrite.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ProviderRewrite.swift; path = Sources/Core/Subscription/ProviderRewrite.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F60718293A4B71 /* SubscriptionSniff.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = SubscriptionSniff.swift; path = Sources/Core/Subscription/SubscriptionSniff.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F60718293A4B73 /* SubscriptionFetch.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = SubscriptionFetch.swift; path = Sources/Core/Subscription/SubscriptionFetch.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F60718293A4B75 /* ImportDiagnostics.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ImportDiagnostics.swift; path = Sources/Core/Subscription/ImportDiagnostics.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F60718293A461 /* ProviderConfiguration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Core/Subscription/ProviderConfiguration.swift; sourceTree = "<group>"; };
 		6293BDBC99DBD2AA6E7426F3 /* RuleNode.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = RuleNode.swift; path = Sources/Model/RuleNode.swift; sourceTree = "<group>"; };
 		7DC2B59D23B0749A0B7CC125 /* RuleFormView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = RuleFormView.swift; path = Sources/UI/Rules/RuleFormView.swift; sourceTree = "<group>"; };
@@ -266,6 +272,9 @@
 				5E2B17CDA9711348F1C170EC /* YamlScalar.swift */,
 				A1B2C3D4E5F60718293A4B5D /* NodeSubscription.swift */,
 				A1B2C3D4E5F60718293A4B5F /* ProviderRewrite.swift */,
+				A1B2C3D4E5F60718293A4B71 /* SubscriptionSniff.swift */,
+				A1B2C3D4E5F60718293A4B73 /* SubscriptionFetch.swift */,
+				A1B2C3D4E5F60718293A4B75 /* ImportDiagnostics.swift */,
 				A1B2C3D4E5F60718293A461 /* ProviderConfiguration.swift */,
 				A1B2C3D4E5F60718293A467 /* ProviderOperation.swift */,
 				A1B2C3D4E5F60718293A465 /* ProviderSourceStore.swift */,
@@ -464,6 +473,9 @@
 				04E0EC017CDC978C6D8D3025 /* YamlScalar.swift in Sources */,
 				A1B2C3D4E5F60718293A4B5C /* NodeSubscription.swift in Sources */,
 				A1B2C3D4E5F60718293A4B5E /* ProviderRewrite.swift in Sources */,
+				A1B2C3D4E5F60718293A4B70 /* SubscriptionSniff.swift in Sources */,
+				A1B2C3D4E5F60718293A4B72 /* SubscriptionFetch.swift in Sources */,
+				A1B2C3D4E5F60718293A4B74 /* ImportDiagnostics.swift in Sources */,
 				A1B2C3D4E5F60718293A460 /* ProviderConfiguration.swift in Sources */,
 				A1B2C3D4E5F60718293A466 /* ProviderOperation.swift in Sources */,
 				A1B2C3D4E5F60718293A464 /* ProviderSourceStore.swift in Sources */,

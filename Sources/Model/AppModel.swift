@@ -215,6 +215,14 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
     /// Used by the test engine to route healthcheck via /providers/proxies/{provider}/healthcheck.
     var nodeToProvider: [String: String] = [:]
 
+    /// 订阅（provider）最近一次刷新失败的原因：provider 名 → 中文原因。
+    ///
+    /// 为什么放在 AppModel 而不是只打日志：mihomo 的 `GET /providers/proxies` 对
+    /// 失败订阅只回 `proxies: []`（没有 error 字段），唯一能拿到原因的地方是
+    /// `PUT` 的 503 正文，而且只在刷新那一刻存在。刷新结果必须留到界面上能看到
+    /// 的地方——订阅页用它给卡片打「失败原因」角标。每次刷新开始时清空。
+    @Published var providerIssues: [String: String] = [:]
+
     // Connections (temporary caches for compatibility)
     @Published var activeConnectionsCount = 0
     var cachedConns: [Conn] = []
@@ -2962,12 +2970,14 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
         Task {
             var successCount = 0
             var failNames: [String] = []
+            var firstReason: String?
             for p in remotes {
-                let ok = await store.updateRemote(p.id)
-                if ok {
+                switch await store.updateRemote(p.id) {
+                case .ok:
                     successCount += 1
-                } else {
+                case .failed(let why):
                     failNames.append(p.name)
+                    if firstReason == nil { firstReason = why }
                 }
             }
             if !store.activeID.isEmpty { selectForApply(store.activeID) }
@@ -2975,7 +2985,10 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
                 showToast("订阅已全部更新成功", kind: .ok)
             } else {
                 let failedList = failNames.joined(separator: ", ")
-                showToast("更新完成: 成功 \(successCount) 个, 失败 \(failNames.count) 个 (\(failedList))", kind: .warn)
+                // 带上第一个原因：没有它，「失败 2 个」等于什么都没说。
+                let reason = firstReason.map { "（\($0.prefix(60))）" } ?? ""
+                showToast("更新完成: 成功 \(successCount) 个, 失败 \(failNames.count) 个 (\(failedList))\(reason)",
+                          kind: .warn)
             }
         }
     }

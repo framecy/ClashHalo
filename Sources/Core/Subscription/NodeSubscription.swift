@@ -3,11 +3,13 @@ import Foundation
 /// Base64 编码的「纯节点订阅」（`vless://` / `hysteria2://` / `vmess://` … 每行一个
 /// 分享链接）→ 可直接交给 mihomo 的 YAML 配置。
 ///
-/// 为什么需要这一层：mihomo 只吃 YAML。大量机场/自建面板给的订阅是 `.txt` +
-/// base64 编码的分享链接列表（HTTP 头就是 `text/plain`），mihomo 拿它当配置会直接
-/// 解析失败；`ConfigStore` 旧实现下载后用 `content.contains(":")` 判有效、用
-/// `looksLikeMihomoConfig` 拒刷新，于是这类订阅「始终无法使用」——base64 字母表
-/// 不含冒号，连导入这一步都过不去。
+/// 为什么需要这一层：大量机场/自建面板给的订阅是 `.txt` + base64 编码的分享链接
+/// 列表。内核自己能在 `proxy-providers` 里解析它们（1.19.34 实测，见
+/// `Docs/SubscriptionImportPlan.md` §0），但 **App 侧**有两处旧判据挡着：
+/// `ConfigPage` 预览用 `content.contains(":")` 判有效、`ConfigStore.updateRemote`
+/// 用 6 个顶层键的 `looksLikeMihomoConfig` 拒刷新；base64 字母表不含冒号，
+/// 于是这类订阅在「导入」和「更新」两条路上都过不去。本文件负责把它转成 YAML，
+/// 让「作为完整配置导入」也能用。
 ///
 /// 纯逻辑：无网络、无文件、无 MainActor、无 AppKit。`Tests/NodeSubscription`
 /// 直接编译本文件做断言（`Scripts/run-tests.sh` 登记 `nodesubscription-tests`）。
@@ -31,26 +33,20 @@ public enum NodeSubscription {
     ]
 
     public static func detect(_ text: String) -> Kind {
-        if looksLikeMihomoConfig(text) { return .mihomoConfig }
-        if let decoded = decodeBase64(text), containsShareLink(decoded) { return .shareLinks }
-        if containsShareLink(text) { return .shareLinks }
-        return .unknown
+        // 单一判定入口：形态识别统一走 `SubscriptionSniff`（纯逻辑、可回归），
+        // 这里只做 `Kind` 的映射，避免两套口径再次漂开。
+        switch SubscriptionSniff.detect(text).kind {
+        case .mihomoYAML: return .mihomoConfig
+        case .shareLinks: return .shareLinks
+        case .singboxJSON, .surgeLike, .htmlPage, .unknownText, .empty: return .unknown
+        }
     }
 
-    /// 与 `ConfigStore.looksLikeMihomoConfig` 同口径的顶层键检查（此处单独一份
-    /// 是为了让本文件保持零依赖；两处的键集合必须同步）。
+    /// 顶层键检查。唯一实现在 `SubscriptionSniff.isClashConfig`（键集合更宽：
+    /// `proxy-providers` / `rule-providers` / 纯 DNS-TUN 配置也算配置）。
+    /// 保留这个名字是为了让调用方与既有回归不必改名。
     static func looksLikeMihomoConfig(_ content: String) -> Bool {
-        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.hasPrefix("<") { return false }
-        for raw in content.components(separatedBy: "\n") {
-            guard !raw.hasPrefix(" "), !raw.hasPrefix("\t") else { continue }
-            let t = raw.trimmingCharacters(in: .whitespaces)
-            if t.hasPrefix("proxies:") || t.hasPrefix("proxy-groups:") || t.hasPrefix("rules:")
-                || t.hasPrefix("mixed-port:") || t.hasPrefix("port:") || t.hasPrefix("socks-port:") {
-                return true
-            }
-        }
-        return false
+        SubscriptionSniff.isClashConfig(content)
     }
 
     public static func isShareLink(_ line: String) -> Bool {

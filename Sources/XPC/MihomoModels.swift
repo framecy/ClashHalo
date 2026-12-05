@@ -109,12 +109,20 @@ struct ConnMeta: Decodable {
 
 enum MihomoError: LocalizedError {
     case badURL, http(Int), notRunning, reload(String)
+    /// 订阅（proxy provider）刷新被拒时携带的内核原文。
+    ///
+    /// 单独一个 case 而不是复用 `.http(code)`：mihomo 对「订阅内容坏了」回的是
+    /// 503 + `{"message": "…"}`，正文里才有 yaml 行号 / 缺字段等真正原因。
+    /// 旧实现把正文丢掉，`refreshProviderNodes` 只数失败个数，用户看到
+    /// 「失败 1」而不知道是链接过期还是机场给了登录页。
+    case provider(String)
     var errorDescription: String? {
         switch self {
         case .badURL: return "无效的 API 地址"
         case .http(let c): return "HTTP \(c)"
         case .notRunning: return "内核未运行或地址错误"
         case .reload(let m): return m
+        case .provider(let m): return m
         }
     }
 }
