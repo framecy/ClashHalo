@@ -27,6 +27,10 @@ ClashHalo 采用纯 Swift 的原生编排器架构：应用层负责界面与状
 - **连接与日志**
   - 连接列表、规则、流量与日志统一查看。
   - 支持菜单栏快捷入口。
+- **内核管理**
+  - 检查并下载官方 mihomo 新内核，一键下载、一键启用已下载版本。
+  - 下载失败可填自定义镜像源，或从本地导入 `.gz` / 二进制文件。
+  - 切换失败自动回滚到旧内核，不会让代理卡在半途。
 - **自动更新**
   - 定期检查 GitHub Releases 新版本。
   - 一键下载和安装更新包。
@@ -66,7 +70,7 @@ ClashHalo 使用特权服务来管理系统代理和 TUN 模式：
 ### 构建
 
 ```bash
-# 打包生成 DMG（会自增 build 号）
+# 打包生成 DMG（会自增 build 号；内核优先取仓库内置，缺失/版本不符才从 GitHub 下载兜底）
 bash make.sh
 
 # 本地调试构建（不 bump build）
@@ -83,6 +87,8 @@ xcodebuild -project ClashHalo.xcodeproj -scheme ClashHalo -configuration Debug b
 - `Docs/design.md`：设计系统规范
 - `Docs/GatewayGuide.md`：局域网网关配置指南
 - `AGENTS.md`：给 AI 编码代理的工程约定
+- `Resources/Kernel/mihomo`：内置 mihomo 内核（版本由 `make.sh` 的 `MIHOMO_VERSION` pin）
+- `Resources/Panels/zashboard/dist/`：内置 Zashboard 面板
 - `Scripts/`：打包与签名脚本
 - `Sources/`：应用源代码
   - `Model/`：数据模型和业务逻辑
@@ -106,6 +112,7 @@ xcodebuild -project ClashHalo.xcodeproj -scheme ClashHalo -configuration Debug b
    - 自动版本检测和升级
 
 3. **内核层**: `mihomo` 代理与网络转发
+   - 仓库内置官方内核（`Resources/Kernel/mihomo`），开箱即用、离线构建可复现
    - 用户模式或 Root 模式运行
    - 配置热重载
    - REST API 交互

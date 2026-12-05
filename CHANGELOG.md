@@ -4,6 +4,25 @@
 
 ## [Unreleased]
 
+### Added
+- **仓库内置 mihomo 内核**：`Resources/Kernel/mihomo` 纳入版本管理（v1.19.34, arm64），
+  App 打包与 Debug 构建都从仓库取内核，开箱即用、离线构建可复现；仓库内核缺失或
+  版本不符时才从 GitHub 下载兜底。升级内核只需替换该文件并同步 `make.sh` 里的
+  `MIHOMO_VERSION` / `MIHOMO_SHA256`。
+- **内核下载兜底**：网络页内核卡片新增「自定义下载源」输入与「从文件导入内核」入口。
+  GitHub 直连失败时可填镜像 URL 或导入本地 `.gz` / 裸二进制；网络失败自动退避重试
+  一次，并按无网络 / 超时 / 404 / 限流给出中文提示。校验改为「arm64 Mach-O + 可读版本
+  + 大于 1 MB（+ 指定版本时比对版本号）」，不再依赖 GitHub 上并不存在的 `.sha256` 资产
+  （旧实现永远降级为仅看文件大小，等于没有完整性校验）。「已是最新 / 已下载」不再隐藏
+  下载入口，可重新下载或直接启用已暂存版本。
+
+### Fixed
+- **内核切换不再「点了没反应」**：切换按钮从 fire-and-forget 的 `withEngineBusy` 改为
+  `awaitEngineIdle`，内核忙时给出明确提示而不是静默丢弃；关键节点全部写内核日志。
+- **切换失败自动回滚**：替换二进制前先备份当前 bin，只有新内核 `waitForKernelReady`
+  通过才提交 `activeTag`；启动超时或安装失败时恢复旧二进制、重启旧内核、按旧内核就绪
+  状态决定是否恢复系统代理，状态与代理不会卡在半途。
+
 ## [1.6.1] - 2026-11-27
 
 ### Added
@@ -170,7 +189,7 @@
 - **直连网段排除（建议 + 显式采纳）**：TUN 设置页新增「直连网段排除」卡片。扫描规则里显式的 `IP-CIDR`/`IP-CIDR6` + DIRECT，逐条给出建议与理由，用户勾选采纳后写进 `tun.route-exclude-address`，这些目标从此不进用户态协议栈。排除**强于所有规则**（该网段上域名/进程/端口规则全部失效），所以不自动注入；规则改动后已不成立的采纳项自动失效。
 - **`Scripts/tun-exclusion-test.sh`（L1）**：直接编译生产源码断言多源合并/归属记录，并可 `--apply` 真实 PATCH 一轮验证「排除后走 en0、还原后回 utun100」。首次运行就查出归属记录里有 3 条早已不在运行配置的条目（`10.20.30.0/24` 等），已收敛为「记录 ∩ 运行配置」。
 - **配置漂移可见化**：配置页顶部提示「运行配置已偏离当前配置：N 项」，可展开看差异；两个方向都给——「把运行配置存回配置」（回写 profile 并标记已应用）与「以配置为准」（覆盖运行配置）。此前设置页/规则页/DNS 页的改动直接写进运行配置而不回写 profile，实测一台机器上两者差 69 行，重新应用配置会连 API secret 一起覆盖。
-- `Docs/PerfRoadmap.md` + `Scripts/perf-ab.sh`：可复现的直连链路测量基线（native vs TUN 同服务对照、逐阶段打点、每连接 CPU）。
+- `Scripts/perf-ab.sh`：可复现的直连链路测量基线（native vs TUN 同服务对照、逐阶段打点、每连接 CPU）。
 - `Sources/Model/GatewayDNSHealth.swift`：网关 DNS 体检的判定半边（纯逻辑）+ 唯一的 socket 半边。`Tests/GatewayDNSHealth`（`gatewaydns-tests`，28 条断言）钉住两件事：**探测不到只报告、不重载**；`allowsKernelReload` 是白名单不是黑名单。
 - **隐藏态可观测**：窗口不可见时打一条「后台安全巡检启动」，之后每 15 分钟一条「后台轮询心跳：… 60 s 巡检 N 次，上次网关 DNS 查询 N 秒前」。之所以必须要它：`traffic-history.json` 的 mtime **不能**用来判断巡检有没有跑——`recordHistoryOnly` 为省内存只在 UI 在屏时汇总写盘，文件不动只说明没人在看（2026-11-08 那次排查正是这么误判的）。
 - **（审计批次）回归套件补齐 13 套**：loop-sentinel / tundnsaddress / configwriteaudit / applydrift / kernelmemoryguard / connorigin / providerprotocols / quickrule / deviceidentity / inboundlistener / providerusage / emptygroup / rulevalidator——全部直接编译生产源码、合成 fixture、不依赖开发机实时状态，钉住本轮修复点（MATCH 校验、v6 /128、剥端口、内联 rules 拒绝、secret 指纹留痕、include-all: false 空组等）。登记 27 套全部可跑。

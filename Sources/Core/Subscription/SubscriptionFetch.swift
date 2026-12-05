@@ -86,7 +86,7 @@ public struct RawPayload: Equatable {
 
 /// 订阅 / 配置的**唯一抓取入口**。
 ///
-/// 三条硬约束，来自设计稿 `Docs/SubscriptionImportPlan.md` §4.1：
+/// 三条硬约束：
 ///  1. **直连**。旧的导入预览走 `URLSession.shared`，会继承 App 自己刚设的系统
 ///     代理；常见现场是「代理没起来 / TUN 半死」时预览必失败，而用户以为订阅坏了。
 ///     与 `KernelManager` 下载内核同一处理：`connectionProxyDictionary = [:]`。

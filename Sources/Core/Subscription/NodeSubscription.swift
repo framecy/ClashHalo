@@ -4,8 +4,7 @@ import Foundation
 /// 分享链接）→ 可直接交给 mihomo 的 YAML 配置。
 ///
 /// 为什么需要这一层：大量机场/自建面板给的订阅是 `.txt` + base64 编码的分享链接
-/// 列表。内核自己能在 `proxy-providers` 里解析它们（1.19.34 实测，见
-/// `Docs/SubscriptionImportPlan.md` §0），但 **App 侧**有两处旧判据挡着：
+/// 列表。内核自己能在 `proxy-providers` 里解析它们（1.19.34 实测），但 **App 侧**有两处旧判据挡着：
 /// `ConfigPage` 预览用 `content.contains(":")` 判有效、`ConfigStore.updateRemote`
 /// 用 6 个顶层键的 `looksLikeMihomoConfig` 拒刷新；base64 字母表不含冒号，
 /// 于是这类订阅在「导入」和「更新」两条路上都过不去。本文件负责把它转成 YAML，

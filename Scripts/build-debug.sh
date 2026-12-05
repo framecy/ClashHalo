@@ -7,6 +7,8 @@
 # Also builds & embeds the privileged Helper so Debug runs can exercise the
 # same install/upgrade path as Release (without it, the installed LaunchDaemon
 # stays on an old binary and fixes in Sources/XPC/ProxyManager.swift never land).
+# The mihomo kernel is embedded from Resources/Kernel/mihomo (same in-repo source
+# as make.sh), so Debug builds also ship a working built-in kernel.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -51,6 +53,23 @@ echo "[debug] Embedding Helper into app…"
 cp "$BUILD/com.clashhalo.helper" "$APP/Contents/MacOS/com.clashhalo.helper"
 chmod 755 "$APP/Contents/MacOS/com.clashhalo.helper"
 codesign --force --sign - "$APP/Contents/MacOS/com.clashhalo.helper" >/dev/null
+
+echo "[debug] Embedding kernel from repo…"
+MIHOMO_REPO="$ROOT/Resources/Kernel/mihomo"
+if [ -s "$MIHOMO_REPO" ]; then
+    cp "$MIHOMO_REPO" "$APP/Contents/MacOS/mihomo"
+    chmod 755 "$APP/Contents/MacOS/mihomo"
+    # Never --options runtime: hardened runtime blocks the AF_SYSTEM sockets
+    # mihomo needs for TUN (same rule as make.sh).
+    codesign --force --sign - "$APP/Contents/MacOS/mihomo" >/dev/null
+    echo -n "      bundled kernel: "
+    "$APP/Contents/MacOS/mihomo" -v | head -1
+else
+    echo "      WARN: in-repo kernel missing ($MIHOMO_REPO) — Debug app has no built-in kernel" >&2
+fi
+
+# Sign the bundle WITHOUT --deep so the pre-signed helper/kernel keep their
+# signatures (--deep would re-sign mihomo with hardened runtime and break TUN).
 codesign --force --sign - --entitlements "$ROOT/ClashHalo.entitlements" "$APP" >/dev/null 2>&1 || \
     codesign --force --sign - "$APP" >/dev/null
 

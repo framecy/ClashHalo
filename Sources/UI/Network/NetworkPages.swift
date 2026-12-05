@@ -1232,6 +1232,8 @@ struct KernelCard: View {
     @StateObject private var km = KernelManager.shared
     /// 关闭内核会连带退出系统代理 / TUN，先确认再拆，避免误点断网。
     @State private var showStopConfirm = false
+    /// 网络下载失败时的兜底：本地内核文件导入面板。
+    @State private var showFileImporter = false
     var body: some View {
         Card(title: "内核管理", icon: "cpu") {
             VStack(spacing: DS.Spacing.m) {
@@ -1315,30 +1317,18 @@ struct KernelCard: View {
                         }
                             .dsButton()
                             .disabled(km.checking || km.downloading)
-                        if !km.assetURL.isEmpty {
+                        // C9：下载+校验+暂存不持锁，内核继续服务流量。
+                        // 保持两步交互：下载成功后由下方「启用」显式切换。
+                        if !km.assetURL.isEmpty || !km.customDownloadURL.isEmpty {
                             Button {
-                                // CONN-4（C9）：下载+校验+暂存不持锁，内核继续服务
-                                // 流量；只有 activate/swap 阶段（停核→换 bin→启动→
-                                // 等就绪→恢复代理）持 withEngineBusy，防止切换窗口被
-                                // 并发闯入。旧注释声称「只有 swap 持锁」，实现却是
-                                // 裸 Task 全程无锁——现在注释与实现一致。
                                 Task {
-                                    guard let tag = await km.download() else {
+                                    guard await km.download() != nil else {
                                         await M.reconnect()
-                                        M.showToast(km.note.isEmpty ? "内核更新失败" : km.note, kind: .error)
+                                        M.showToast(km.note.isEmpty ? "内核下载失败" : km.note, kind: .error)
                                         return
                                     }
-                                    M.withEngineBusy("切换内核") {
-                                        let wasTUN = M.tunOn
-                                        let ok = await km.activate(tag)
-                                        await M.reconnect()
-                                        if ok {
-                                            await M.reapplyTUN(wasOn: wasTUN, reason: "切换内核版本")
-                                            M.showToast(km.note.isEmpty ? "内核已更新" : km.note, kind: .ok)
-                                        } else {
-                                            M.showToast(km.note.isEmpty ? "启用 \(tag) 失败" : km.note, kind: .error)
-                                        }
-                                    }
+                                    await M.reconnect()
+                                    M.showToast(km.note.isEmpty ? "已下载，点下方「启用」切换" : km.note, kind: .ok)
                                 }
                             } label: {
                                 if km.downloading {
@@ -1348,14 +1338,30 @@ struct KernelCard: View {
                                             .font(.dsMono)
                                     }
                                 } else {
-                                    Text("下载并切换")
+                                    Text("下载内核")
                                 }
                             }
                             .dsButton(.prominent)
-                            .disabled(km.downloading || km.checking || M.engine.isBusy)
+                            .disabled(km.downloading || km.checking)
                         }
                     }
                     .frame(width: DS.Layout.fieldTrailing, alignment: .trailing)
+                }
+                // 下载源兜底：GitHub 直连失败时可填镜像 / 直链，或本地导入。
+                HStack {
+                    Text("自定义下载源").font(.dsBody)
+                    Spacer()
+                    TextField("留空用 GitHub 官方源，可填镜像/直链", text: $km.customDownloadURL)
+                        .inputStyle()
+                        .font(.dsMono)
+                        .frame(width: DS.Layout.fieldTrailing)
+                }
+                HStack {
+                    Spacer()
+                    Button("从文件导入内核") { showFileImporter = true }
+                        .dsButton(.secondary)
+                        .disabled(km.downloading || km.checking)
+                        .help("选择本地 .gz 或 mihomo 二进制，校验后暂存，完全绕开网络")
                 }
                 Divider()
                 HStack { Text("内核版本").font(.dsBody); Spacer() }
@@ -1369,8 +1375,14 @@ struct KernelCard: View {
                 ForEach(km.installedTags, id: \.self) { tag in
                     kernelRow(tag: tag, label: tag, icon: "shippingbox", km: km)
                 }
+                HStack(spacing: DS.Spacing.s) {
+                    Text("运行中 \(km.runningVersion.isEmpty ? "—" : km.runningVersion)")
+                    if !km.installedStableTag.isEmpty { Text("· 已暂存 \(km.installedStableTag)") }
+                    if !km.builtinVersion.isEmpty { Text("· 内置 \(km.builtinVersion)") }
+                }
+                .font(.dsBody).foregroundColor(.secondary).frame(maxWidth: .infinity, alignment: .leading)
                 if !km.note.isEmpty { Text(km.note).font(.dsBody).foregroundColor(.secondary).frame(maxWidth: .infinity, alignment: .leading) }
-                Text("下载源 MetaCubeX/mihomo releases。启用外部内核后引擎以监管进程模式运行；随时可切回内置内核。")
+                Text("下载源 MetaCubeX/mihomo releases；下载失败可填自定义源或从文件导入。启用外部内核后引擎以监管进程模式运行；随时可切回内置内核。")
                     .font(.dsBody).foregroundColor(.secondary).frame(maxWidth: .infinity, alignment: .leading)
             }
         }
@@ -1384,6 +1396,22 @@ struct KernelCard: View {
             Button("取消", role: .cancel) { }
         } message: {
             Text("将停止 mihomo，并同时关闭系统代理 / TUN、恢复系统 DNS 与直连。需要恢复时点「启动内核」，或重新开启代理 / TUN。")
+        }
+        .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.item]) { result in
+            switch result {
+            case .success(let url):
+                Task {
+                    guard await km.importLocalKernel(from: url) != nil else {
+                        await M.reconnect()
+                        M.showToast(km.note.isEmpty ? "内核导入失败" : km.note, kind: .error)
+                        return
+                    }
+                    await M.reconnect()
+                    M.showToast(km.note.isEmpty ? "已导入，点下方「启用」切换" : km.note, kind: .ok)
+                }
+            case .failure(let error):
+                M.showToast("无法读取文件：\(error.localizedDescription)", kind: .error)
+            }
         }
     }
 
@@ -1410,16 +1438,25 @@ struct KernelCard: View {
                     .font(.dsBody).foregroundColor(DS.Palette.accent).frame(width: DS.Layout.fieldTrailing, alignment: .trailing)
             } else {
                 Button(showReactivate ? "启用已下载" : "启用") {
-                    M.withEngineBusy {
-                        let wasTUN = M.tunOn
-                        let ok = await km.activate(tag)
-                        await M.reconnect()
-                        if ok {
-                            await M.reapplyTUN(wasOn: wasTUN, reason: "启用已下载内核")
-                            M.showToast("已启用 \(tag)", kind: .ok)
-                        } else {
-                            M.showToast(km.note.isEmpty ? "启用 \(tag) 失败" : km.note, kind: .error)
+                    Task {
+                        // awaitEngineIdle 会等待内核空闲后持锁执行；超时返回 nil，
+                        // 不再像 withEngineBusy 那样静默丢弃 body 让用户点了没反应。
+                        let result = await M.awaitEngineIdle("切换内核") { () async -> Bool in
+                            let wasTUN = M.tunOn
+                            let ok = await km.activate(tag)
+                            await M.reconnect()
+                            if ok {
+                                await M.reapplyTUN(wasOn: wasTUN, reason: "启用内核")
+                            }
+                            return ok
                         }
+                        guard let ok = result else {
+                            M.showToast("切换超时：内核正忙，请稍后再试", kind: .warn)
+                            return
+                        }
+                        M.showToast(ok ? (km.note.isEmpty ? "已启用 \(tag)" : km.note)
+                                         : (km.note.isEmpty ? "启用 \(tag) 失败" : km.note),
+                                    kind: ok ? .ok : .error)
                     }
                 }
                     .dsButton(showReactivate ? .prominent : .secondary)

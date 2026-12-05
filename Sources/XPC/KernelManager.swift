@@ -1,11 +1,13 @@
 import Foundation
 import Combine
 import SwiftUI
-import CryptoKit
 
 final class KernelManager: ObservableObject {
     static let shared = KernelManager()
     @AppStorage("kernel.channel") var channel = "stable"   // stable | alpha
+    /// 自定义下载源（镜像 / 直链）。留空则使用 GitHub 官方 release 资源。
+    /// 网络下载失败时可改用「从文件导入」，完全绕开网络。
+    @AppStorage("kernel.customDownloadURL") var customDownloadURL = ""
     @Published var latestTag = ""
     @Published var assetURL = ""
     @Published var checking = false
@@ -132,14 +134,20 @@ final class KernelManager: ObservableObject {
         }.value
 
         guard let staged else {
-            await MainActor.run { self.note = "切换失败：无法复制内置内核" }
+            await MainActor.run {
+                self.note = "切换失败：无法复制内置内核"
+                AppModel.shared.logKernel("内核切换失败：无法复制内置内核到暂存路径")
+            }
             return false
         }
 
-        await MainActor.run { self.note = "正在切换至内置内核…" }
+        await MainActor.run {
+            self.note = "正在切换至内置内核…"
+            AppModel.shared.logKernel("内核切换：准备切换至内置内核 \(Self.readVersion(at: staged) ?? "未知版本")")
+        }
         let ok = await swapAndLaunch(stagedPath: staged, displayTag: "内置")
         if !ok {
-            await MainActor.run { self.note = "内置内核切换失败，请重试" }
+            await MainActor.run { self.note = "内置内核切换失败，可重试或改用已下载版本" }
         }
         return ok
     }
@@ -172,14 +180,20 @@ final class KernelManager: ObservableObject {
         }.value
 
         guard let staged else {
-            await MainActor.run { self.note = "启用失败：无法复制内核文件" }
+            await MainActor.run {
+                self.note = "启用失败：无法复制内核文件"
+                AppModel.shared.logKernel("内核切换失败：无法复制 \(tag) 槽位内核到暂存路径")
+            }
             return false
         }
 
-        await MainActor.run { self.note = "正在切换至 \(tag) 内核…" }
+        await MainActor.run {
+            self.note = "正在切换至 \(tag) 内核…"
+            AppModel.shared.logKernel("内核切换：准备切换至 \(tag) \(Self.readVersion(at: staged) ?? "未知版本")")
+        }
         let ok = await swapAndLaunch(stagedPath: staged, displayTag: tag)
         if !ok {
-            await MainActor.run { self.note = "启用 \(tag) 失败，请重试" }
+            await MainActor.run { self.note = "启用 \(tag) 失败，可重试或切回内置内核" }
         }
         return ok
     }
@@ -204,6 +218,8 @@ final class KernelManager: ObservableObject {
         // （198.18.x 只在隧道活着时可达）。成功路径不动，reapplyTUN 由 UI 流程负责。
         let wasTunOn = await MainActor.run { AppModel.shared.tunOn }
         let hadTunDNSLedger = TunnelDNSLedger.record(for: .tun) != nil
+        // 回滚锚点：activeTag 只在切换成功后才提交给新版本，失败时恢复旧标签。
+        let previousActiveTag = await MainActor.run { self.activeTag }
 
         // CONN-5：失败路径共用的 DNS 还原（幂等：无账即 no-op）。只在停核之后调用；
         // CONN-6 的「中止切换」路径内核未停、TUN 仍活，绝不能还原。
@@ -246,12 +262,43 @@ final class KernelManager: ObservableObject {
 
         await EngineControl.shared.stopKernel()
 
+        // 回滚备份：先 move 旧 bin 到临时路径（而非直接 remove），
+        // 这样替换失败或新内核起不来时都能把原二进制放回去。
+        let backupPath = NSTemporaryDirectory() + "mihomo.rollback.\(UUID().uuidString)"
+        var hasBackup = false
+        if fm.fileExists(atPath: self.binPath) {
+            do {
+                try fm.moveItem(atPath: self.binPath, toPath: backupPath)
+                hasBackup = true
+            } catch {
+                // 备份失败 = 无法安全回滚。此时内核已停、代理已关，
+                // 旧 bin 仍在原位 —— 立即重启它并恢复代理，放弃本次切换。
+                await MainActor.run {
+                    AppModel.shared.logKernel("内核切换中止：无法备份当前二进制（\(error.localizedDescription)）")
+                }
+                await EngineControl.shared.launch()
+                let oldReady = await AppModel.shared.waitForKernelReady(maxAttempts: 6)
+                await restoreTunDNSOnFailure("无法备份当前内核")
+                if wasProxyOn {
+                    if oldReady {
+                        _ = await AppModel.shared.restoreSystemProxy(reason: "内核切换中止", port: port)
+                    } else {
+                        await MainActor.run {
+                            AppModel.shared.showToast("内核未就绪，系统代理未恢复（避免断网）", kind: .warn)
+                        }
+                    }
+                }
+                await MainActor.run {
+                    self.note = oldReady ? "切换已中止：无法备份当前内核，已恢复原运行"
+                                         : "切换已中止：无法备份当前内核，重启后未就绪"
+                }
+                try? fm.removeItem(atPath: stagedPath)
+                return false
+            }
+        }
+
         let installed = await Task.detached(priority: .userInitiated) { () -> Bool in
             do {
-                if fm.fileExists(atPath: self.binPath) {
-                    try fm.removeItem(atPath: self.binPath)
-                }
-                // Ensure bin dir exists
                 try fm.createDirectory(
                     atPath: (self.binPath as NSString).deletingLastPathComponent,
                     withIntermediateDirectories: true
@@ -260,29 +307,29 @@ final class KernelManager: ObservableObject {
                 try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: self.binPath)
                 return true
             } catch {
-                // Clean staged temp on failure
                 try? fm.removeItem(atPath: stagedPath)
                 return false
             }
         }.value
 
         guard installed else {
-            // Best-effort relaunch of whatever is still in bin/ (may be missing).
+            // 替换失败：把旧二进制放回去，重启它，恢复代理；activeTag 未改。
+            if hasBackup { try? fm.moveItem(atPath: backupPath, toPath: self.binPath) }
             await EngineControl.shared.launch()
-            // CONN-5：内核已停过，TUN 不会自己回来——还原 DNS 重定向。
             await restoreTunDNSOnFailure("替换二进制失败")
             if wasProxyOn {
-                // Unified restore: the port-liveness gate replaces the blind
-                // re-enable — a relaunched-but-not-yet-listening kernel must
-                // not get the system proxy pointed at it.
                 _ = await AppModel.shared.restoreSystemProxy(reason: "内核切换回退", port: port)
+            }
+            await MainActor.run {
+                AppModel.shared.logKernel("内核切换失败：替换二进制失败，已回滚并重启原内核")
+                self.note = "切换失败：已回滚到原内核"
             }
             return false
         }
 
         await MainActor.run {
-            self.activeTag = displayTag
-            self.note = "已切换至 \(displayTag)，正在启动…"
+            self.note = "已安装 \(displayTag)，正在启动…"
+            AppModel.shared.logKernel("内核切换：新二进制已就位，正在启动 \(displayTag)")
         }
 
         await EngineControl.shared.launch()
@@ -290,29 +337,62 @@ final class KernelManager: ObservableObject {
         // Wait for the new kernel instead of a fixed multi-second sleep.
         let ready = await AppModel.shared.waitForKernelReady(maxAttempts: 10)
         await refreshRunningVersion()
+
+        // 最终是否有可用内核（切换成功 or 回滚后旧内核就绪）——只有它才能决定系统代理是否恢复。
+        var finalReady = false
         if ready {
+            finalReady = true
             await MainActor.run {
+                // activeTag 只在启动成功后提交，避免失败后状态指向并不存在的版本。
+                self.activeTag = displayTag
                 self.note = "已启用 \(displayTag) 内核" + (self.runningVersion.isEmpty ? "" : " \(self.runningVersion)")
                 AppModel.shared.logKernel("内核已切换至 \(displayTag)" + (self.runningVersion.isEmpty ? "" : " (\(self.runningVersion))"))
             }
+            try? fm.removeItem(atPath: backupPath)
         } else {
             await MainActor.run {
-                self.note = "\(displayTag) 已安装但启动超时"
-                AppModel.shared.logKernel("内核切换后启动超时（\(displayTag)）")
+                AppModel.shared.logKernel("内核切换失败：\(displayTag) 启动超时，正在回滚到原内核")
             }
-            // CONN-5：启动超时同样不会走 UI 的 reapplyTUN，还原 DNS 重定向。
+            await EngineControl.shared.stopKernel()
+            if hasBackup {
+                do {
+                    try fm.removeItem(atPath: self.binPath)
+                    try fm.moveItem(atPath: backupPath, toPath: self.binPath)
+                    try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: self.binPath)
+                } catch {
+                    await MainActor.run {
+                        AppModel.shared.logKernel("回滚二进制失败：\(error.localizedDescription)")
+                    }
+                }
+            }
+            await EngineControl.shared.launch()
+            let oldReady = await AppModel.shared.waitForKernelReady(maxAttempts: 6)
+            await refreshRunningVersion()
+            finalReady = oldReady
+            await MainActor.run {
+                self.activeTag = previousActiveTag
+                if hasBackup && oldReady {
+                    self.note = "\(displayTag) 启动超时，已回滚到原内核"
+                } else if hasBackup {
+                    self.note = "启动超时，回滚后内核仍未就绪，请手动重启内核"
+                } else {
+                    self.note = "\(displayTag) 启动超时，无备份可回滚，请切回内置内核"
+                }
+                AppModel.shared.logKernel("内核切换回滚完成：原内核\(oldReady ? "已就绪" : "未就绪")")
+            }
+            // CONN-5：启动超时不会走 UI 的 reapplyTUN，还原 DNS 重定向。
             await restoreTunDNSOnFailure("启动超时")
         }
 
-        // Restore system proxy only if the kernel is actually listening again.
+        // Restore system proxy only if some kernel is actually listening again.
         if wasProxyOn {
-            if ready {
+            if finalReady {
                 // Unified restore: mixed-port liveness gate + write +
                 // SCDynamicStore verification in one place.
                 _ = await AppModel.shared.restoreSystemProxy(reason: "内核切换", port: port)
             } else {
                 await MainActor.run {
-                    AppModel.shared.showToast("内核启动超时，系统代理未恢复（避免断网）", kind: .warn)
+                    AppModel.shared.showToast("内核未就绪，系统代理未恢复（避免断网）", kind: .warn)
                 }
             }
         }
@@ -428,7 +508,21 @@ final class KernelManager: ObservableObject {
             return
         }
 
-        await MainActor.run { self.latestTag = r.tag_name }
+        // darwin-arm64 资源：优先非 compatible / 非 go1xx 变体。
+        let arm64Asset = r.assets.first(where: { $0.name.contains("darwin-arm64") && $0.name.hasSuffix(".gz") && !$0.name.contains("compatible") && !$0.name.contains("go1") })
+            ?? r.assets.first(where: { $0.name.contains("darwin-arm64") && $0.name.hasSuffix(".gz") })
+        let customSource = await MainActor.run {
+            self.customDownloadURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        await MainActor.run {
+            self.latestTag = r.tag_name
+            self.tempPublishDate = r.published_at
+            self.tempTagName = Self.normalizeVersion(r.tag_name)
+            // 不再因为「已是最新」或「slot 已有新版本」而清空 assetURL ——
+            // 那会让「下载内核」按钮直接消失，看起来就像下载失败。
+            self.assetURL = customSource.isEmpty ? (arm64Asset?.browser_download_url ?? "") : customSource
+        }
 
         let remoteVersion = Self.normalizeVersion(r.tag_name)
         // Source of truth: bin/mihomo (what the app actually runs), NOT
@@ -444,9 +538,7 @@ final class KernelManager: ObservableObject {
 
         if channel == "stable", let current = currentVersion, current == remoteVersion {
             await MainActor.run {
-                // Slot may still differ; user can re-download, but default is done.
-                self.note = "当前运行内核 \(current) 已是最新，无需更新"
-                self.assetURL = ""
+                self.note = "当前运行 \(current) 已是最新；可重新下载，或切换通道"
             }
             return
         }
@@ -455,215 +547,325 @@ final class KernelManager: ObservableObject {
            installedAlphaDate == r.published_at,
            runningVersion != nil {
             await MainActor.run {
-                self.note = "当前运行 Alpha 内核已是最新，无需更新"
-                self.assetURL = ""
+                self.note = "当前运行 Alpha 内核已是最新；可重新下载"
             }
             return
         }
 
-        // If slot already has remoteVersion but bin is older, prefer activate over re-download.
+        // If slot already has remoteVersion but bin is older, still keep the download
+        // entry visible: the user may want to re-download a corrupt staged file.
         if channel == "stable", slotHasBinary, let run = runningVersion, run != remoteVersion {
             let slotVer = await Task.detached(priority: .utility) {
                 Self.readVersion(at: slotPath)
             }.value
             if slotVer == remoteVersion {
                 await MainActor.run {
-                    self.latestTag = r.tag_name
-                    self.assetURL = "" // no re-download needed
-                    self.tempTagName = remoteVersion
-                    self.note = "已下载 \(remoteVersion)，当前运行 \(run) — 请点「正式版」后的启用"
+                    self.note = "已下载 \(remoteVersion)（当前运行 \(run)）：点「启用已下载」切换，或重新下载"
                 }
-                // Ensure 正式版 appears in installed list
                 await MainActor.run { self.scanInstalled() }
                 return
             }
         }
 
-        // darwin-arm64, prefer non-"compatible"/non-go120 variant, .gz
-        if let a = r.assets.first(where: { $0.name.contains("darwin-arm64") && $0.name.hasSuffix(".gz") && !$0.name.contains("compatible") && !$0.name.contains("go1") })
-            ?? r.assets.first(where: { $0.name.contains("darwin-arm64") && $0.name.hasSuffix(".gz") }) {
+        if !customSource.isEmpty {
             await MainActor.run {
-                self.assetURL = a.browser_download_url
-                self.tempPublishDate = r.published_at
-                self.tempTagName = remoteVersion
+                self.note = "发现新版本 \(r.tag_name)（当前 \(currentVersion ?? "未知")）；使用自定义下载源"
+            }
+        } else if arm64Asset != nil {
+            await MainActor.run {
                 if let current = currentVersion {
-                    self.note = "发现新版本 \(r.tag_name)（当前运行 \(current)），可下载切换"
+                    self.note = "发现新版本 \(r.tag_name)（当前运行 \(current)），可下载"
                 } else {
-                    self.note = "发现新版本 \(r.tag_name)，可下载切换"
+                    self.note = "发现新版本 \(r.tag_name)，可下载"
                 }
             }
         } else {
-            await MainActor.run { self.note = "未找到 darwin-arm64 资源" }
+            await MainActor.run {
+                self.note = "未找到 darwin-arm64 资源；可填写自定义下载源或「从文件导入」"
+            }
         }
     }
 
-    /// Download + verify (sha256) + decompress into the channel slot.
+    /// 下载 + 校验 + 解压暂存到通道 slot。
     /// C9 契约：**只下载+校验+暂存，不切换运行中的内核**——切换是独立的用户动作
     /// （`activate(_:)`），由 UI 流程拿到暂存 tag 后自行发起并负责 reapplyTUN。
     /// 下载期间当前内核仍在服务流量，本函数不碰 stopKernel / 系统代理。
+    /// 兜底：网络失败自动重试 1 次；支持自定义下载源；彻底失败可改用 importLocalKernel。
     ///
     /// Returns the staged display tag ("正式版" / "Alpha") on success, nil on failure.
     @discardableResult
     func download() async -> String? {
-        guard let url = URL(string: assetURL), !latestTag.isEmpty else {
-            await MainActor.run { self.note = "请先检查更新" }
+        let custom = Self.cleanCustomURL(customDownloadURL)
+        let useCustom = !custom.isEmpty
+        guard let url = URL(string: useCustom ? custom : assetURL),
+              useCustom || !latestTag.isEmpty else {
+            await MainActor.run { self.note = "请先检查更新，或填写自定义下载源" }
             return nil
         }
         await MainActor.run {
             self.downloading = true
             self.progress = 0.05
-            self.note = "正在下载 \(self.latestTag)…（直连，不经系统代理）"
+            self.note = "正在下载 \(useCustom ? "自定义内核" : latestTag)…（直连）"
+            AppModel.shared.logKernel("内核下载：开始从 \(useCustom ? "自定义源" : "GitHub") 下载 \(latestTag)")
         }
         defer { Task { @MainActor in self.downloading = false } }
 
         let tmp: URL
         do {
-            let (file, resp) = try await session.download(from: url)
-            if let h = resp as? HTTPURLResponse, !(200...399).contains(h.statusCode) {
-                await MainActor.run {
-                    self.note = "下载失败：HTTP \(h.statusCode)"
-                    self.progress = 0
-                }
-                try? FileManager.default.removeItem(at: file)
-                return nil
-            }
-            tmp = file
+            tmp = try await Self.downloadWithRetry(from: url, session: session, note: { msg in
+                Task { @MainActor in self.note = msg }
+            })
         } catch {
             await MainActor.run {
-                self.note = "下载失败：\(Self.shortError(error))"
+                self.note = "下载失败：\(Self.shortError(error)) — 可改用「从文件导入」"
                 self.progress = 0
+                AppModel.shared.logKernel("内核下载失败：\(Self.shortError(error))，可改用本地导入")
             }
             return nil
         }
+        defer { try? FileManager.default.removeItem(at: tmp) }
 
-        // C1：sha256 校验。GitHub release 为每个资产提供 .sha256 校验文件；在解压
-        // 前校验下载到的 .gz。校验文件拿不到时降级为大小检查并打醒目日志（不静默）；
-        // 校验不匹配直接失败——文件可能损坏或被篡改，不能装进 bin。
-        await MainActor.run {
-            self.progress = 0.5
-            self.note = "正在校验 sha256…"
-        }
-        switch await Self.verifyDownloadSHA256(file: tmp, assetURL: url, session: session) {
-        case .verified:
-            await MainActor.run {
-                AppModel.shared.logKernel("内核下载：sha256 校验通过（\(self.latestTag)）")
-            }
-        case let .mismatch(expected, actual):
-            try? FileManager.default.removeItem(at: tmp)
-            await MainActor.run {
-                self.note = "下载失败：sha256 不匹配，文件可能损坏或被篡改"
-                self.progress = 0
-                AppModel.shared.logKernel("内核下载：sha256 不匹配（期望 \(expected.prefix(12))…，实际 \(actual.prefix(12))…），已丢弃下载文件")
-            }
-            return nil
-        case let .unavailable(reason):
-            await MainActor.run {
-                self.note = "校验文件不可用，降级为大小检查…"
-                AppModel.shared.logKernel("⚠️ 内核下载：sha256 校验不可用（\(reason)），降级为大小检查——无法保证文件完整性")
-            }
-        }
-
-        await MainActor.run {
-            self.progress = 0.7
-            self.note = "正在解压…"
-        }
-
+        // 先落到临时输出，校验通过后再写入 slot —— 失败不破坏已有暂存版本。
         let fm = FileManager.default
-        let slotName = channel == "alpha" ? "alpha" : "stable"
-        let tagDir = dir + "/\(slotName)"
-        try? fm.createDirectory(atPath: tagDir, withIntermediateDirectories: true)
+        let staged = NSTemporaryDirectory() + "mihomo.stage.\(UUID().uuidString)"
+        defer { try? fm.removeItem(atPath: staged) }
 
-        // decompress .gz → mihomo on background thread (current kernel still running)
-        let out = tagDir + "/mihomo"
-        try? fm.removeItem(atPath: out)
-        let tmpPath = tmp.path
+        await MainActor.run { self.progress = 0.5; self.note = "正在校验内核文件…" }
 
-        let ok = await Task.detached(priority: .userInitiated) {
-            let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/gunzip")
-            p.arguments = ["-c", tmpPath]
-            guard FileManager.default.createFile(atPath: out, contents: nil),
-                  let fh = FileHandle(forWritingAtPath: out) else { return false }
-            p.standardOutput = fh
-            do {
-                try p.run()
-                p.waitUntilExit()
-                try? fh.close()
-                // Reject empty/corrupt outputs (e.g. HTML error page gunzipped badly).
-                let attrs = try? FileManager.default.attributesOfItem(atPath: out)
-                let size = (attrs?[.size] as? NSNumber)?.intValue ?? 0
-                return p.terminationStatus == 0 && size > 1_000_000
-            } catch {
-                return false
+        let isGzip = url.pathExtension.lowercased() == "gz"
+        let prepared = await Task.detached(priority: .userInitiated) { () -> Bool in
+            if isGzip {
+                let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/gunzip")
+                p.arguments = ["-c", tmp.path]
+                guard FileManager.default.createFile(atPath: staged, contents: nil),
+                      let fh = FileHandle(forWritingAtPath: staged) else { return false }
+                p.standardOutput = fh
+                do { try p.run(); p.waitUntilExit(); try? fh.close(); return p.terminationStatus == 0 }
+                catch { return false }
+            } else {
+                do { try FileManager.default.copyItem(at: tmp, to: URL(fileURLWithPath: staged)); return true }
+                catch { return false }
             }
         }.value
 
-        // Clean URLSession temp regardless
-        try? fm.removeItem(at: tmp)
-
-        guard ok else {
+        guard prepared else {
             await MainActor.run {
-                self.note = "解压失败（文件不完整或非 gzip）"
+                self.note = "解压失败：文件不是有效的 gzip 或无法读取"
+                self.progress = 0
+            }
+            return nil
+        }
+        try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: staged)
+
+        // GitHub release 不提供 .sha256 资产，旧的 sha256 校验永远走降级分支。
+        // 改用「大小 + Mach-O arm64 + mihomo -v 可读 + 版本匹配」的真实校验。
+        switch await Self.validateKernelBinary(at: staged, expectedVersion: useCustom ? nil : tempTagName) {
+        case let .invalid(reason):
+            await MainActor.run {
+                self.note = "内核校验失败：\(reason)"
+                self.progress = 0
+                AppModel.shared.logKernel("内核下载校验失败：\(reason)，已丢弃")
+            }
+            return nil
+        case let .valid(version):
+            await MainActor.run {
+                AppModel.shared.logKernel("内核下载校验通过：\(version)（arm64）")
+                if tempTagName.isEmpty { tempTagName = version }
+            }
+        }
+
+        let slotName = channel == "alpha" ? "alpha" : "stable"
+        let tagDir = dir + "/\(slotName)"
+        let out = tagDir + "/mihomo"
+        do {
+            try fm.createDirectory(atPath: tagDir, withIntermediateDirectories: true)
+            if fm.fileExists(atPath: out) { try fm.removeItem(atPath: out) }
+            try fm.moveItem(atPath: staged, toPath: out)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: out)
+        } catch {
+            await MainActor.run {
+                self.note = "暂存失败：\(Self.shortError(error))"
                 self.progress = 0
             }
             return nil
         }
 
-        try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: out)
         await MainActor.run {
             self.progress = 0.9
-            if self.channel == "stable" {
-                self.installedStableTag = self.tempTagName
+            if channel == "stable" {
+                installedStableTag = tempTagName
             } else {
-                self.installedAlphaDate = self.tempPublishDate
+                installedAlphaDate = tempPublishDate
             }
-            self.scanInstalled()
+            scanInstalled()
         }
-        // C9：到此为止——只暂存，不 activate。切换由 UI 流程显式发起。
         let tag = channel == "alpha" ? "Alpha" : "正式版"
         await MainActor.run {
             self.progress = 1
-            self.note = "已下载 \(tag)，点「启用」切换"
+            self.note = "已下载 \(tag) \(self.tempTagName)，点下方「启用」切换"
         }
         return tag
     }
 
-    // MARK: - Download integrity (C1)
+    /// 网络下载失败时的兜底：从本地 .gz / 裸二进制导入内核。
+    /// 校验 arm64 + 版本可读后写入当前通道 slot，完全绕开网络。
+    @discardableResult
+    func importLocalKernel(from url: URL) async -> String? {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let fm = FileManager.default
+        let tmp = NSTemporaryDirectory() + "mihomo.import.\(UUID().uuidString)"
+        let staged = NSTemporaryDirectory() + "mihomo.import.bin.\(UUID().uuidString)"
+        defer { try? fm.removeItem(atPath: tmp); try? fm.removeItem(atPath: staged) }
 
-    /// sha256 校验的三态结果：通过 / 校验文件不可用（降级） / 不匹配（必须失败）。
-    private enum SHA256Check {
-        case verified
-        case unavailable(String)
-        case mismatch(expected: String, actual: String)
+        await MainActor.run { self.note = "正在读取本地内核文件…" }
+        do {
+            try fm.copyItem(at: url, to: URL(fileURLWithPath: tmp))
+        } catch {
+            await MainActor.run { self.note = "导入失败：无法读取文件（\(Self.shortError(error))）" }
+            return nil
+        }
+
+        let isGzip = url.pathExtension.lowercased() == "gz"
+        let prepared = await Task.detached(priority: .userInitiated) { () -> Bool in
+            if isGzip {
+                let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/gunzip")
+                p.arguments = ["-c", tmp]
+                guard FileManager.default.createFile(atPath: staged, contents: nil),
+                      let fh = FileHandle(forWritingAtPath: staged) else { return false }
+                p.standardOutput = fh
+                do { try p.run(); p.waitUntilExit(); try? fh.close(); return p.terminationStatus == 0 }
+                catch { return false }
+            } else {
+                do { try FileManager.default.copyItem(atPath: tmp, toPath: staged); return true }
+                catch { return false }
+            }
+        }.value
+        guard prepared else {
+            await MainActor.run { self.note = "导入失败：文件不是有效的 gzip 或无法读取" }
+            return nil
+        }
+        try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: staged)
+
+        switch await Self.validateKernelBinary(at: staged, expectedVersion: nil) {
+        case let .invalid(reason):
+            await MainActor.run { self.note = "导入失败：\(reason)" }
+            return nil
+        case let .valid(version):
+            await MainActor.run {
+                tempTagName = version
+                AppModel.shared.logKernel("本地内核导入校验通过：\(version)")
+            }
+        }
+
+        let slotName = channel == "alpha" ? "alpha" : "stable"
+        let tagDir = dir + "/\(slotName)"
+        let out = tagDir + "/mihomo"
+        do {
+            try fm.createDirectory(atPath: tagDir, withIntermediateDirectories: true)
+            if fm.fileExists(atPath: out) { try fm.removeItem(atPath: out) }
+            try fm.moveItem(atPath: staged, toPath: out)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: out)
+        } catch {
+            await MainActor.run { self.note = "导入失败：无法写入内核目录（\(Self.shortError(error))）" }
+            return nil
+        }
+
+        await MainActor.run {
+            if channel == "stable" {
+                installedStableTag = tempTagName
+            } else {
+                installedAlphaDate = ISO8601DateFormatter().string(from: Date())
+            }
+            scanInstalled()
+            note = "已导入 \(channel == "alpha" ? "Alpha" : "正式版") \(tempTagName)，点下方「启用」切换"
+        }
+        return channel == "alpha" ? "Alpha" : "正式版"
     }
 
-    /// 下载资产的 `.sha256` 校验文件并比对已下载文件的 SHA256。
-    /// 走同一个直连 session（connectionProxyDictionary=[:]），不经系统代理。
-    private static func verifyDownloadSHA256(file: URL, assetURL: URL,
-                                             session: URLSession) async -> SHA256Check {
-        let sumURL = assetURL.appendingPathExtension("sha256")
-        let data: Data
-        let resp: URLResponse
-        do {
-            (data, resp) = try await session.data(from: sumURL)
-        } catch {
-            return .unavailable("校验文件下载失败：\(shortError(error))")
+    // MARK: - Download integrity & fallbacks
+
+    private static func cleanCustomURL(_ raw: String) -> String {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return s.hasPrefix("http://") || s.hasPrefix("https://") ? s : ""
+    }
+
+    private enum DownloadError: LocalizedError {
+        case httpStatus(Int)
+        var errorDescription: String? {
+            switch self {
+            case let .httpStatus(code):
+                if code == 403 { return "HTTP 403（GitHub 限流或拒绝访问）" }
+                if code == 404 { return "HTTP 404（资源不存在）" }
+                return "HTTP \(code)"
+            }
         }
-        if let h = resp as? HTTPURLResponse, h.statusCode != 200 {
-            return .unavailable("校验文件 HTTP \(h.statusCode)")
+    }
+
+    /// 下载失败自动重试 1 次（退避 2s）；4xx 立即失败（重试无意义）。
+    private static func downloadWithRetry(from url: URL, session: URLSession,
+                                          note: @escaping (String) -> Void) async throws -> URL {
+        let attempts = 2
+        var lastError: Error = DownloadError.httpStatus(0)
+        for i in 1...attempts {
+            do {
+                let (file, resp) = try await session.download(from: url)
+                if let h = resp as? HTTPURLResponse, !(200...399).contains(h.statusCode) {
+                    try? FileManager.default.removeItem(at: file)
+                    throw DownloadError.httpStatus(h.statusCode)
+                }
+                return file
+            } catch {
+                lastError = error
+                var fatal = false
+                if let de = error as? DownloadError, case let .httpStatus(code) = de {
+                    fatal = (400...499).contains(code)
+                }
+                if !fatal && i < attempts {
+                    note("下载失败（\(shortError(error))），2 秒后自动重试…")
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                }
+            }
         }
-        // 内容可能是裸 hash，也可能带文件名（`<hash>  <name>`）——取第一个 token。
-        guard let text = String(data: data, encoding: .utf8),
-              let token = text.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\n" || $0 == "\r" }).first,
-              token.count == 64, token.allSatisfy({ $0.isHexDigit }) else {
-            return .unavailable("校验文件内容无效")
+        throw lastError
+    }
+
+    private enum KernelValidation {
+        case valid(version: String)
+        case invalid(String)
+    }
+
+    /// 校验暂存二进制：大小 >1MB + Mach-O arm64 + `mihomo -v` 版本可读。
+    /// GitHub release 不提供 .sha256 资产，旧校验永远降级为大小检查——
+    /// 这里用「能执行且版本符合预期」替代虚假的安全承诺。
+    private static func validateKernelBinary(at path: String, expectedVersion: String? = nil) async -> KernelValidation {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: path) else { return .invalid("文件不存在") }
+        let size = (try? fm.attributesOfItem(atPath: path)[.size] as? NSNumber)?.intValue ?? 0
+        guard size > 1_000_000 else { return .invalid("文件过小（\(size) 字节），可能不完整") }
+        guard isArm64MachO(at: path) else { return .invalid("不是 arm64 架构的可执行文件") }
+        guard let v = readVersion(at: path) else { return .invalid("无法读取内核版本（mihomo -v 失败）") }
+        if let expected = expectedVersion, !expected.isEmpty {
+            let want = normalizeVersion(expected)
+            if !want.isEmpty && normalizeVersion(v) != want {
+                return .invalid("版本不符：期望 \(expected)，实际 \(v)")
+            }
         }
-        let expected = token.lowercased()
-        let actual: String? = await Task.detached(priority: .userInitiated) {
-            guard let payload = try? Data(contentsOf: file) else { return nil }
-            return SHA256.hash(data: payload).map { String(format: "%02x", $0) }.joined()
-        }.value
-        guard let actual else { return .unavailable("无法读取已下载文件") }
-        return actual == expected ? .verified : .mismatch(expected: expected, actual: actual)
+        return .valid(version: v)
+    }
+
+    /// 读取 Mach-O header 判断 arm64（thin 64-bit 或 universal）。
+    private static func isArm64MachO(at path: String) -> Bool {
+        guard let fh = FileHandle(forReadingAtPath: path),
+              let header = try? fh.read(upToCount: 8), header.count >= 8 else { return false }
+        try? fh.close()
+        let b = [UInt8](header)
+        let magic = UInt32(b[0]) | (UInt32(b[1]) << 8) | (UInt32(b[2]) << 16) | (UInt32(b[3]) << 24)
+        if magic == 0xfeedfacf { // MH_MAGIC_64 (little-endian file)
+            let cpu = UInt32(b[4]) | (UInt32(b[5]) << 8) | (UInt32(b[6]) << 16) | (UInt32(b[7]) << 24)
+            return cpu == 0x0100000c // CPU_TYPE_ARM64 | CPU_ARCH_ABI64
+        }
+        return magic == 0xcafebabe || magic == 0xbebafeca // universal binary
     }
 
     /// Compact, user-facing error text (no huge URLSession dump).

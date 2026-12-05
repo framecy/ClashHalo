@@ -5,7 +5,7 @@ import Foundation
 // 目的：把「规则判 DIRECT」的 IP 段编译进 `tun.route-exclude-address`，让这些
 // 目标根本不进用户态协议栈。
 //
-// 为什么值得做（2026-11-01 实测，见 Docs/PerfRoadmap.md）：每一条新建连接经 TUN
+// 为什么值得做（2026-11-01 实测）：每一条新建连接经 TUN
 // 比 native 多付「1 × 目标 RTT（代理拨号）+ 5~8 ms（用户态栈）」。同一个 4 ms 的
 // 邻居差 10.5 ms，同一个 22 ms 的国内站点差约 28 ms——这就是「直连也要 80 ms」的来源。
 //

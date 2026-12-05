@@ -70,25 +70,28 @@ cp -R "$ROOT/Resources/Panels/zashboard/dist" "$RES/Panels/zashboard"
 
 # Bundle a default mihomo kernel so the app works out of the box.
 #
-# The version is PINNED below (not "whatever is on this machine", not "latest"),
-# so the same source tree always ships the same kernel. Previously this step
-# only reused a local mihomo if one happened to exist and otherwise pulled
-# GitHub's latest tag — meaning the bundled kernel silently varied per build
-# machine and per day. Two builds of the same commit could ship different
-# kernels, and nothing in the repo recorded which one was intended.
+# The version is PINNED below and the trimmed binary lives IN THE REPOSITORY at
+# Resources/Kernel/mihomo — that file is the source of truth, so every build of
+# the same commit ships the exact same kernel without any network access.
+# make.sh copies it into Contents/MacOS/mihomo; build-debug.sh does the same
+# for Debug builds. Previously the kernel was fetched from GitHub at build time
+# (or reused from an arbitrary local ~/Library copy), so two builds of one
+# commit could ship different binaries and nothing in the repo recorded the
+# intended one.
 #
-# To bump: update MIHOMO_VERSION and MIHOMO_SHA256 together. Get the digest
-# from the release asset's `digest` field (or the published .sha256 file):
+# To bump: replace Resources/Kernel/mihomo with the new arm64 binary, then
+# update MIHOMO_VERSION and MIHOMO_SHA256 together. Get the digest from the
+# release asset's `digest` field (or the published .sha256 file):
 #   curl -fsSL https://api.github.com/repos/MetaCubeX/mihomo/releases/latest \
 #     | grep -A3 'darwin-arm64-v.*\.gz"' | grep digest
-# The checksum is verified on every download; a mismatch aborts the build
-# rather than shipping a corrupted or substituted kernel.
-MIHOMO_VERSION="v1.19.32"
-MIHOMO_SHA256="3312a6780652c622890fd4357c6a853bbf865464fd047ac7b7f52dab8de18652"
+# The checksum is verified on the download fallback path; a mismatch aborts
+# the build rather than shipping a corrupted or substituted kernel.
+MIHOMO_VERSION="v1.19.34"
+MIHOMO_SHA256="1a7a20eca63fbbaec90137717465bfde488d0db2a3a79b8fadebf9b2545b6e4c"
 MIHOMO_DST="$APP/Contents/MacOS/mihomo"
+MIHOMO_REPO="$ROOT/Resources/Kernel/mihomo"
 
-# Reuse a local copy only when it is EXACTLY the pinned version, so a stale
-# ~/Library kernel can never leak into a release. Anything else re-downloads.
+# Fallback URL, used only when the in-repo binary is missing or stale.
 MIHOMO_URL="https://github.com/MetaCubeX/mihomo/releases/download/$MIHOMO_VERSION/mihomo-darwin-arm64-$MIHOMO_VERSION.gz"
 
 local_kernel_matches() {
@@ -97,14 +100,24 @@ local_kernel_matches() {
 }
 
 MIHOMO_SRC=""
-for src in "$HOME/Library/Application Support/ClashHalo/bin/mihomo" \
-           "$HOME/Library/Application Support/ClashHalo/kernels/$MIHOMO_VERSION/mihomo" \
-           "$HOME/.config/mihomo/mihomo"; do
-    if local_kernel_matches "$src"; then MIHOMO_SRC="$src"; break; fi
-done
+# 1) In-repo kernel is the source of truth — no network needed.
+if local_kernel_matches "$MIHOMO_REPO"; then
+    MIHOMO_SRC="$MIHOMO_REPO"
+    echo "      Using in-repo mihomo $MIHOMO_VERSION: $MIHOMO_REPO"
+fi
+# 2) Exact-version local copy (fallback when the repo binary is missing/stale).
+if [ -z "$MIHOMO_SRC" ]; then
+    for src in "$HOME/Library/Application Support/ClashHalo/bin/mihomo" \
+               "$HOME/Library/Application Support/ClashHalo/kernels/$MIHOMO_VERSION/mihomo" \
+               "$HOME/.config/mihomo/mihomo"; do
+        if local_kernel_matches "$src"; then MIHOMO_SRC="$src"; break; fi
+    done
+    if [ -n "$MIHOMO_SRC" ]; then
+        echo "      Reusing local mihomo $MIHOMO_VERSION: $MIHOMO_SRC"
+    fi
+fi
 
 if [ -n "$MIHOMO_SRC" ]; then
-    echo "      Reusing local mihomo $MIHOMO_VERSION: $MIHOMO_SRC"
     cp "$MIHOMO_SRC" "$MIHOMO_DST"
 else
     echo "      Downloading pinned mihomo $MIHOMO_VERSION (darwin-arm64)…"
