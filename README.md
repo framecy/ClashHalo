@@ -8,14 +8,14 @@
 
 ![macOS](https://img.shields.io/badge/macOS-14%2B-007AFF?style=flat-square&logo=apple&logoColor=white)
 ![Swift](https://img.shields.io/badge/Swift-6.0%2B-F05138?style=flat-square&logo=swift&logoColor=white)
-![Version](https://img.shields.io/badge/version-v1.6.1-65428A?style=flat-square)
+![Version](https://img.shields.io/badge/version-v1.6.2-65428A?style=flat-square)
 ![License](https://img.shields.io/badge/license-GPL--3.0-4078C0?style=flat-square&logo=gnu&logoColor=white)
 
 </div>
 
 少一层中间件，少一层不稳定。ClashHalo 用纯 Swift 原生编排：应用层负责界面与状态，独立签名的 Helper 处理特权操作，内核层直接驱动 `mihomo`。
 
-> 当前版本 **v1.6.1**（build 159）。历史变更见 [CHANGELOG.md](CHANGELOG.md)。
+> 当前版本 **v1.6.2**（build 160）。历史变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 目录
 
