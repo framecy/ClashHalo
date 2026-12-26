@@ -81,7 +81,7 @@ struct PortForwardingCard: View {
         HStack(spacing: DS.Spacing.m) {
             DSCompactSwitch(isOn: l.isEnabled,
                             isEnabled: !M.engine.isBusy,
-                            accessibilityText: l.name) {
+                            accessibilityText: "\(l.name) 监听开关") {
                 toggle(l, !l.isEnabled)
             }
 
@@ -317,7 +317,7 @@ struct NetworkPage: View {
                             HStack {
                                 Text("作为网关中枢").font(.dsBody); Spacer()
                                 if M.engine.isBusy {
-                                    ProgressView().controlSize(.mini).scaleEffect(DS.Progress.miniScale)
+                                    ProgressView().dsMiniProgress()
                                 }
                                 DSCompactSwitch(isOn: M.gatewayModeOn,
                                                 isEnabled: !M.engine.isBusy,
@@ -613,7 +613,7 @@ struct TunPage: View {
                         HStack {
                             Text("启用 TUN").font(.dsBody); Spacer()
                             if M.engine.isBusy {
-                                ProgressView().controlSize(.mini).scaleEffect(DS.Progress.miniScale)
+                                ProgressView().dsMiniProgress()
                             }
                             DSCompactSwitch(isOn: M.tunOn,
                                             isEnabled: !M.engine.isBusy,
@@ -1136,12 +1136,12 @@ struct PickerRow: View {
             Spacer(minLength: DS.Spacing.s)
             DSMenuPicker(selection: Binding<String>(
                 get: {
-                    let raw = (M.configs[key] as? String) ?? KernelDefaults.string(parent: "", key: key) ?? ""
+                    let raw = (M.configs[key] as? String) ?? defaultValue ?? ""
                     let val = raw.lowercased()
                     return options.contains(where: { $0.0.lowercased() == val }) ? val : (options.first?.0 ?? "")
                 },
                 set: { v in Task { if persistent { _ = await M.patchPersistent([key: v]) } else { _ = await M.patch([key: v]) } } }
-            ), choices: options.map { DSChoice($0.1, $0.0) })
+            ), choices: options.map { DSChoice($0.1, $0.0) }, accessibilityLabel: label)
             .frame(width: DS.Layout.fieldTrailing, alignment: .trailing)
         }
         .padding(.vertical, DS.Spacing.s)

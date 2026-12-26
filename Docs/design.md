@@ -41,7 +41,6 @@ ClashHalo 是**网络运维工具**，不是营销站点。
 | L3 Control | `DS.Palette.controlBg` | 输入框、chip 内底、选中条 |
 | Overlay | `DS.Palette.overlayBg` | Toast、浮层详情卡 |
 | Chrome | `DS.Palette.chromeBg` | 工具栏条带（轻材质实色） |
-| L2 alt | `DS.Palette.cardBgAlt` | 迁移期抬升面，逐步淘汰，新代码勿用 |
 
 规则：
 
@@ -59,7 +58,7 @@ ClashHalo 是**网络运维工具**，不是营销站点。
 
 1. 所有颜色走 `DS.Palette.*`。
 2. 动态色用 `NSColor(name:dynamicProvider:)`，在 light/dark 分别标定，不靠“同一个 opacity 碰运气”。
-3. 文本优先系统语义：`Color.primary` / `Color.secondary` / `Color.tertiary`（已自适应）；需要固定对比时用 `DS.Palette.text*`。
+3. 文本优先系统语义：`Color.primary` / `Color.secondary` / `Color.tertiary`（已自适应）；需要固定对比时用 `DS.Palette.okText` / `warnText` / `infoText` / `downloadText` / `uploadText` / `errorText`。
 4. 状态色必须在 light/dark 都保持可辨，且不只依赖色相（可配合图标/文案）。
 
 ### 3.2 品牌与状态
@@ -556,5 +555,6 @@ padding(.vertical, 5)                    // 用 DS.Spacing.*
 | 2026-10-22 | §6.4 补「表单校验与失效提示」契约：失效值走控件下方 `warn` 内联说明、已失效原值在下拉里标「（已失效）」而不是显示 `—`、保存错误行固定占位、输入中只清错不报错、文案要指「哪个值怎么办」；规则编辑弹窗按此落地 |
 | 2026-11-17 | §6.4 补「多选清单」契约：订阅 → 策略组勾选（全选/反选/清空、include-all 置灰、至少一个、零组空态、空组预告）；错误行固定占位沿用到清单下方 |
 | 2026-07-28 | v1.1.13：新增 §6.9 分组折叠行契约（嵌套控件表面、整行命中、14% 着色计数胶囊、角色走描边、叶子虚线）；连接页「聚合」tab 与网络拓扑双卡按出口折叠为 mini-card，两卡共用 role/name 排序键 |
+| 2026-12-26 | 补 `*Text` 文本语义色、`SettingsModifiedIndicator` 设置修改标记与逐项恢复默认、`DSSearchField` 共享搜索框、`DS.Motion.hover/numeric/chart/flow`；`PageToolbar` 统一布局；`DSMenuPicker`/`DSCompactSwitch` 无障碍语义补齐；移除已不存在的 `cardBgAlt` 文档条目 |
 
 实现以代码为准；规范与代码冲突时，先修代码再回写本文。

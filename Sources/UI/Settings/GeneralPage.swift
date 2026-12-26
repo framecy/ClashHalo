@@ -866,9 +866,7 @@ struct MenuBarPanel: View {
                 .foregroundColor(busy ? .secondary : (isOn.wrappedValue ? .primary : .secondary))
             Spacer()
             if busy {
-                ProgressView()
-                    .controlSize(.mini)
-                    .scaleEffect(DS.Progress.miniScale)
+                ProgressView().dsMiniProgress()
             }
             DSCompactSwitch(isOn: isOn.wrappedValue,
                             onColor: accent ? DS.Palette.accent : DS.Palette.ok,

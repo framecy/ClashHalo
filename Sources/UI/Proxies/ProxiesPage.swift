@@ -263,7 +263,7 @@ struct ProxiesPage: View {
                         Text(nodeDelayText(for: curNode)).font(.dsMono).foregroundColor(nodeDelayTextColor(for: curNode))
                     }
                     if busy {
-                        ProgressView().controlSize(.mini).scaleEffect(DS.Progress.miniScale)
+                        ProgressView().dsMiniProgress()
                     }
                     Spacer(minLength: 0)
                     Text("\(names.count)/\(g.all.count) 节点").font(.dsBody).foregroundColor(.secondary)
@@ -369,7 +369,7 @@ struct ProxiesPage: View {
                     Text(isGroup ? "组" : (node?.type ?? "—")).font(.dsBody).foregroundColor(.secondary)
                     Spacer(minLength: DS.Spacing.xs / 2)
                     if busy {
-                        ProgressView().controlSize(.mini).scaleEffect(DS.Progress.miniScale)
+                        ProgressView().dsMiniProgress()
                         Text("测速中").font(.dsMono).foregroundColor(DS.Palette.infoText)
                     } else if !isGroup {
                         Circle().fill(nodeDelayColor(for: node)).frame(width: 6, height: 6)
