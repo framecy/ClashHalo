@@ -126,7 +126,7 @@ struct RuleFormView: View {
             // 错误区固定占位：出现/消失不能让整张表跳动（§10.1 反馈要稳定）。
             Text(errorMessage ?? " ")
                 .font(.dsBody)
-                .foregroundColor(errorMessage == nil ? .clear : DS.Palette.error)
+                .foregroundColor(errorMessage == nil ? .clear : DS.Palette.errorText)
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
 

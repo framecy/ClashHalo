@@ -439,7 +439,7 @@ struct ImportRemoteSheet: View {
         HStack(alignment: .firstTextBaseline, spacing: DS.Spacing.s) {
             Text(err ?? " ")
                 .font(.dsBody)
-                .foregroundColor(err == nil ? .clear : DS.Palette.error)
+                .foregroundColor(err == nil ? .clear : DS.Palette.errorText)
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
             if diagnosis != nil {

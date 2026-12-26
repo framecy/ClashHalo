@@ -32,10 +32,10 @@ struct LogsPage: View {
                                    choices: [DSChoice("全部", "ALL")] + AppModel.logLevelOptions
                                     .filter { $0.value != "silent" }
                                     .map { DSChoice($0.label, $0.value) })
-                .frame(width: 360)
+                .frame(width: 280)
                 .help("仅过滤当前页面显示，不修改内核 log-level。")
 
-                DSSearchField("过滤日志内容…", text: $q, maxWidth: 220)
+                DSSearchField("过滤日志内容…", text: $q, maxWidth: 160)
             }, actions: {
                 Button { paused.toggle(); if paused { frozen = VM.logs } } label: {
                     Label(paused ? "继续" : "暂停", systemImage: paused ? "play.fill" : "pause.fill")

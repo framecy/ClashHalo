@@ -1654,13 +1654,12 @@ struct KernelCard: View {
                     .frame(width: DS.Layout.fieldTrailing, alignment: .trailing)
                 }
                 // 下载源兜底：GitHub 直连失败时可填镜像 / 直链，或本地导入。
-                HStack {
-                    Text("自定义下载源").font(.dsBody)
-                    Spacer()
+                VStack(alignment: .leading, spacing: DS.Spacing.s) {
+                    Text("自定义下载源（可选）").font(.dsBody)
                     TextField("留空用 GitHub 官方源，自定义源必须为 https://", text: $km.customDownloadURL)
                         .inputStyle()
                         .font(.dsMono)
-                        .frame(width: DS.Layout.fieldTrailing)
+                        .frame(maxWidth: .infinity)
                 }
                 HStack {
                     Spacer()

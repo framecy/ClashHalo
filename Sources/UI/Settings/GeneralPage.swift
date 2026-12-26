@@ -34,7 +34,11 @@ struct GeneralPage: View {
     ]
 
     private var hasSettingsMatch: Bool {
-        switch selectedTab {
+        hasSettingsMatch(in: selectedTab)
+    }
+
+    private func hasSettingsMatch(in tab: String) -> Bool {
+        switch tab {
         case "general":
             return Self.generalCards.contains { cardVisible(title: $0.title, rows: $0.rows) }
         case "advanced":
@@ -44,6 +48,19 @@ struct GeneralPage: View {
         case "about":
             return cardVisible(title: "关于", rows: [("版本", "version"), ("检查更新", "update")])
         default: return true
+        }
+    }
+
+    /// Tabs (other than the current one) that have matching settings for the
+    /// current query. Prevents a false "没有匹配的设置" when the hit lives on
+    /// another tab.
+    private var otherMatchingTabs: [String] {
+        let query = settingsQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return [] }
+        let labels: [(String, String)] = [("general", "通用"), ("advanced", "高级设置"),
+                                         ("privilege", "权限"), ("about", "关于")]
+        return labels.compactMap { id, label in
+            id != selectedTab && hasSettingsMatch(in: id) ? label : nil
         }
     }
 
@@ -58,8 +75,9 @@ struct GeneralPage: View {
                     DSChoice("权限", "privilege", systemImage: "shield"),
                     DSChoice("关于", "about", systemImage: "info.circle")
                 ])
+                .frame(minWidth: 320, maxWidth: 420)
             }, actions: {
-                DSSearchField("搜索设置", text: $settingsQuery, maxWidth: 220)
+                DSSearchField("搜索设置", text: $settingsQuery, maxWidth: 180)
             })
 
             ScrollView {
@@ -69,11 +87,13 @@ struct GeneralPage: View {
                         if cardVisible(title: "菜单栏", rows: Self.generalCards[0].rows) {
                         Card(title: "菜单栏", icon: "menubar.rectangle") {
                             HStack {
-                                Text("显示策略组选择").font(.dsBody)
-                                SettingsModifiedIndicator(isModified: !M.menuBarGroups) {
-                                    M.menuBarGroups = true
+                                HStack(spacing: DS.Spacing.s) {
+                                    Text("显示策略组选择").font(.dsBody).lineLimit(1)
+                                    SettingsModifiedIndicator(label: "显示策略组选择", isEnabled: !M.engine.isBusy, isModified: !M.menuBarGroups) {
+                                        M.menuBarGroups = true
+                                    }
                                 }
-                                Spacer()
+                                Spacer(minLength: DS.Spacing.s)
                                 DSCompactSwitch(isOn: M.menuBarGroups,
                                                 accessibilityText: "显示策略组选择") {
                                     M.menuBarGroups.toggle()
@@ -251,13 +271,50 @@ struct GeneralPage: View {
                         }
                     }
                     if !settingsQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !hasSettingsMatch {
-                        ContentUnavailable("没有匹配的设置", "magnifyingglass")
-                            .frame(maxWidth: .infinity, minHeight: 220)
+                        if otherMatchingTabs.isEmpty {
+                            ContentUnavailable("没有匹配的设置", "magnifyingglass")
+                                .frame(maxWidth: .infinity, minHeight: 220)
+                        } else {
+                            Card(title: "其它分类中有匹配结果", icon: "magnifyingglass") {
+                                HStack(spacing: DS.Spacing.s) {
+                                    Text("在当前「\(selectedTabLabel)」中没有匹配；结果位于：")
+                                        .font(.dsBody).foregroundColor(.secondary)
+                                    ForEach(otherMatchingTabs, id: \.self) { tabLabel in
+                                        Button(tabLabel) {
+                                            selectedTab = Self.tabID(forLabel: tabLabel)
+                                        }
+                                        .dsButton(.prominent)
+                                    }
+                                    Spacer(minLength: 0)
+                                }
+                            }
+                        }
+                    } else if !otherMatchingTabs.isEmpty {
+                        Text("其它分类（\(otherMatchingTabs.joined(separator: "、"))）也有匹配结果")
+                            .font(.dsCaption).foregroundColor(DS.Palette.infoText)
                     }
                 }
                 .padding(DS.Spacing.xl)
                 .environment(\.settingsSearchQuery, settingsQuery)
             }
+        }
+    }
+
+    private var selectedTabLabel: String {
+        switch selectedTab {
+        case "advanced": return "高级设置"
+        case "privilege": return "权限"
+        case "about": return "关于"
+        default: return "通用"
+        }
+    }
+
+    private static func tabID(forLabel label: String) -> String {
+        switch label {
+        case "高级设置": return "advanced"
+        case "权限": return "privilege"
+        case "关于": return "about"
+        default: return "general"
         }
     }
 
