@@ -322,21 +322,14 @@ struct DSSegmentedControl<Value: Hashable>: View {
         .background(DS.Shape.control().fill(DS.Palette.controlBg))
         .overlay(DS.Shape.control().stroke(DS.Palette.border, lineWidth: 1))
         .clipShape(DS.Shape.control())
+        .accessibilityElement(children: .contain)
     }
 }
 
-/// 紧凑开关（32×18pt）。
-///
-/// 为什么不用系统 `Toggle(.switch)`：当前 macOS 的 `NSSwitch` 固有尺寸是
-/// **54×24pt**（2026-10-20 用原生 NSSwitch 离屏渲染实测，`intrinsicContentSize`
-/// 也是 54×24），滑块本身是扁胶囊。放进 236pt 宽的侧栏 footer、旁边只有 12pt
-/// 文字时，它比整行文字高出一大截，视觉上压过内容——这不是尺寸设置错误，
-/// 系统开关没有可调尺寸（`controlSize` 对它无效）。
-///
-/// 语义仍是「开关」：点击切换、开态填充 `onColor`、关态灰轨、禁用降透明。
-/// 状态由调用方持有（非乐观 UI：点完等真实状态回来才动），所以这里只要一个 action。
 /// A small inline "已修改" badge + per-row restore-default action.
 struct SettingsModifiedIndicator: View {
+    var label: String = ""
+    var isEnabled: Bool = true
     let isModified: Bool
     let onReset: () -> Void
 
@@ -355,13 +348,25 @@ struct SettingsModifiedIndicator: View {
                 }
                 .buttonStyle(.borderless)
                 .foregroundColor(DS.Palette.accent)
-                .help("恢复默认值")
-                .accessibilityLabel("恢复默认值")
+                .disabled(!isEnabled)
+                .help(label.isEmpty ? "恢复默认值" : "将「\(label)」恢复为默认值")
+                .accessibilityLabel(label.isEmpty ? "恢复默认值" : "恢复\(label)的默认值")
+                .accessibilityHint("将此设置恢复为默认配置值")
             }
         }
     }
 }
 
+/// 紧凑开关（32×18pt）。
+///
+/// 为什么不用系统 `Toggle(.switch)`：当前 macOS 的 `NSSwitch` 固有尺寸是
+/// **54×24pt**（2026-10-20 用原生 NSSwitch 离屏渲染实测，`intrinsicContentSize`
+/// 也是 54×24），滑块本身是扁胶囊。放进 236pt 宽的侧栏 footer、旁边只有 12pt
+/// 文字时，它比整行文字高出一大截，视觉上压过内容——这不是尺寸设置错误，
+/// 系统开关没有可调尺寸（`controlSize` 对它无效）。
+///
+/// 语义仍是「开关」：点击切换、开态填充 `onColor`、关态灰轨、禁用降透明。
+/// 状态由调用方持有（非乐观 UI：点完等真实状态回来才动），所以这里只要一个 action。
 struct DSCompactSwitch: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let isOn: Bool
@@ -395,19 +400,73 @@ struct DSCompactSwitch: View {
         .accessibilityElement()
         .accessibilityLabel(accessibilityText)
         .accessibilityValue(isOn ? "已开启" : "已关闭")
-        .accessibilityAddTraits(.isButton)
+        .accessibilityAddTraits(.isToggle)
         .help(accessibilityText.isEmpty ? "" : (isOn ? "\(accessibilityText)：已开启" : "\(accessibilityText)：已关闭"))
     }
 }
 
 /// Fixed 32pt menu selector. A popover list is used instead of SwiftUI `Menu`,
 /// whose AppKit button cell adds variable 24–33pt native chrome.
+/// Unified 32pt search field: magnifier + plain field + optional clear button.
+/// Replaces page-local search chrome stacks.
+struct DSSearchField: View {
+    let placeholder: String
+    @Binding var text: String
+    var maxWidth: CGFloat? = 280
+    var focus: FocusState<Bool>.Binding? = nil
+
+    init(_ placeholder: String, text: Binding<String>, maxWidth: CGFloat? = 280,
+         focus: FocusState<Bool>.Binding? = nil) {
+        self.placeholder = placeholder
+        self._text = text
+        self.maxWidth = maxWidth
+        self.focus = focus
+    }
+
+    var body: some View {
+        HStack(spacing: DS.Spacing.s) {
+            Image(systemName: "magnifyingglass")
+                .font(.dsBody)
+                .foregroundColor(.secondary)
+            if let focus {
+                TextField(placeholder, text: $text)
+                    .textFieldStyle(.plain)
+                    .font(.dsBody)
+                    .focused(focus)
+            } else {
+                TextField(placeholder, text: $text)
+                    .textFieldStyle(.plain)
+                    .font(.dsBody)
+            }
+            if !text.isEmpty {
+                Button { text = "" } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.dsCaption)
+                        .foregroundColor(.secondary)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("清空搜索")
+            }
+        }
+        .dsSearchFieldChrome(maxWidth: maxWidth)
+        .accessibilityLabel(placeholder)
+    }
+}
+
 struct DSMenuPicker<Value: Hashable>: View {
     @Binding var selection: Value
     let choices: [DSChoice<Value>]
+    var accessibilityLabel: String = ""
     @State private var isPresented = false
 
-    private var current: DSChoice<Value>? { choices.first { $0.value == selection } }
+    private var current: DSChoice<Value>? {
+        if let match = choices.first(where: { $0.value == selection }) { return match }
+        // Preserve an out-of-list raw value (e.g. stale target) rather than "—".
+        if let text = selection as? String, !text.isEmpty {
+            return DSChoice(text, selection)
+        }
+        return nil
+    }
 
     var body: some View {
         Button { isPresented = true } label: {
@@ -430,39 +489,51 @@ struct DSMenuPicker<Value: Hashable>: View {
             .contentShape(DS.Shape.control())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(accessibilityLabel.isEmpty ? (current?.title ?? "选择") : accessibilityLabel)
+        .accessibilityValue(current?.title ?? "未选择")
+        .accessibilityHint(choices.isEmpty ? "暂无选项" : "点击展开选项列表")
+        .accessibilityAddTraits(.isButton)
+        .disabled(choices.isEmpty)
         .popover(isPresented: $isPresented, arrowEdge: .bottom) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: DS.Spacing.xs) {
-                    ForEach(choices) { choice in
-                        Button {
-                            selection = choice.value
-                            isPresented = false
-                        } label: {
-                            HStack(spacing: DS.Spacing.s) {
-                                if let image = choice.systemImage {
-                                    Image(systemName: image)
-                                        .frame(width: DS.Icon.sm)
+            Group {
+                if choices.isEmpty {
+                    Text("暂无选项").font(.dsBody).foregroundColor(.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 80)
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: DS.Spacing.xs) {
+                            ForEach(Array(choices.enumerated()), id: \.offset) { _, choice in
+                                Button {
+                                    selection = choice.value
+                                    isPresented = false
+                                } label: {
+                                    HStack(spacing: DS.Spacing.s) {
+                                        if let image = choice.systemImage {
+                                            Image(systemName: image)
+                                                .frame(width: DS.Icon.sm)
+                                        }
+                                        Text(choice.title)
+                                            .lineLimit(1)
+                                        Spacer(minLength: DS.Spacing.s)
+                                        if choice.value == selection {
+                                            Image(systemName: "checkmark")
+                                                .foregroundColor(DS.Palette.accent)
+                                        }
                                 }
-                                Text(choice.title)
-                                    .lineLimit(1)
-                                Spacer(minLength: DS.Spacing.s)
-                                if choice.value == selection {
-                                    Image(systemName: "checkmark")
-                                        .foregroundColor(DS.Palette.accent)
+                                    .font(.dsBody)
+                                    .foregroundColor(.primary)
+                                    .padding(.horizontal, DS.Spacing.s)
+                                    .frame(height: DS.Layout.controlHeight, alignment: .leading)
+                                    .contentShape(DS.Shape.control())
                                 }
+                                .buttonStyle(.plain)
                             }
-                            .font(.dsBody)
-                            .foregroundColor(.primary)
-                            .padding(.horizontal, DS.Spacing.s)
-                            .frame(height: DS.Layout.controlHeight, alignment: .leading)
-                            .contentShape(DS.Shape.control())
                         }
-                        .buttonStyle(.plain)
+                        .padding(DS.Spacing.s)
                     }
                 }
-                .padding(DS.Spacing.s)
             }
-            .frame(minWidth: 180, maxWidth: 320, maxHeight: 288)
+            .frame(minWidth: 180, maxWidth: 320, maxHeight: choices.isEmpty ? 80 : 200)
             .background(DS.Palette.cardBg)
         }
     }
@@ -496,6 +567,7 @@ struct DSButtonStyle: ButtonStyle {
     let variant: DSButtonVariant
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
 
     init(_ variant: DSButtonVariant = .secondary) {
         self.variant = variant
@@ -504,16 +576,22 @@ struct DSButtonStyle: ButtonStyle {
     private var foreground: Color {
         switch variant {
         case .secondary: return .primary
-        case .prominent, .destructive: return .white
+        case .prominent: return colorScheme == .dark ? DS.Palette.accentStrong : .white
+        case .destructive: return .white
         case .warning: return DS.Palette.warnText
         case .plain: return DS.Palette.accentStrong
         }
     }
 
+    private var strokeColor: Color {
+        if variant == .prominent, colorScheme == .dark { return DS.Palette.accent.opacity(0.55) }
+        return stroke
+    }
+
     private var fill: Color {
         switch variant {
         case .secondary: return DS.Palette.controlBg
-        case .prominent: return DS.Palette.accent
+        case .prominent: return colorScheme == .dark ? DS.Palette.accent.opacity(0.18) : DS.Palette.accent
         case .warning: return DS.Palette.warn.opacity(0.22)
         case .destructive: return DS.Palette.error
         case .plain: return .clear
@@ -540,7 +618,7 @@ struct DSButtonStyle: ButtonStyle {
             .frame(height: DS.Layout.controlHeight, alignment: .center)
             .fixedSize(horizontal: true, vertical: false)
             .background(DS.Shape.control().fill(fill))
-            .overlay(DS.Shape.control().stroke(stroke, lineWidth: 1))
+            .overlay(DS.Shape.control().stroke(strokeColor, lineWidth: 1))
             .clipShape(DS.Shape.control())
             .contentShape(DS.Shape.control())
             .opacity(isEnabled ? 1 : 0.45)
@@ -607,7 +685,7 @@ extension View {
 
     /// Toolbar alias for segmented/menu controls. Buttons must use `dsButton()`.
     func dsToolbarControl() -> some View {
-        self.dsActionControl()
+        self.frame(height: DS.Layout.controlHeight)
     }
 
     /// Top-level card chrome (design.md §5): fill + soft edge + dual light-only shadow.

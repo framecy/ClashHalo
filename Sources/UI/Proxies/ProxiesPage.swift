@@ -55,16 +55,7 @@ struct ProxiesPage: View {
     var body: some View {
         VStack(spacing: 0) {
             PageToolbar {
-                HStack(spacing: DS.Spacing.s) {
-                    Image(systemName: "magnifyingglass").font(.dsBody).foregroundColor(.secondary)
-                    TextField("搜索节点或策略组", text: $query)
-                        .textFieldStyle(.plain)
-                        .font(.dsBody)
-                        .frame(width: 150)
-                }
-                .padding(.horizontal, DS.Spacing.s)
-                .padding(.vertical, DS.Spacing.xs)
-                .background(RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous).fill(DS.Palette.controlBg))
+                DSSearchField("搜索节点或策略组", text: $query, maxWidth: 180)
 
                 DSMenuPicker(selection: $filter, choices: ProxyFilter.allCases.map {
                     DSChoice($0.label, $0)
@@ -379,7 +370,7 @@ struct ProxiesPage: View {
                     Spacer(minLength: DS.Spacing.xs / 2)
                     if busy {
                         ProgressView().controlSize(.mini).scaleEffect(DS.Progress.miniScale)
-                        Text("测速中").font(.dsMono).foregroundColor(DS.Palette.info)
+                        Text("测速中").font(.dsMono).foregroundColor(DS.Palette.infoText)
                     } else if !isGroup {
                         Circle().fill(nodeDelayColor(for: node)).frame(width: 6, height: 6)
                         Text(nodeDelayText(for: node)).font(.dsMono).foregroundColor(nodeDelayTextColor(for: node))

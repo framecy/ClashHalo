@@ -330,8 +330,7 @@ struct SdwanPage: View {
                         }
                     }
                     .padding(DS.Spacing.l)
-                    .background(RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous).fill(DS.Palette.cardBg))
-                    .overlay(RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous).stroke(DS.Palette.border))
+                    .dsCardChrome()
 
                     // What the periodic audit last put back, and what it could
                     // not. Shown whenever a repair has run this session — a
@@ -358,7 +357,7 @@ struct SdwanPage: View {
                                     HStack(spacing: DS.Spacing.s) {
                                         Image(systemName: "xmark.circle.fill")
                                             .foregroundColor(DS.Palette.warn).font(.dsBody).frame(width: 20)
-                                        Text(line).font(.dsBody).foregroundColor(DS.Palette.warn)
+                                        Text(line).font(.dsBody).foregroundColor(DS.Palette.warnText)
                                         Spacer()
                                     }
                                 }
@@ -422,13 +421,13 @@ struct SdwanPage: View {
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text("\(c.sdwanIface) → \(c.sdwanRoute)").font(.dsMono).foregroundColor(DS.Palette.roleTailscale)
                                             Text("被 \(c.tunIface) 的 \(c.tunRoute) 遮蔽")
-                                                .font(.dsBody).foregroundColor(DS.Palette.warn)
+                                                .font(.dsBody).foregroundColor(DS.Palette.warnText)
                                         }
                                         Spacer()
                                         Text("路由冲突").font(.dsBody)
                                             .padding(.horizontal, DS.Spacing.s - 2).padding(.vertical, 2)
                                             .background(Capsule().fill(DS.Palette.warn.opacity(0.15)))
-                                            .foregroundColor(DS.Palette.warn)
+                                            .foregroundColor(DS.Palette.warnText)
                                     }
                                     .padding(.vertical, DS.Spacing.xs)
                                     if idx < conflicts.count - 1 { Divider() }
@@ -453,7 +452,7 @@ struct SdwanPage: View {
                                             .foregroundColor(DS.Palette.warn).font(.dsBody).frame(width: 20)
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text("\(g.cidr)  ←  \(g.peer)").font(.dsMono)
-                                                .foregroundColor(DS.Palette.warn)
+                                                .foregroundColor(DS.Palette.warnText)
                                             Text(g.isMissing
                                                  ? "对端广播了该网段，但本机路由表没有对应路由，流量会走物理网卡"
                                                  : "该网段当前指向 \(g.routedVia ?? "?")，而非 \(g.expected)")
@@ -500,7 +499,7 @@ struct SdwanPage: View {
                                         Image(systemName: "questionmark.circle")
                                             .foregroundColor(DS.Palette.warn).font(.dsBody).frame(width: 20)
                                         VStack(alignment: .leading, spacing: 2) {
-                                            Text("\(d.resolver)#\(d.from)").font(.dsMono).foregroundColor(DS.Palette.warn)
+                                            Text("\(d.resolver)#\(d.from)").font(.dsMono).foregroundColor(DS.Palette.warnText)
                                             Text("该解析器实际位于 \(d.to)，当前绑定已失效")
                                                 .font(.dsBody).foregroundColor(.secondary)
                                         }

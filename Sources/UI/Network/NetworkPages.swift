@@ -569,7 +569,7 @@ struct GatewayDeviceRow: View {
                     Text(fmtBytes(Double(dev.totalUpload)))
                         .frame(width: 72, alignment: .trailing)
                 }
-                .foregroundColor(DS.Palette.ok)
+                .foregroundColor(DS.Palette.okText)
                 HStack(spacing: DS.Spacing.xs) {
                     Image(systemName: "arrow.down")
                     Text(fmtRate(Double(dev.downloadRate)))
@@ -577,7 +577,7 @@ struct GatewayDeviceRow: View {
                     Text(fmtBytes(Double(dev.totalDownload)))
                         .frame(width: 72, alignment: .trailing)
                 }
-                .foregroundColor(DS.Palette.info)
+                .foregroundColor(DS.Palette.infoText)
             }
             .font(.dsCaption)
         }
@@ -844,9 +844,13 @@ struct NumRow: View {
     @State private var text = ""
     @State private var hasChanges = false
     @FocusState private var isFocused: Bool
+    private var inputValid: Bool {
+        let t = text.trimmingCharacters(in: .whitespaces)
+        return Int(t) != nil
+    }
 
     private var isVisible: Bool {
-        SettingsSearch.matches(query: settingsQuery, cardTitle: settingsCardTitle, label: label, key: key)
+        SettingsSearch.isRowVisible(query: settingsQuery, cardTitle: settingsCardTitle, label: label, key: key)
     }
     private var currentInt: Int? {
         if let i = M.configs[key] as? Int { return i }
@@ -861,9 +865,11 @@ struct NumRow: View {
     var body: some View {
         if isVisible {
         HStack {
-            Text(label).font(.dsBody)
-            SettingsModifiedIndicator(isModified: isModified) { resetToDefault() }
-            Spacer()
+            HStack(spacing: DS.Spacing.xs) {
+                Text(label).font(.dsBody).lineLimit(1)
+                SettingsModifiedIndicator(label: label, isEnabled: !M.engine.isBusy, isModified: isModified) { resetToDefault() }
+            }
+            Spacer(minLength: DS.Spacing.s)
             HStack(spacing: DS.Spacing.s) {
                 TextField("0", text: $text)
                     .inputStyle()
@@ -878,10 +884,14 @@ struct NumRow: View {
                     .onChange(of: isFocused) { _, focused in
                         if !focused && hasChanges { commit() }
                     }
+                if !inputValid && hasChanges {
+                    Text("请输入整数").font(.dsCaption).foregroundColor(DS.Palette.errorText)
+                }
 
                 if hasChanges {
                     Button("应用") { commit() }
                         .dsButton(.prominent)
+                        .disabled(!inputValid)
 
                 }
             }
@@ -927,7 +937,7 @@ struct ToggleRow: View {
     let label: String; let key: String; let persistent: Bool
     init(_ label: String, key: String, persistent: Bool = false) { self.label = label; self.key = key; self.persistent = persistent }
     private var isVisible: Bool {
-        SettingsSearch.matches(query: settingsQuery, cardTitle: settingsCardTitle, label: label, key: key)
+        SettingsSearch.isRowVisible(query: settingsQuery, cardTitle: settingsCardTitle, label: label, key: key)
     }
     private var defaultValue: Bool? { SettingsDefaults.bool(for: key) }
     private var current: Bool {
@@ -940,9 +950,11 @@ struct ToggleRow: View {
     var body: some View {
         if isVisible {
         HStack {
-            Text(label).font(.dsBody)
-            SettingsModifiedIndicator(isModified: isModified) { resetToDefault() }
-            Spacer()
+            HStack(spacing: DS.Spacing.xs) {
+                Text(label).font(.dsBody).lineLimit(1)
+                SettingsModifiedIndicator(label: label, isEnabled: !M.engine.isBusy, isModified: isModified) { resetToDefault() }
+            }
+            Spacer(minLength: DS.Spacing.s)
             // 统一用紧凑开关（design.md §6.7）：系统 NSSwitch 在当前 macOS 上是
             // 54×24pt 固定尺寸，比这一行的 12pt 文字大得多。
             DSCompactSwitch(isOn: current,
@@ -980,7 +992,7 @@ struct TextRow: View {
     @State private var hasChanges = false
     @FocusState private var isFocused: Bool
     private var isVisible: Bool {
-        SettingsSearch.matches(query: settingsQuery, cardTitle: settingsCardTitle, label: label, key: key)
+        SettingsSearch.isRowVisible(query: settingsQuery, cardTitle: settingsCardTitle, label: label, key: key)
     }
     private var defaultValue: String? { SettingsDefaults.string(for: key) }
     private var isModified: Bool {
@@ -991,9 +1003,11 @@ struct TextRow: View {
     var body: some View {
         if isVisible {
         HStack {
-            Text(label).font(.dsBody)
-            SettingsModifiedIndicator(isModified: isModified) { resetToDefault() }
-            Spacer()
+            HStack(spacing: DS.Spacing.xs) {
+                Text(label).font(.dsBody).lineLimit(1)
+                SettingsModifiedIndicator(label: label, isEnabled: !M.engine.isBusy, isModified: isModified) { resetToDefault() }
+            }
+            Spacer(minLength: DS.Spacing.s)
             HStack(spacing: DS.Spacing.s) {
                 TextField(placeholder, text: $text)
                     .inputStyle()
@@ -1043,17 +1057,20 @@ struct TextRow: View {
 /// 交互与 TextRow 完全同构：失焦或回车提交、失败回弹到内核真值。
 struct SecretRow: View {
     @EnvironmentObject var M: AppModel
+    @Environment(\.settingsSearchQuery) private var settingsQuery
+    @Environment(\.settingsSearchCardTitle) private var settingsCardTitle
     let label: String; let key: String; let placeholder: String
     @State private var text = ""
     @State private var hasChanges = false
     @FocusState private var isFocused: Bool
 
     var body: some View {
-        HStack {
-            Text(label).font(.dsBody)
-            Spacer()
-            HStack(spacing: DS.Spacing.s) {
-                SecureField(placeholder, text: $text)
+        if isVisible {
+            HStack {
+                Text(label).font(.dsBody)
+                Spacer()
+                HStack(spacing: DS.Spacing.s) {
+                    SecureField(placeholder, text: $text)
                     .inputStyle()
                     .font(.dsMono)
                     .focused($isFocused)
@@ -1075,6 +1092,7 @@ struct SecretRow: View {
         .padding(.vertical, DS.Spacing.s)
         .onAppear { text = (M.configs[key] as? String) ?? "" }
         .onChange(of: M.configs[key] as? String) { _, _ in text = (M.configs[key] as? String) ?? ""; hasChanges = false }
+        }
     }
     private func commit() {
         hasChanges = false
@@ -1083,6 +1101,9 @@ struct SecretRow: View {
             // 失败回弹：输入框里的草稿不能比磁盘更“新”。
             if !ok { text = (M.configs[key] as? String) ?? "" }
         }
+    }
+    private var isVisible: Bool {
+        SettingsSearch.isRowVisible(query: settingsQuery, cardTitle: settingsCardTitle, label: label, key: key)
     }
 }
 
@@ -1098,7 +1119,7 @@ struct PickerRow: View {
     let label: String; let key: String; let options: [(String, String)]; let persistent: Bool
     init(_ label: String, key: String, options: [(String, String)], persistent: Bool = false) { self.label = label; self.key = key; self.options = options; self.persistent = persistent }
     private var isVisible: Bool {
-        SettingsSearch.matches(query: settingsQuery, cardTitle: settingsCardTitle, label: label, key: key)
+        SettingsSearch.isRowVisible(query: settingsQuery, cardTitle: settingsCardTitle, label: label, key: key)
     }
     private var defaultValue: String? { SettingsDefaults.string(for: key) }
     private var isModified: Bool {
@@ -1108,9 +1129,11 @@ struct PickerRow: View {
     var body: some View {
         if isVisible {
         HStack {
-            Text(label).font(.dsBody)
-            SettingsModifiedIndicator(isModified: isModified) { resetToDefault() }
-            Spacer()
+            HStack(spacing: DS.Spacing.xs) {
+                Text(label).font(.dsBody).lineLimit(1)
+                SettingsModifiedIndicator(label: label, isEnabled: !M.engine.isBusy, isModified: isModified) { resetToDefault() }
+            }
+            Spacer(minLength: DS.Spacing.s)
             DSMenuPicker(selection: Binding<String>(
                 get: {
                     let raw = (M.configs[key] as? String) ?? KernelDefaults.string(parent: "", key: key) ?? ""
@@ -1172,14 +1195,14 @@ struct StringListRow: View {
                 Button { if !draft.isEmpty && draftValid { items.append(draft); draft = ""; commit() } } label: { Image(systemName: "plus.circle.fill") }
                     .buttonStyle(.borderless).disabled(!draftValid || draft.isEmpty)
             }
-            if !draftValid {
-                Text("格式无效 — 请检查输入（如 IP/CIDR: 10.0.0.0/8, URL: https://...）")
-                    .font(.dsBody).foregroundColor(DS.Palette.error)
-            }
+            Text(draftValid ? " " : "格式无效 — 请检查输入（如 IP/CIDR: 10.0.0.0/8, URL: https://...）")
+                .font(.dsCaption).foregroundColor(draftValid ? .clear : DS.Palette.errorText)
         }
         .padding(.vertical, DS.Spacing.s)
         .onAppear { items = (M.configs[key] as? [Any])?.map { "\($0)" } ?? [] }
+        .onChange(of: configItems) { _, _ in items = configItems }
     }
+    private var configItems: [String] { (M.configs[key] as? [Any])?.map { "\($0)" } ?? [] }
     private func commit() {
         Task {
             let ok = persistent ? await M.patchPersistent([key: items]) : await M.patch([key: items])
@@ -1215,7 +1238,7 @@ struct GeoURLRow: View {
     init(_ label: String, sub: String, defaultURL: String) { self.label = label; self.sub = sub; self.defaultURL = defaultURL }
     @State private var text = ""
     private var isVisible: Bool {
-        SettingsSearch.matches(query: settingsQuery, cardTitle: settingsCardTitle, label: label, key: "geox-url.\(sub)")
+        SettingsSearch.isRowVisible(query: settingsQuery, cardTitle: settingsCardTitle, label: label, key: "geox-url.\(sub)")
     }
     private var currentURL: String {
         let geo = M.configs["geox-url"] as? [String: Any] ?? [:]
@@ -1227,7 +1250,7 @@ struct GeoURLRow: View {
         HStack {
             HStack(spacing: DS.Spacing.xs) {
                 Text(label).font(.dsBody)
-                SettingsModifiedIndicator(isModified: isModified) { resetToDefault() }
+                SettingsModifiedIndicator(label: label, isEnabled: !M.engine.isBusy, isModified: isModified) { resetToDefault() }
             }
             .frame(width: 120, alignment: .leading)
             TextField("https://…", text: $text)
@@ -1250,6 +1273,7 @@ struct GeoURLRow: View {
             let geo = M.configs["geox-url"] as? [String: Any] ?? [:]
             text = (geo[sub] as? String) ?? defaultURL
         }
+        .onChange(of: currentURL) { _, new in if text != new { text = new } }
         }
     }
     private func resetToDefault() {

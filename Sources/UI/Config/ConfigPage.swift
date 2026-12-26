@@ -169,7 +169,7 @@ struct ConfigPage: View {
                 if draft {
                     Text("待应用")
                         .font(.dsBodyBold)
-                        .foregroundColor(DS.Palette.warn)
+                        .foregroundColor(DS.Palette.warnText)
                         .padding(.horizontal, DS.Spacing.xs)
                         .padding(.vertical, DS.Spacing.xs / 2)
                         .background(Capsule().fill(DS.Palette.warn.opacity(0.15)))

@@ -11,26 +11,38 @@ struct GeneralPage: View {
     @State private var helperBusy = false
     @State private var settingsQuery = ""
 
-    private func matchesSettings(_ terms: String...) -> Bool {
-        let q = settingsQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return true }
-        return terms.contains { $0.lowercased().contains(q) }
+    private func cardVisible(title: String, rows: [(label: String, key: String)]) -> Bool {
+        SettingsSearch.isCardVisible(query: settingsQuery, cardTitle: title, rows: rows)
     }
+
+    private static let generalCards: [(title: String, rows: [(label: String, key: String)])] = [
+        ("菜单栏", [("显示策略组选择", "menuBarGroups")]),
+        ("GEO 数据库", [("DAT 模式", "geodata-mode"), ("加载器", "geodata-loader"),
+                      ("自动更新", "geo-auto-update"), ("更新间隔 (小时)", "geo-update-interval")]),
+        ("外部面板", [("Zashboard URL", "zashboardURL")]),
+        ("备份与恢复", [("导出备份", "backup.export"), ("导入并预览", "backup.import"),
+                      ("自动本地备份", "backup.auto"), ("WebDAV", "backup.webdav"), ("导出诊断包", "diagnostic")])
+    ]
+
+    private static let advancedCards: [(title: String, rows: [(label: String, key: String)])] = [
+        ("路由与连接", [("日志级别", "log-level"), ("TCP 并发连接", "tcp-concurrent"),
+                      ("统一延迟测速", "unified-delay"), ("绑定网卡", "interface-name"),
+                      ("进程匹配", "find-process-mode"), ("Keep-Alive 间隔 (秒)", "keep-alive-interval"),
+                      ("Keep-Alive 空闲 (秒)", "keep-alive-idle"), ("禁用 Keep-Alive", "disable-keep-alive")]),
+        ("GEO 下载源", [("GeoIP", "geox-url.geoip"), ("GeoSite", "geox-url.geosite"),
+                      ("MMDB", "geox-url.mmdb"), ("ASN", "geox-url.asn")])
+    ]
 
     private var hasSettingsMatch: Bool {
         switch selectedTab {
         case "general":
-            return matchesSettings("菜单栏", "策略组", "menuBarGroups")
-                || matchesSettings("GEO 数据库", "DAT 模式", "geodata-mode", "加载器", "geodata-loader", "自动更新", "geo-auto-update", "更新间隔", "geo-update-interval")
-                || matchesSettings("外部面板", "Zashboard", "Zashboard URL", "zashboardURL", "面板")
-                || matchesSettings("备份与恢复", "备份", "恢复", "导出备份", "导入并预览", "自动本地备份", "WebDAV", "诊断包")
+            return Self.generalCards.contains { cardVisible(title: $0.title, rows: $0.rows) }
         case "advanced":
-            return matchesSettings("路由与连接", "日志级别", "log-level", "TCP 并发连接", "tcp-concurrent", "统一延迟测速", "unified-delay", "绑定网卡", "interface-name", "进程匹配", "find-process-mode", "Keep-Alive 间隔", "keep-alive-interval", "Keep-Alive 空闲", "keep-alive-idle", "禁用 Keep-Alive", "disable-keep-alive")
-                || matchesSettings("GEO 下载源", "GeoIP", "geoip", "GeoSite", "geosite", "MMDB", "mmdb", "ASN", "asn")
+            return Self.advancedCards.contains { cardVisible(title: $0.title, rows: $0.rows) }
         case "privilege":
-            return matchesSettings("权限", "Helper", "特权", "辅助程序", "系统权限", "版本", "检查", "安装", "卸载")
+            return cardVisible(title: "系统权限", rows: [("特权辅助程序", "helper"), ("版本", "helper.version")])
         case "about":
-            return matchesSettings("关于", "版本", "更新", "检查更新", "自动更新", "Dock", "登录")
+            return cardVisible(title: "关于", rows: [("版本", "version"), ("检查更新", "update")])
         default: return true
         }
     }
@@ -47,21 +59,14 @@ struct GeneralPage: View {
                     DSChoice("关于", "about", systemImage: "info.circle")
                 ])
             }, actions: {
-                HStack(spacing: DS.Spacing.s) {
-                    Image(systemName: "magnifyingglass").font(.dsBody).foregroundColor(.secondary)
-                    TextField("搜索设置", text: $settingsQuery)
-                        .textFieldStyle(.plain)
-                        .font(.dsBody)
-                }
-                .dsSearchFieldChrome(maxWidth: 220)
-                .accessibilityLabel("搜索设置")
+                DSSearchField("搜索设置", text: $settingsQuery, maxWidth: 220)
             })
 
             ScrollView {
                 VStack(spacing: DS.Spacing.m) {
                     if selectedTab == "general" {
                         // 菜单栏
-                        if matchesSettings("菜单栏", "策略组", "menuBarGroups", "显示策略组选择") {
+                        if cardVisible(title: "菜单栏", rows: Self.generalCards[0].rows) {
                         Card(title: "菜单栏", icon: "menubar.rectangle") {
                             HStack {
                                 Text("显示策略组选择").font(.dsBody)
@@ -82,7 +87,7 @@ struct GeneralPage: View {
                         }
 
                         // GEO 数据库
-                        if matchesSettings("GEO 数据库", "DAT 模式", "geodata-mode", "加载器", "geodata-loader", "自动更新", "geo-auto-update", "更新间隔", "geo-update-interval") {
+                        if cardVisible(title: "GEO 数据库", rows: Self.generalCards[1].rows) {
                         Card(title: "GEO 数据库", icon: "globe.asia.australia") {
                             VStack(spacing: 2) {
                                 ToggleRow("DAT 模式", key: "geodata-mode", persistent: true)
@@ -97,7 +102,7 @@ struct GeneralPage: View {
                         }
 
                         // 外部面板
-                        if matchesSettings("外部面板", "Zashboard", "Zashboard URL", "zashboardURL", "面板") {
+                        if cardVisible(title: "外部面板", rows: Self.generalCards[2].rows) {
                         Card(title: "外部面板", icon: "macwindow.on.rectangle") {
                             VStack(spacing: DS.Spacing.m) {
                                 VStack(alignment: .leading, spacing: DS.Spacing.xs) {
@@ -115,13 +120,13 @@ struct GeneralPage: View {
                         }
                         .environment(\.settingsSearchCardTitle, "外部面板")
                         }
-                        if matchesSettings("备份与恢复", "备份", "恢复", "导出备份", "导入并预览", "自动本地备份", "WebDAV", "诊断包") {
+                        if cardVisible(title: "备份与恢复", rows: Self.generalCards[3].rows) {
                             BackupCard()
                                 .environment(\.settingsSearchCardTitle, "备份与恢复")
                         }
                     } else if selectedTab == "advanced" {
                         // 路由与连接
-                        if matchesSettings("路由与连接", "日志级别", "log-level", "TCP 并发连接", "tcp-concurrent", "统一延迟测速", "unified-delay", "绑定网卡", "interface-name", "进程匹配", "find-process-mode", "Keep-Alive 间隔", "keep-alive-interval", "Keep-Alive 空闲", "keep-alive-idle", "禁用 Keep-Alive", "disable-keep-alive") {
+                        if cardVisible(title: "路由与连接", rows: Self.advancedCards[0].rows) {
                         Card(title: "路由与连接", icon: "arrow.triangle.branch") {
                             VStack(spacing: 2) {
                                 // P1-8：与日志页同源（AppModel.logLevelOptions），
@@ -144,7 +149,8 @@ struct GeneralPage: View {
                         }
 
                         // GEO 下载源
-                        if matchesSettings("GEO 下载源", "GeoIP", "geoip", "GeoSite", "geosite", "MMDB", "mmdb", "ASN", "asn", "下载源") {
+                        let geoRows = Self.advancedCards[1].rows
+                        if cardVisible(title: "GEO 下载源", rows: geoRows) {
                         Card(title: "GEO 下载源", icon: "arrow.down.circle") {
                             VStack(spacing: 2) {
                                 GeoURLRow("GeoIP", sub: "geoip", defaultURL: "https://cdn.jsdelivr.net/gh/Loyalsoldier/v2ray-rules-dat@release/geoip.dat")
@@ -159,7 +165,7 @@ struct GeneralPage: View {
                         }
                         // 内核管理已移至「网络 → 内核」,此处不再重复。
                     } else if selectedTab == "privilege" {
-                        if matchesSettings("权限", "Helper", "特权", "辅助程序", "系统权限", "版本", "检查", "安装", "卸载") {
+                        if cardVisible(title: "系统权限", rows: [("特权辅助程序", "helper"), ("版本", "helper.version")]) {
                         Card(title: "系统权限", icon: "shield") {
                             VStack(alignment: .leading, spacing: DS.Spacing.l) {
                                 HStack(spacing: DS.Spacing.m) {
@@ -201,7 +207,7 @@ struct GeneralPage: View {
                                     if helperNeedsUpdate {
                                         Text("\(engine.helperVersion) → \(EngineControl.kExpectedHelperVersion)")
                                             .font(.dsMono)
-                                            .foregroundColor(DS.Palette.warn)
+                                            .foregroundColor(DS.Palette.warnText)
                                         Image(systemName: "exclamationmark.triangle.fill")
                                             .foregroundColor(DS.Palette.warn)
                                             .font(.dsBody)
@@ -235,15 +241,11 @@ struct GeneralPage: View {
                             .padding(.vertical, DS.Spacing.xs)
                         }
                         .environment(\.settingsSearchCardTitle, "系统权限")
-
                         Text("ClashHalo 需要“特权辅助程序”才能安全地为您接管系统网络路由及代理设置。")
-                            .font(.dsBody)
-                            .foregroundColor(.secondary)
-                            .padding(.horizontal, DS.Spacing.xs)
-                            .padding(.top, DS.Spacing.xs)
+                            .font(.dsBody).foregroundColor(.secondary)
                         }
                     } else if selectedTab == "about" {
-                        if matchesSettings("关于", "版本", "更新", "检查更新", "自动更新", "Dock", "登录") {
+                        if cardVisible(title: "关于", rows: [("版本", "version"), ("检查更新", "update")]) {
                         aboutView
                             .environment(\.settingsSearchCardTitle, "关于")
                         }

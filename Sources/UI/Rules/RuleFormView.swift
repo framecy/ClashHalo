@@ -101,7 +101,7 @@ struct RuleFormView: View {
                             if let stale = staleTarget {
                                 Text("该目标在当前配置里已不存在，请重新选择")
                                     .font(.dsCaption)
-                                    .foregroundColor(DS.Palette.warn)
+                                    .foregroundColor(DS.Palette.warnText)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                         }

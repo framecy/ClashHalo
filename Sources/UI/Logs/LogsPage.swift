@@ -35,13 +35,7 @@ struct LogsPage: View {
                 .frame(width: 360)
                 .help("仅过滤当前页面显示，不修改内核 log-level。")
 
-                HStack(spacing: DS.Spacing.s) {
-                    Image(systemName: "magnifyingglass").foregroundColor(.secondary).font(.dsBody)
-                    TextField("过滤日志内容…", text: $q)
-                        .textFieldStyle(.plain)
-                        .font(.dsBody)
-                }
-                .dsSearchFieldChrome(maxWidth: 220)
+                DSSearchField("过滤日志内容…", text: $q, maxWidth: 220)
             }, actions: {
                 Button { paused.toggle(); if paused { frozen = VM.logs } } label: {
                     Label(paused ? "继续" : "暂停", systemImage: paused ? "play.fill" : "pause.fill")

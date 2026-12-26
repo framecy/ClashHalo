@@ -18,6 +18,19 @@ expect(SettingsSearch.matches(query: "log-level", cardTitle: "路由与连接", 
 expect(!SettingsSearch.matches(query: "不存在的项", cardTitle: "菜单栏", label: "显示策略组选择", key: "menuBarGroups"),
        "无匹配返回 false")
 
+expect(SettingsSearch.isCardVisible(query: "下载源", cardTitle: "GEO 下载源",
+                                   rows: [("GeoIP", "geox-url.geoip")]),
+       "卡片标题匹配时卡片可见")
+expect(SettingsSearch.isRowVisible(query: "下载源", cardTitle: "GEO 下载源",
+                                  label: "GeoIP", key: "geox-url.geoip"),
+       "卡片标题匹配时卡片内行不被隐藏（审查 P0-1）")
+expect(SettingsSearch.isRowVisible(query: "GeoSite", cardTitle: "GEO 下载源",
+                                  label: "GeoSite", key: "geox-url.geosite"),
+       "行关键词命中时该行可见")
+expect(!SettingsSearch.isRowVisible(query: "GeoSite", cardTitle: "GEO 下载源",
+                                   label: "GeoIP", key: "geox-url.geoip"),
+       "非命中行在部分搜索时隐藏")
+
 expect(SettingsDefaults.bool(for: "ipv6") == true, "ipv6 默认开")
 expect(SettingsDefaults.bool(for: "tcp-concurrent") == false, "tcp-concurrent 默认关")
 expect(SettingsDefaults.bool(for: "unknown-key") == nil, "未知布尔键无默认")

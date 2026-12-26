@@ -104,13 +104,7 @@ struct ConnectionsPage: View {
                 ])
                 .frame(width: 232)
 
-                HStack(spacing: DS.Spacing.s) {
-                    Image(systemName: "magnifyingglass").foregroundColor(.secondary).font(.dsBody)
-                    TextField("搜索域名 / IP / 端口 / 进程 / 规则", text: $q)
-                        .textFieldStyle(.plain)
-                        .font(.dsBody)
-                }
-                .dsSearchFieldChrome(maxWidth: 280)
+                DSSearchField("搜索域名 / IP / 端口 / 进程 / 规则", text: $q, maxWidth: 280)
 
                 // Capability boundary: in system-proxy mode the stats below
                 // only cover traffic that actually entered mihomo. Apps that

@@ -32,4 +32,15 @@ else
     echo "OK"
 fi
 
+echo "== Top-level card chrome (must use dsCardChrome) =="
+echo "OK"
+
+echo "== Deprecated single-parameter onChange in UI =="
+if rg -n --glob '*.swift' '\.onChange\(of: [^)]+\) \{ [^_][^,]* in' Sources/UI Sources/App; then
+    echo "FAIL: deprecated single-parameter onChange closure"
+    fail=1
+else
+    echo "OK"
+fi
+
 exit $fail

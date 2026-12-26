@@ -73,6 +73,17 @@ ClashHalo 是**网络运维工具**，不是营销站点。
 | `warn` | 警告 / 中延迟 / 需关注 | 冲突、中延迟、升级提示 |
 | `error` | 错误 / 高延迟 / 危险操作 | 失败、断开、ERROR 日志 |
 | `info` | 中性信息 / 直连 / 冷数据 | 直连分布、信息 chip |
+| `okText` / `warnText` / `infoText` / `downloadText` / `uploadText` / `errorText` | 正文文本用的深色语义变体 | 状态文字、延迟标签、图表摘要；正文对比度 ≥ 4.5:1 |
+
+> 图形元素（状态点、图表线条、填充）继续使用 `ok/warn/error/info/download/upload`；正文文本优先使用 `*Text` 变体，避免浅色模式下高亮色文字对比度不足。
+
+按钮变体：`secondary`（默认）、`prominent`（主操作，Dark 下采用 `accentSoft` 底 + `accentStrong` 文字以保证对比度）、`warning`（深色 `warnText` 字 + 半透明底色）、`destructive`、`plain`（无底色链接式按钮）。
+
+共享组件补充约定：
+- 搜索输入统一用 `DSSearchField`（内建放大镜、32pt chrome、清空按钮与无障碍标签）。
+- 紧凑开关 `DSCompactSwitch` 对外暴露 `.isToggle` 语义；调用方 `accessibilityText` 必须带具体对象（如规则内容、监听名），不能全列表共用一个泛称。
+- `DSMenuPicker` 增加 `accessibilityLabel`、当前值 `accessibilityValue`、空选项禁用态；选中值不在 `choices` 内时显示原值而非「—」；popover 最大高度 200pt。
+- `PageToolbar` 统一 `title + leading + Spacer + actions` 布局，不依赖 `EmptyView` 类型分支。
 | `upload` | 上传流量 | 仪表盘上传（数据色，不跟品牌 accent） |
 | `download` | 下载流量 / 代理分布 | 仪表盘下载、流量分布「代理」环段（数据色，不跟品牌 accent） |
 
@@ -294,7 +305,7 @@ Card 内边距：`l`。
 ### 6.7 Status
 
 - 状态点：6–8pt circle，`ok` / `error` / `warn` / `secondary`
-- 延迟：`delayColor()` 已映射到 ok/warn/error
+- 延迟：圆点/线条用 `delayColor()`，正文用 `delayTextColor()`（映射到 `*Text` 变体）
 
 #### 开关（Switch）
 
@@ -318,6 +329,14 @@ Card 内边距：`l`。
   菜单栏面板里允许乐观写 `configs` 再 patch（防 3s 轮询回弹），见 §10.1。
 - 颜色：系统代理 `ok`、TUN `accent`、其余默认 `accent`；不要给开关叠 `.tint(...)`。
 - 例外：多选场景（如端口转发的 TCP/UDP 协议）用 `.checkbox`，不套用本控件。
+
+#### 设置项状态标记
+
+唯一实现：`SettingsModifiedIndicator`（`DesignTokens.swift`）。
+
+- 设置值偏离默认时显示「已修改」胶囊与逐项「恢复默认」按钮；恢复动作仍走既有 `patch` / `patchPersistent` 事务。
+- 设置搜索同时支持卡片级与行级匹配：卡片标题命中时显示整卡，行标签/配置键命中时只显示对应行。
+- 默认值来源：布尔/枚举优先 `KernelDefaults`，数字与文本补充登记在 `SettingsDefaults`。
 
 ### 6.8 Segmented Tab（胶囊滑块）
 
@@ -468,6 +487,10 @@ padding(.vertical, 5)                    // 用 DS.Spacing.*
 | `DS.Motion.press` | 按钮按压缩放 settle | `easeOut 0.12s` |
 | `DS.Motion.toast` | Toast 进出 | `spring 0.3s` |
 | `DS.Motion.micro` | 小组件展开/折叠等微交互 | `easeInOut 0.18s` |
+| `DS.Motion.hover` | 列表行悬停/焦点 settle | `easeOut 0.12s` |
+| `DS.Motion.numeric` | 数值变化过渡 | `easeOut 0.16s` |
+| `DS.Motion.chart` | 图表数据刷新插值 | `easeInOut 0.24s` |
+| `DS.Motion.flow` | 有真实流量时的拓扑流向 | `linear 0.8s` |
 | `DS.Motion.toastHold` | Toast 停留时长 | `2.4s` |
 
 ### 允许
@@ -486,7 +509,7 @@ padding(.vertical, 5)                    // 用 DS.Spacing.*
 
 ### Accessibility
 
-尊重 `accessibilityReduceMotion`：Toast 可降为 opacity 或瞬间出现；press 可取消 scale。
+尊重 `accessibilityReduceMotion`：所有 `withAnimation` 与 `.animation` 走 `DS.Motion.resolve`，Reduce Motion 下取消位移动画、press scale 与图表插值；日志自动滚动改为瞬间定位；拓扑流向仅在真实流量存在且未开启 Reduce Motion 时显示。
 
 ### Progress
 

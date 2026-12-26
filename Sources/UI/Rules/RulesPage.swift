@@ -51,15 +51,7 @@ struct RulesPage: View {
         VStack(spacing: 0) {
             // P2-3：手搓顶栏改为共享 PageToolbar（左侧搜索，右侧批量操作/刷新/添加）
             PageToolbar(leading: {
-                HStack(spacing: DS.Spacing.s) {
-                    Image(systemName: "magnifyingglass")
-                        .foregroundColor(.secondary)
-                        .font(.dsBody)
-                    TextField("搜索规则类型 / 内容 / 策略", text: $q)
-                        .textFieldStyle(.plain)
-                        .font(.dsBody)
-                }
-                .dsSearchFieldChrome(maxWidth: 320)
+                DSSearchField("搜索规则类型 / 内容 / 策略", text: $q, maxWidth: 320)
             }, actions: {
                 if !selection.isEmpty {
                     Text("已选 \(selection.count) 项")
@@ -148,11 +140,11 @@ struct RulesPage: View {
         .onAppear {
             reloadModel()
         }
-        .onChange(of: M.engine.configFilePath) { _ in
+        .onChange(of: M.engine.configFilePath) { _, _ in
             reloadModel()
         }
         // Path is stable across profile/gateway/rule rewrites; epoch tracks content.
-        .onChange(of: M.configContentEpoch) { _ in
+        .onChange(of: M.configContentEpoch) { _, _ in
             reloadModel()
         }
         .sheet(item: $editTarget) { target in
@@ -197,7 +189,8 @@ struct RulesPage: View {
     private func row(_ r: RuleNode) -> some View {
         let shadowed = isShadowed(r)
         return HStack(spacing: DS.Spacing.s) {
-            DSCompactSwitch(isOn: r.isEnabled, isEnabled: !M.engine.isBusy, accessibilityText: "启用规则") {
+            DSCompactSwitch(isOn: r.isEnabled, isEnabled: !M.engine.isBusy,
+                            accessibilityText: "启用规则 \(r.type.rawValue), \(r.match)") {
                 model.toggleNode(id: r.id)
                 saveAndReloadKernel()
             }

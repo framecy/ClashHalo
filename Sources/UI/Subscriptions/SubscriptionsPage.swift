@@ -262,7 +262,7 @@ struct SubscriptionsPage: View {
                 if let issue = M.providerIssues[p.name] {
                     Label(issue, systemImage: "exclamationmark.triangle.fill")
                         .font(.dsCaption)
-                        .foregroundColor(DS.Palette.error)
+                        .foregroundColor(DS.Palette.errorText)
                         .lineLimit(3)
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
@@ -310,7 +310,7 @@ struct SubscriptionsPage: View {
                 Label("尚未加入任何策略组，节点不会出现在「代理节点」页",
                       systemImage: "exclamationmark.triangle.fill")
                     .font(.dsCaption)
-                    .foregroundColor(DS.Palette.warn)
+                    .foregroundColor(DS.Palette.warnText)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
@@ -619,7 +619,7 @@ private struct SubscriptionSheet: View {
             if draft.mode != .bindSource, let warning = emptyGroupWarning {
                 Text(warning)
                     .font(.dsCaption)
-                    .foregroundColor(DS.Palette.warn)
+                    .foregroundColor(DS.Palette.warnText)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -637,7 +637,7 @@ private struct SubscriptionSheet: View {
             // 固定占位：出现/消失不改变弹窗高度（design.md §6.4）。
             Text(error ?? " ")
                 .font(.dsBody)
-                .foregroundColor(DS.Palette.error)
+                .foregroundColor(DS.Palette.errorText)
                 .lineLimit(2)
                 .frame(minHeight: 16, alignment: .leading)
         }
@@ -663,7 +663,7 @@ private struct SubscriptionSheet: View {
             VStack(alignment: .leading, spacing: DS.Spacing.xs) {
                 Label("配置里还没有策略组", systemImage: "exclamationmark.triangle.fill")
                     .font(.dsBodySemibold)
-                    .foregroundColor(DS.Palette.warn)
+                    .foregroundColor(DS.Palette.warnText)
                 Text("订阅节点必须加入至少一个策略组，才能在「代理节点」页使用。请先导入含 proxy-groups 的配置，或在 config.yaml 添加策略组后回到本页重试。")
                     .font(.dsBody)
                     .foregroundColor(.secondary)

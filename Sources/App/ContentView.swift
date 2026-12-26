@@ -446,16 +446,10 @@ struct PageToolbar<Leading: View, Actions: View>: View {
                         .foregroundColor(.primary)
                         .lineLimit(1)
                 }
-                if Actions.self != EmptyView.self {
-                    // 有右侧操作：页内控件按自身宽度贴左，操作靠右。
-                    leading()
-                    Spacer(minLength: 0)
-                    HStack(spacing: DS.Spacing.s) {
-                        actions()
-                    }
-                } else {
-                    // 没有操作：页内控件占满整条（设置/网络页的全宽分段器就是这种形态）。
-                    leading()
+                leading()
+                Spacer(minLength: 0)
+                HStack(spacing: DS.Spacing.s) {
+                    actions()
                 }
             }
             .padding(.horizontal, DS.Layout.pageContentInset)
@@ -500,14 +494,16 @@ struct Card<Content: View, Actions: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if let title {
+            if title != nil || Actions.self != EmptyView.self {
                 HStack(spacing: DS.Spacing.s) {
-                    if let icon {
-                        Image(systemName: icon)
-                            .font(.dsBody)
-                            .foregroundColor(.secondary)
+                    if let title {
+                        if let icon {
+                            Image(systemName: icon)
+                                .font(.dsBody)
+                                .foregroundColor(.secondary)
+                        }
+                        Text(title).font(.dsBodyBold).foregroundColor(.secondary)
                     }
-                    Text(title).font(.dsBodyBold).foregroundColor(.secondary)
                     Spacer(minLength: 0)
                     actions()
                 }
@@ -608,17 +604,7 @@ struct CommandPaletteView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: DS.Spacing.m) {
-            HStack(spacing: DS.Spacing.s) {
-                Image(systemName: "magnifyingglass").foregroundColor(.secondary)
-                TextField("搜索页面、配置、节点或动作…", text: $query)
-                    .textFieldStyle(.plain)
-                    .font(.dsBody)
-                    .focused($searchFocused)
-                    .onSubmit { items.first?.run() }
-                Text("⌘K").font(.dsCaption).foregroundColor(.secondary)
-            }
-            .padding(DS.Spacing.m)
-            .background(RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous).fill(DS.Palette.controlBg))
+            DSSearchField("搜索页面、配置、节点或动作…", text: $query, maxWidth: nil, focus: $searchFocused)
 
             if items.isEmpty {
                 ContentUnavailable("没有匹配项", "magnifyingglass")
