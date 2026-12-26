@@ -67,6 +67,16 @@ enum DS {
 
         static let error = dyn("DS.error", light: NSColor(srgbRed: 0xE0 / 255.0, green: 0x35 / 255.0, blue: 0x2B / 255.0, alpha: 1), dark: NSColor(srgbRed: 0xFF / 255.0, green: 0x45 / 255.0, blue: 0x3A / 255.0, alpha: 1))
 
+        // Text-safe semantic variants. The vivid status colors above stay for
+        // dots, chart strokes and fills; body-sized text uses these darker Light
+        // variants to clear WCAG 4.5:1 on white / card surfaces.
+        static let okText = dyn("DS.okText", light: NSColor(srgbRed: 0x1B / 255.0, green: 0x7F / 255.0, blue: 0x2A / 255.0, alpha: 1), dark: NSColor(srgbRed: 0x4A / 255.0, green: 0xDE / 255.0, blue: 0x80 / 255.0, alpha: 1))
+        static let warnText = dyn("DS.warnText", light: NSColor(srgbRed: 0x8A / 255.0, green: 0x5A / 255.0, blue: 0x00 / 255.0, alpha: 1), dark: NSColor(srgbRed: 0xFF / 255.0, green: 0xD6 / 255.0, blue: 0x0A / 255.0, alpha: 1))
+        static let infoText = dyn("DS.infoText", light: NSColor(srgbRed: 0x00 / 255.0, green: 0x5F / 255.0, blue: 0xCC / 255.0, alpha: 1), dark: NSColor(srgbRed: 0x64 / 255.0, green: 0xD2 / 255.0, blue: 0xFF / 255.0, alpha: 1))
+        static let downloadText = dyn("DS.downloadText", light: NSColor(srgbRed: 0x0B / 255.0, green: 0x6B / 255.0, blue: 0x45 / 255.0, alpha: 1), dark: NSColor(srgbRed: 0x30 / 255.0, green: 0xD1 / 255.0, blue: 0x98 / 255.0, alpha: 1))
+        static let uploadText = dyn("DS.uploadText", light: NSColor(srgbRed: 0xB4 / 255.0, green: 0x23 / 255.0, blue: 0x18 / 255.0, alpha: 1), dark: NSColor(srgbRed: 0xFF / 255.0, green: 0x6B / 255.0, blue: 0x6B / 255.0, alpha: 1))
+        static let errorText = dyn("DS.errorText", light: NSColor(srgbRed: 0xB4 / 255.0, green: 0x23 / 255.0, blue: 0x18 / 255.0, alpha: 1), dark: NSColor(srgbRed: 0xFF / 255.0, green: 0x6B / 255.0, blue: 0x6B / 255.0, alpha: 1))
+
         static let info = dyn("DS.info", light: NSColor(srgbRed: 0x00 / 255.0, green: 0x7A / 255.0, blue: 0xFF / 255.0, alpha: 1), dark: NSColor(srgbRed: 0x64 / 255.0, green: 0xD2 / 255.0, blue: 0xFF / 255.0, alpha: 1))
 
         /// Upload traffic series / labels.
@@ -140,6 +150,14 @@ enum DS {
         static let toast = Animation.spring(duration: 0.3)
         /// Small UI micro-interactions (e.g. proxy group collapse).
         static let micro = Animation.easeInOut(duration: 0.18)
+        /// List row hover / focus ring settle.
+        static let hover = Animation.easeOut(duration: 0.12)
+        /// Numeric text value change (paired with `.contentTransition(.numericText())`).
+        static let numeric = Animation.easeOut(duration: 0.16)
+        /// Chart data refresh interpolation.
+        static let chart = Animation.easeInOut(duration: 0.24)
+        /// Data-driven topology flow; disabled when there is no real traffic.
+        static let flow = Animation.linear(duration: 0.8)
         /// How long a toast stays visible before auto-dismiss.
         static let toastHold: TimeInterval = 2.4
 
@@ -318,6 +336,7 @@ struct DSSegmentedControl<Value: Hashable>: View {
 /// 语义仍是「开关」：点击切换、开态填充 `onColor`、关态灰轨、禁用降透明。
 /// 状态由调用方持有（非乐观 UI：点完等真实状态回来才动），所以这里只要一个 action。
 struct DSCompactSwitch: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let isOn: Bool
     var onColor: Color = DS.Palette.accent
     var isEnabled: Bool = true
@@ -340,7 +359,7 @@ struct DSCompactSwitch: View {
                     .padding(inset)
             }
             .frame(width: width, height: height)
-            .animation(DS.Motion.micro, value: isOn)
+            .animation(DS.Motion.resolve(DS.Motion.micro, reduce: reduceMotion), value: isOn)
             .contentShape(Capsule(style: .continuous))
         }
         .buttonStyle(.plain)
@@ -449,6 +468,7 @@ private struct DSButtonLabelStyle: LabelStyle {
 struct DSButtonStyle: ButtonStyle {
     let variant: DSButtonVariant
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(_ variant: DSButtonVariant = .secondary) {
         self.variant = variant
@@ -457,7 +477,8 @@ struct DSButtonStyle: ButtonStyle {
     private var foreground: Color {
         switch variant {
         case .secondary: return .primary
-        case .prominent, .warning, .destructive: return .white
+        case .prominent, .destructive: return .white
+        case .warning: return DS.Palette.warnText
         case .plain: return DS.Palette.accentStrong
         }
     }
@@ -466,14 +487,18 @@ struct DSButtonStyle: ButtonStyle {
         switch variant {
         case .secondary: return DS.Palette.controlBg
         case .prominent: return DS.Palette.accent
-        case .warning: return DS.Palette.warn
+        case .warning: return DS.Palette.warn.opacity(0.22)
         case .destructive: return DS.Palette.error
         case .plain: return .clear
         }
     }
 
     private var stroke: Color {
-        variant == .secondary ? DS.Palette.border : .clear
+        switch variant {
+        case .secondary: return DS.Palette.border
+        case .warning: return DS.Palette.warn.opacity(0.55)
+        default: return .clear
+        }
     }
 
     func makeBody(configuration: Configuration) -> some View {
@@ -492,8 +517,8 @@ struct DSButtonStyle: ButtonStyle {
             .clipShape(DS.Shape.control())
             .contentShape(DS.Shape.control())
             .opacity(isEnabled ? 1 : 0.45)
-            .scaleEffect(configuration.isPressed ? 0.98 : 1)
-            .animation(DS.Motion.press, value: configuration.isPressed)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1)
+            .animation(DS.Motion.resolve(DS.Motion.press, reduce: reduceMotion), value: configuration.isPressed)
     }
 }
 

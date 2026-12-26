@@ -1,4 +1,6 @@
 import SwiftUI
+import AppKit
+import UniformTypeIdentifiers
 
 // MARK: - Settings
 
@@ -62,6 +64,7 @@ struct GeneralPage: View {
                                 }
                             }
                         }
+                        BackupCard()
                     } else if selectedTab == "advanced" {
                         // 路由与连接
                         Card(title: "路由与连接", icon: "arrow.triangle.branch") {
@@ -920,6 +923,289 @@ struct MenuBarMemoryRow: View {
                 Text(String(format: "%.0f MB", live.appMemoryMB)).font(.dsCardLabel)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+// MARK: - Backup & restore (local + WebDAV)
+
+struct BackupCard: View {
+    @EnvironmentObject var M: AppModel
+    @State private var pendingRestore: PendingBackup? = nil
+    @State private var webdavURL = ""
+    @State private var webdavUser = ""
+    @State private var webdavPassword = ""
+    @State private var webdavBusy = false
+    @AppStorage("backup.autoIntervalMinutes") private var autoInterval = 0
+    @State private var lastAutoBackup = Date.distantPast
+
+    struct PendingBackup: Identifiable {
+        let id = UUID()
+        let bundle: BackupBundle
+    }
+
+    private let timer = Timer.publish(every: 60, on: .main, in: .common).autoconnect()
+
+    var body: some View {
+        Card(title: "备份与恢复", icon: "externaldrive") {
+            VStack(alignment: .leading, spacing: DS.Spacing.m) {
+                Text("备份包含配置、运行配置与少量界面偏好。文件含订阅凭据，请妥善保管；恢复前会先预览并从当前状态做一份快照。")
+                    .font(.dsBody).foregroundColor(.secondary)
+                HStack(spacing: DS.Spacing.s) {
+                    Button { exportLocal() } label: { Label("导出备份", systemImage: "square.and.arrow.up") }
+                        .dsButton(.prominent)
+                    Button { importLocal() } label: { Label("导入并预览", systemImage: "square.and.arrow.down") }
+                        .dsButton()
+                    Button { exportDiagnostics() } label: { Label("导出诊断包", systemImage: "stethoscope") }
+                        .dsButton()
+                    if let latest = BackupService.listAutoBackups().first {
+                        Button { loadForPreview(latest) } label: { Label("恢复最近自动备份", systemImage: "clock.arrow.circlepath") }
+                            .dsButton()
+                    }
+                    Spacer(minLength: 0)
+                }
+
+                Divider().overlay(DS.Palette.separator)
+
+                HStack(spacing: DS.Spacing.s) {
+                    Text("自动本地备份").font(.dsBody)
+                    Spacer()
+                    DSMenuPicker(selection: $autoInterval, choices: [
+                        DSChoice("关闭", 0), DSChoice("每小时", 60), DSChoice("每 6 小时", 360),
+                        DSChoice("每天", 1440)
+                    ]).frame(width: 140)
+                }
+
+                Divider().overlay(DS.Palette.separator)
+
+                Text("WebDAV（仅支持 HTTPS）").font(.dsBodyMedium)
+                TextField("https://dav.example.com/ClashHalo/", text: $webdavURL)
+                    .inputStyle().font(.dsMono)
+                HStack(spacing: DS.Spacing.s) {
+                    TextField("用户名", text: $webdavUser).inputStyle().font(.dsMono)
+                    SecureField("密码 / 应用专用密码", text: $webdavPassword).inputStyle().font(.dsMono)
+                }
+                HStack(spacing: DS.Spacing.s) {
+                    Button { uploadWebDAV() } label: { Label("上传到 WebDAV", systemImage: "icloud.and.arrow.up") }
+                        .dsButton()
+                    Button { downloadWebDAV() } label: { Label("从 WebDAV 预览", systemImage: "icloud.and.arrow.down") }
+                        .dsButton()
+                    if webdavBusy { ProgressView().controlSize(.small) }
+                }
+                .disabled(webdavBusy)
+            }
+        }
+        .onReceive(timer) { now in
+            guard autoInterval > 0, !webdavBusy,
+                  now.timeIntervalSince(lastAutoBackup) >= TimeInterval(autoInterval * 60) else { return }
+            lastAutoBackup = now
+            do {
+                _ = try BackupService.writeAutoBackup(makeBundle())
+                M.logKernel("自动本地备份完成")
+            } catch {
+                M.logKernel("自动本地备份失败：\(error.localizedDescription)")
+            }
+        }
+        .sheet(item: $pendingRestore) { item in
+            BackupPreviewSheet(bundle: item.bundle,
+                               onCancel: { pendingRestore = nil },
+                               onConfirm: { restore(item.bundle); pendingRestore = nil })
+        }
+    }
+
+    private func makeBundle() -> BackupBundle {
+        let profiles = M.store.profiles.map { p in
+            BackupProfile(id: p.id, name: p.name, source: p.source, url: p.url,
+                          importedAt: p.importedAt, updatedAt: p.updatedAt,
+                          isApplied: p.isApplied, appliedHash: p.appliedHash,
+                          content: M.store.content(p.id))
+        }
+        var prefs: [String: String] = [:]
+        for key in BackupService.preferenceKeys {
+            if let value = UserDefaults.standard.object(forKey: key) {
+                prefs[key] = "\(value)"
+            }
+        }
+        let running = try? String(contentsOfFile: M.engine.configFilePath, encoding: .utf8)
+        return BackupBundle(appVersion: ContentView.appVersion, profiles: profiles,
+                            activeProfileID: M.store.activeID, runningConfig: running,
+                            preferences: prefs)
+    }
+
+    private func exportLocal() {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "ClashHalo-\(BackupService.fileExtension)"
+        panel.allowedContentTypes = [.json]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try BackupService.write(makeBundle(), to: url)
+            M.showToast("备份已导出", kind: .ok)
+        } catch {
+            M.showToast("导出失败：\(error.localizedDescription)", kind: .error)
+        }
+    }
+
+    private func importLocal() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json]
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        loadForPreview(url)
+    }
+
+    private func loadForPreview(_ url: URL) {
+        do {
+            let bundle = try BackupService.read(from: url)
+            pendingRestore = PendingBackup(bundle: bundle)
+        } catch {
+            M.showToast("无法读取备份：\(error.localizedDescription)", kind: .error)
+        }
+    }
+
+    private func exportDiagnostics() {
+        let appLog = (try? String(contentsOfFile: NSHomeDirectory() + "/Library/Logs/ClashHalo/app.log", encoding: .utf8)) ?? ""
+        let kernelLog = (try? String(contentsOfFile: EngineControl.rootKernelLogPath, encoding: .utf8)) ?? ""
+        let configText = try? String(contentsOfFile: M.engine.configFilePath, encoding: .utf8)
+        let text = DiagnosticPackage.build(
+            appVersion: ContentView.appVersion,
+            helperVersion: M.engine.helperVersion,
+            helperInstalled: M.engine.isRoot,
+            reachable: M.reachable,
+            engineVersion: M.version,
+            tunOn: M.tunOn,
+            proxyOn: M.systemProxyOn,
+            gatewayOn: M.gatewayModeOn,
+            profileCount: M.store.profiles.count,
+            nodeCount: M.nodes.count,
+            ruleCount: M.rules.count,
+            configText: configText,
+            appLog: appLog,
+            kernelLog: kernelLog
+        )
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "ClashHalo-diagnostic.txt"
+        panel.allowedContentTypes = [.plainText]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try text.write(to: url, atomically: true, encoding: .utf8)
+            M.showToast("诊断包已导出（已脱敏）", kind: .ok)
+        } catch {
+            M.showToast("诊断包导出失败：\(error.localizedDescription)", kind: .error)
+        }
+    }
+
+    private func restore(_ bundle: BackupBundle) {
+        guard M.store.restoreBackup(bundle) else {
+            M.showToast("恢复失败：无法写入配置", kind: .error)
+            return
+        }
+        for (key, value) in bundle.preferences {
+            if value == "true" || value == "false" {
+                UserDefaults.standard.set(value == "true", forKey: key)
+            } else if let double = Double(value) {
+                UserDefaults.standard.set(double, forKey: key)
+            } else {
+                UserDefaults.standard.set(value, forKey: key)
+            }
+        }
+        M.logKernel("已从备份恢复：\(bundle.profiles.count) 个配置")
+        Task {
+            await M.refreshConfigs()
+            M.reloadActiveConfig()
+        }
+        M.showToast("备份已恢复，正在重载配置", kind: .ok)
+    }
+
+    private func webDAVTarget() -> URL? {
+        guard let base = URL(string: webdavURL.trimmingCharacters(in: .whitespacesAndNewlines)) else { return nil }
+        return base.hasDirectoryPath ? base.appendingPathComponent(BackupService.fileExtension)
+                                     : base.deletingLastPathComponent().appendingPathComponent(BackupService.fileExtension)
+    }
+
+    private func uploadWebDAV() {
+        guard let url = webDAVTarget() else { M.showToast("WebDAV 地址无效", kind: .error); return }
+        do {
+            let data = try BackupService.encode(makeBundle())
+            let req = try BackupService.webDAVRequest(url: url, method: "PUT", username: webdavUser,
+                                                      password: webdavPassword, body: data)
+            webdavBusy = true
+            Task {
+                defer { Task { @MainActor in webdavBusy = false } }
+                do {
+                    let (_, resp) = try await URLSession(configuration: .ephemeral).data(for: req)
+                    if let h = resp as? HTTPURLResponse, !(200..<300).contains(h.statusCode) {
+                        throw BackupError.http(h.statusCode)
+                    }
+                    await MainActor.run { M.showToast("WebDAV 备份已上传", kind: .ok) }
+                } catch {
+                    await MainActor.run { M.showToast("WebDAV 上传失败：\(error.localizedDescription)", kind: .error) }
+                }
+            }
+        } catch {
+            M.showToast("WebDAV 配置错误：\(error.localizedDescription)", kind: .error)
+        }
+    }
+
+    private func downloadWebDAV() {
+        guard let url = webDAVTarget() else { M.showToast("WebDAV 地址无效", kind: .error); return }
+        do {
+            let req = try BackupService.webDAVRequest(url: url, method: "GET", username: webdavUser,
+                                                      password: webdavPassword)
+            webdavBusy = true
+            Task {
+                defer { Task { @MainActor in webdavBusy = false } }
+                do {
+                    let (data, resp) = try await URLSession(configuration: .ephemeral).data(for: req)
+                    if let h = resp as? HTTPURLResponse, !(200..<300).contains(h.statusCode) {
+                        throw BackupError.http(h.statusCode)
+                    }
+                    let bundle = try BackupService.decode(data)
+                    await MainActor.run { pendingRestore = PendingBackup(bundle: bundle) }
+                } catch {
+                    await MainActor.run { M.showToast("WebDAV 下载失败：\(error.localizedDescription)", kind: .error) }
+                }
+            }
+        } catch {
+            M.showToast("WebDAV 配置错误：\(error.localizedDescription)", kind: .error)
+        }
+    }
+}
+
+struct BackupPreviewSheet: View {
+    let bundle: BackupBundle
+    let onCancel: () -> Void
+    let onConfirm: () -> Void
+
+    var body: some View {
+        let p = BackupService.preview(of: bundle)
+        VStack(alignment: .leading, spacing: DS.Spacing.l) {
+            Text("恢复备份预览").font(.dsCardLabel)
+            VStack(alignment: .leading, spacing: DS.Spacing.s) {
+                previewRow("创建时间", p.createdAt.formatted(date: .abbreviated, time: .shortened))
+                previewRow("应用版本", p.appVersion)
+                previewRow("配置数量", "\(p.profileCount)")
+                previewRow("当前配置", p.activeProfileName ?? "—")
+                previewRow("运行配置", fmtBytes(Double(p.runningConfigBytes)))
+                previewRow("偏好项", "\(p.preferenceCount)")
+                previewRow("覆盖层", p.hasOverrides ? "包含" : "无")
+            }
+            Text("确认后会先快照当前 profiles 与 manifest，再覆盖本地配置并重载内核。")
+                .font(.dsBody).foregroundColor(.secondary)
+            HStack {
+                Spacer()
+                Button("取消", action: onCancel).dsButton()
+                Button("确认恢复", action: onConfirm).dsButton(.prominent)
+            }
+        }
+        .padding(DS.Spacing.xl)
+        .frame(width: 420)
+    }
+
+    private func previewRow(_ label: String, _ value: String) -> some View {
+        HStack {
+            Text(label).font(.dsBody).foregroundColor(.secondary)
+            Spacer()
+            Text(value).font(.dsMono)
         }
     }
 }

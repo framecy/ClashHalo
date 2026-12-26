@@ -174,10 +174,148 @@ public enum YamlScalar {
             || s.contains(": ")
             || s.contains(" #")
             || s.hasSuffix(":")
+            // A comma/bracket/brace anywhere inside a plain scalar is either a
+            // flow separator or an indicator; quoting is the only safe round-trip.
+            || s.contains(where: { ",[]{}".contains($0) })
+            || s.contains("\n") || s.contains("\r")
+            || s != s.trimmingCharacters(in: .whitespacesAndNewlines)
         guard needsQuote else { return s }
         let escaped = s
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "\n", with: "\\n")
+            .replacingOccurrences(of: "\r", with: "\\r")
+            .replacingOccurrences(of: "\t", with: "\\t")
         return "\"\(escaped)\""
+    }
+
+    // MARK: - Pure config block rendering (shared with EngineControl)
+
+    /// Render one YAML value without losing Double precision or unquoting a
+    /// nested array element that contains YAML syntax.
+    public static func renderValue(_ value: Any) -> String {
+        if let b = value as? Bool { return b ? "true" : "false" }
+        if let i = value as? Int { return "\(i)" }
+        if let d = value as? Double {
+            guard d.isFinite else { return "\"\(d)\"" }
+            return String(d)
+        }
+        if let s = value as? String { return quoteIfNeeded(s) }
+        if let arr = value as? [Any] {
+            return "[" + arr.map { renderValue($0) }.joined(separator: ", ") + "]"
+        }
+        if let dict = value as? [String: Any] {
+            let pairs = dict.keys.sorted().map { key in
+                "\(quoteIfNeeded(key)): \(renderValue(dict[key]!))"
+            }
+            return "{" + pairs.joined(separator: ", ") + "}"
+        }
+        return "\(value)"
+    }
+
+    private static func leadingIndent(_ line: String) -> Int {
+        line.prefix(while: { $0 == " " || $0 == "\t" }).count
+    }
+
+    private static func isTopLevelKey(_ line: String, _ key: String) -> Bool {
+        guard !line.hasPrefix(" "), !line.hasPrefix("\t") else { return false }
+        return line == "\(key):" || line.hasPrefix("\(key): ") || line.hasPrefix("\(key):\t")
+    }
+
+    /// Apply top-level scalars / one-level nested mappings to YAML text. All
+    /// unknown lines, anchors, flow syntax and block scalars are left verbatim.
+    public static func applyingScalars(_ kv: [String: Any], to text: String) -> String {
+        var lines = text.components(separatedBy: "\n")
+        for (key, value) in kv {
+            if let nested = value as? [String: Any] {
+                applyingNestedScalars(parent: key, kv: nested, in: &lines)
+                continue
+            }
+            let val = renderValue(value)
+            var found = false
+            for i in lines.indices where isTopLevelKey(lines[i], key) {
+                lines[i] = "\(key): \(val)"
+                found = true
+                break
+            }
+            if !found { lines.insert("\(key): \(val)", at: 0) }
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// Replace/insert keys strictly at the direct-child indentation level of
+    /// `parent`. A same-named deeper key (e.g. under `dns.fallback`) must not be
+    /// mistaken for `dns.fake-ip-filter`.
+    public static func applyingNestedScalars(parent: String, kv: [String: Any], in lines: inout [String]) {
+        var parentIdx = -1
+        for i in lines.indices where isTopLevelKey(lines[i], parent) {
+            parentIdx = i
+            break
+        }
+
+        if parentIdx == -1 {
+            var block = ["\(parent):"]
+            for (k, v) in kv { block.append("  \(k): \(renderValue(v))") }
+            lines.insert(contentsOf: block, at: 0)
+            return
+        }
+
+        let parentIndent = leadingIndent(lines[parentIdx])
+        var childIndent: Int? = nil
+        var i = parentIdx + 1
+        while i < lines.count {
+            let line = lines[i]
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty || trimmed.hasPrefix("#") { i += 1; continue }
+            let indent = leadingIndent(line)
+            if indent <= parentIndent { break }
+            if childIndent == nil { childIndent = indent }
+            i += 1
+        }
+        let indent = childIndent ?? (parentIndent + 2)
+        let prefix = String(repeating: " ", count: indent)
+
+        for (k, v) in kv {
+            let val = renderValue(v)
+            var foundIdx: Int? = nil
+            var idx = parentIdx + 1
+            while idx < lines.count {
+                let line = lines[idx]
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.isEmpty || trimmed.hasPrefix("#") { idx += 1; continue }
+                if leadingIndent(line) <= parentIndent { break }
+                if leadingIndent(line) == indent {
+                    if trimmed == "\(k):" || trimmed.hasPrefix("\(k): ") || trimmed.hasPrefix("\(k):\t") {
+                        foundIdx = idx
+                        break
+                    }
+                }
+                idx += 1
+            }
+            if let foundIdx {
+                // Replace the whole value node, including a block sequence or
+                // nested mapping under the old key. Leaving those children in
+                // place after writing a flow array produces invalid YAML.
+                var childEnd = foundIdx + 1
+                while childEnd < lines.count {
+                    let line = lines[childEnd]
+                    let trimmed = line.trimmingCharacters(in: .whitespaces)
+                    if trimmed.isEmpty || trimmed.hasPrefix("#") { childEnd += 1; continue }
+                    if leadingIndent(line) <= indent { break }
+                    childEnd += 1
+                }
+                lines.replaceSubrange(foundIdx..<childEnd, with: ["\(prefix)\(k): \(val)"])
+            } else {
+                var insertAt = parentIdx + 1
+                while insertAt < lines.count {
+                    let line = lines[insertAt]
+                    let trimmed = line.trimmingCharacters(in: .whitespaces)
+                    if trimmed.isEmpty || trimmed.hasPrefix("#") { insertAt += 1; continue }
+                    if leadingIndent(line) <= parentIndent { break }
+                    insertAt += 1
+                }
+                lines.insert("\(prefix)\(k): \(val)", at: insertAt)
+            }
+        }
     }
 }

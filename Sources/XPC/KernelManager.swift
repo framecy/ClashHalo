@@ -16,11 +16,28 @@ final class KernelManager: ObservableObject {
     @Published var installedTags: [String] = []
     @Published var note = ""
     @Published var builtinVersion = ""   // version of the bundled kernel, if any
+    /// A custom/imported kernel waiting for explicit user confirmation before
+    /// it may be enabled. Official kernels never enter this state.
+    @Published var pendingCustomTrust: CustomKernelTrust?
+    /// Last integrity outcome shown in the kernel management card.
+    @Published var lastIntegrityStatus = ""
+    @Published var lastKernelSource = ""
+
+    struct CustomKernelTrust: Identifiable, Equatable {
+        let id = UUID()
+        let sha256: String
+        let version: String
+        let source: String
+        let slot: String
+        let displayTag: String
+    }
 
     @AppStorage("kernel.stable.tag") var installedStableTag = ""
     @AppStorage("kernel.alpha.date") var installedAlphaDate = ""
     private var tempPublishDate = ""
     private var tempTagName = ""
+    private var tempAssetDigest = ""
+    @AppStorage("kernel.trustedCustomHashes") private var trustedCustomHashesJSON = ""
 
     private let dir = NSHomeDirectory() + "/Library/Application Support/ClashHalo/kernels"
     private var binPath: String { NSHomeDirectory() + "/Library/Application Support/ClashHalo/bin/mihomo" }
@@ -58,6 +75,114 @@ final class KernelManager: ObservableObject {
         if let u = Bundle.main.url(forResource: "mihomo", withExtension: nil) { return u }
         let macOS = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/mihomo")
         return FileManager.default.fileExists(atPath: macOS.path) ? macOS : nil
+    }
+
+    private var bundledManifestEntries: [KernelTrust.Entry] {
+        if let url = Bundle.main.url(forResource: "kernel-manifest", withExtension: "json"),
+           let data = try? Data(contentsOf: url),
+           let entries = try? JSONDecoder().decode([KernelTrust.Entry].self, from: data),
+           !entries.isEmpty {
+            return entries
+        }
+        // Plain Xcode Debug builds do not run build-debug.sh. The bundled
+        // binary is sealed by the app signature, so its own hash is a safe
+        // fallback for the built-in slot.
+        guard let bundled = bundledMihomoURL,
+              let hash = KernelTrust.sha256(ofFileAt: bundled.path) else { return [] }
+        let version = Self.readVersion(at: bundled.path) ?? ""
+        return [KernelTrust.Entry(sha256: hash, version: version, source: "bundled", trustedAt: nil)]
+    }
+
+    private var trustedCustomHashes: Set<String> {
+        guard let data = trustedCustomHashesJSON.data(using: .utf8),
+              let list = try? JSONDecoder().decode([String].self, from: data) else { return [] }
+        return Set(list.compactMap { KernelTrust.normalizeSHA256($0) })
+    }
+
+    private func markCustomHashTrusted(_ hash: String) {
+        guard let normalized = KernelTrust.normalizeSHA256(hash) else { return }
+        var set = trustedCustomHashes
+        set.insert(normalized)
+        if let data = try? JSONEncoder().encode(Array(set).sorted()),
+           let text = String(data: data, encoding: .utf8) {
+            trustedCustomHashesJSON = text
+        }
+    }
+
+    private func officialEntries() -> [KernelTrust.Entry] {
+        bundledManifestEntries + KernelTrust.readEntries(at: KernelTrust.officialManifestPath)
+    }
+
+    private func customEntries() -> [KernelTrust.Entry] {
+        KernelTrust.readEntries(at: KernelTrust.customTrustPath)
+    }
+
+    /// Verify that a staged binary is allowed to run. Official hashes must be
+    /// present in the bundled manifest or the root-owned official manifest;
+    /// custom hashes need an explicit confirmation (and, when the Helper is
+    /// installed, a root-owned custom trust record).
+    private func ensureKernelTrustedForActivation(stagedPath: String, displayTag: String,
+                                                  slot: String, source: String) async -> Bool {
+        let computedHash = await Task.detached(priority: .userInitiated) {
+            KernelTrust.sha256(ofFileAt: stagedPath)
+        }.value
+        guard let hash = computedHash else {
+            await MainActor.run { self.note = "无法计算内核 SHA-256，已拒绝启用" }
+            return false
+        }
+        let official = officialEntries()
+        if KernelTrust.isTrusted(hash: hash, in: official) {
+            // Bundled kernels are safe to register on demand: their hash came
+            // from the app bundle, not from a user-writable metadata file.
+            if XPCManager.shared.checkStatus() == .enabled,
+               !KernelTrust.isTrusted(hash: hash, in: KernelTrust.readEntries(at: KernelTrust.officialManifestPath)) {
+                let version = (await Task.detached(priority: .utility) { Self.readVersion(at: stagedPath) }.value) ?? ""
+                let ok = await XPCManager.shared.callRegisterKernelHash(
+                    sha256: hash, version: version, source: "bundled", custom: false)
+                if ok != true {
+                    await MainActor.run {
+                        self.note = "无法向 Helper 登记官方内核哈希，已拒绝 root 启动"
+                        AppModel.shared.logKernel("内核信任登记失败：官方 \(hash)")
+                    }
+                    return false
+                }
+            }
+            await MainActor.run {
+                self.lastIntegrityStatus = "官方校验通过"
+                self.lastKernelSource = source.isEmpty ? "官方" : source
+            }
+            return true
+        }
+
+        if KernelTrust.isTrusted(hash: hash, in: customEntries())
+            || trustedCustomHashes.contains(hash) {
+            // If the Helper is installed, root execution requires the root-owned
+            // record; a local-only confirmation is not enough for that path.
+            if XPCManager.shared.checkStatus() == .enabled,
+               !KernelTrust.isTrusted(hash: hash, in: customEntries()) {
+                let version = (await Task.detached(priority: .utility) { Self.readVersion(at: stagedPath) }.value) ?? ""
+                await MainActor.run {
+                    self.note = "自定义内核尚未在 Helper 中登记信任，请重新确认"
+                    self.pendingCustomTrust = CustomKernelTrust(
+                        sha256: hash, version: version,
+                        source: source, slot: slot, displayTag: displayTag)
+                }
+                return false
+            }
+            await MainActor.run {
+                self.lastIntegrityStatus = "自定义（未经官方校验）"
+                self.lastKernelSource = source.isEmpty ? "自定义" : source
+            }
+            return true
+        }
+
+        let version = (await Task.detached(priority: .utility) { Self.readVersion(at: stagedPath) }.value) ?? ""
+        await MainActor.run {
+            self.pendingCustomTrust = CustomKernelTrust(
+                sha256: hash, version: version, source: source, slot: slot, displayTag: displayTag)
+            self.note = "该内核不在官方校验清单中，请先确认信任"
+        }
+        return false
     }
 
     /// Read the bundled kernel version (mihomo -v) for display, off the main thread.
@@ -108,6 +233,36 @@ final class KernelManager: ObservableObject {
         return s
     }
 
+    /// Explicit user confirmation for a custom/imported kernel. Records the
+    /// hash locally and, when the Helper is installed, in its root-owned trust
+    /// store so the Helper can allow a root start later.
+    @discardableResult
+    func confirmPendingCustomKernelTrust() async -> Bool {
+        guard let pending = pendingCustomTrust else { return true }
+        if XPCManager.shared.checkStatus() == .enabled {
+            let ok = await XPCManager.shared.callRegisterKernelHash(
+                sha256: pending.sha256, version: pending.version,
+                source: pending.source, custom: true)
+            guard ok == true else {
+                await MainActor.run {
+                    self.note = "无法在 Helper 中登记自定义内核信任"
+                }
+                return false
+            }
+        }
+        markCustomHashTrusted(pending.sha256)
+        await MainActor.run {
+            self.pendingCustomTrust = nil
+            self.lastIntegrityStatus = "自定义（已确认信任）"
+            self.lastKernelSource = pending.source
+            self.note = "已确认信任自定义内核 \(pending.version)，可点击启用"
+        }
+        await MainActor.run {
+            AppModel.shared.logKernel("自定义内核信任已确认：\(pending.sha256) (\(pending.version)) from \(pending.source)")
+        }
+        return true
+    }
+
     /// Switch the active kernel to the bundled one (copy from app → bin) + restart.
     /// Returns true if the new kernel is reachable after the swap.
     @discardableResult
@@ -138,6 +293,13 @@ final class KernelManager: ObservableObject {
                 self.note = "切换失败：无法复制内置内核"
                 AppModel.shared.logKernel("内核切换失败：无法复制内置内核到暂存路径")
             }
+            return false
+        }
+
+        guard await ensureKernelTrustedForActivation(
+            stagedPath: staged, displayTag: "内置", slot: "builtin", source: "内置"
+        ) else {
+            try? fm.removeItem(atPath: staged)
             return false
         }
 
@@ -184,6 +346,13 @@ final class KernelManager: ObservableObject {
                 self.note = "启用失败：无法复制内核文件"
                 AppModel.shared.logKernel("内核切换失败：无法复制 \(tag) 槽位内核到暂存路径")
             }
+            return false
+        }
+
+        guard await ensureKernelTrustedForActivation(
+            stagedPath: staged, displayTag: tag, slot: slotName, source: "已下载 \(tag)"
+        ) else {
+            try? fm.removeItem(atPath: staged)
             return false
         }
 
@@ -497,7 +666,7 @@ final class KernelManager: ObservableObject {
             }
         }
 
-        struct Asset: Decodable { let name: String; let browser_download_url: String }
+        struct Asset: Decodable { let name: String; let browser_download_url: String; let digest: String? }
         struct Release: Decodable {
             let tag_name: String
             let published_at: String
@@ -514,11 +683,19 @@ final class KernelManager: ObservableObject {
         let customSource = await MainActor.run {
             self.customDownloadURL.trimmingCharacters(in: .whitespacesAndNewlines)
         }
+        if customSource.lowercased().hasPrefix("http://") {
+            await MainActor.run {
+                self.note = "自定义下载源必须使用 HTTPS（已拒绝 http://）"
+                self.tempAssetDigest = ""
+            }
+            return
+        }
 
         await MainActor.run {
             self.latestTag = r.tag_name
             self.tempPublishDate = r.published_at
             self.tempTagName = Self.normalizeVersion(r.tag_name)
+            self.tempAssetDigest = arm64Asset?.digest ?? ""
             // 不再因为「已是最新」或「slot 已有新版本」而清空 assetURL ——
             // 那会让「下载内核」按钮直接消失，看起来就像下载失败。
             self.assetURL = customSource.isEmpty ? (arm64Asset?.browser_download_url ?? "") : customSource
@@ -597,6 +774,12 @@ final class KernelManager: ObservableObject {
     func download() async -> String? {
         let custom = Self.cleanCustomURL(customDownloadURL)
         let useCustom = !custom.isEmpty
+        if !useCustom, !customDownloadURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            await MainActor.run {
+                self.note = "自定义下载源必须使用 HTTPS（已拒绝非 HTTPS 地址）"
+            }
+            return nil
+        }
         guard let url = URL(string: useCustom ? custom : assetURL),
               useCustom || !latestTag.isEmpty else {
             await MainActor.run { self.note = "请先检查更新，或填写自定义下载源" }
@@ -657,8 +840,7 @@ final class KernelManager: ObservableObject {
         }
         try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: staged)
 
-        // GitHub release 不提供 .sha256 资产，旧的 sha256 校验永远走降级分支。
-        // 改用「大小 + Mach-O arm64 + mihomo -v 可读 + 版本匹配」的真实校验。
+        var validatedVersion = ""
         switch await Self.validateKernelBinary(at: staged, expectedVersion: useCustom ? nil : tempTagName) {
         case let .invalid(reason):
             await MainActor.run {
@@ -668,9 +850,63 @@ final class KernelManager: ObservableObject {
             }
             return nil
         case let .valid(version):
+            validatedVersion = version
             await MainActor.run {
                 AppModel.shared.logKernel("内核下载校验通过：\(version)（arm64）")
                 if tempTagName.isEmpty { tempTagName = version }
+            }
+        }
+
+        let computedStagedHash = await Task.detached(priority: .userInitiated) {
+            KernelTrust.sha256(ofFileAt: staged)
+        }.value
+        guard let stagedHash = computedStagedHash else {
+            await MainActor.run { self.note = "内核校验失败：无法计算 SHA-256" }
+            return nil
+        }
+
+        var customTrust: CustomKernelTrust?
+        if useCustom {
+            customTrust = CustomKernelTrust(
+                sha256: stagedHash, version: validatedVersion,
+                source: custom, slot: channel == "alpha" ? "alpha" : "stable",
+                displayTag: channel == "alpha" ? "Alpha" : "正式版")
+            await MainActor.run {
+                self.lastIntegrityStatus = "自定义（未经官方校验）"
+                self.lastKernelSource = custom
+                AppModel.shared.logKernel("自定义内核 SHA-256：\(stagedHash)，等待用户确认信任")
+            }
+        } else {
+            guard let expected = KernelTrust.normalizeSHA256(tempAssetDigest) else {
+                await MainActor.run {
+                    self.note = "官方 Release 未提供 SHA-256 校验值，已拒绝下载"
+                    self.progress = 0
+                    AppModel.shared.logKernel("官方内核校验失败：Release 资产缺少 digest，已丢弃")
+                }
+                return nil
+            }
+            guard stagedHash == expected else {
+                await MainActor.run {
+                    self.note = "内核校验失败：SHA-256 与官方 Release 不一致"
+                    self.progress = 0
+                    AppModel.shared.logKernel("官方内核校验失败：期望 \(expected)，实际 \(stagedHash)")
+                }
+                return nil
+            }
+            let source = "github:\(latestTag)"
+            if XPCManager.shared.checkStatus() == .enabled {
+                let registered = await XPCManager.shared.callRegisterKernelHash(
+                    sha256: stagedHash, version: validatedVersion, source: source, custom: false)
+                if registered != true {
+                    await MainActor.run {
+                        AppModel.shared.logKernel("官方内核哈希登记失败：\(stagedHash)，root 启动前需重新登记")
+                    }
+                }
+            }
+            await MainActor.run {
+                self.lastIntegrityStatus = "官方校验通过"
+                self.lastKernelSource = source
+                AppModel.shared.logKernel("官方内核 SHA-256 校验通过：\(stagedHash)")
             }
         }
 
@@ -698,11 +934,16 @@ final class KernelManager: ObservableObject {
                 installedAlphaDate = tempPublishDate
             }
             scanInstalled()
+            if let customTrust {
+                self.pendingCustomTrust = customTrust
+            }
         }
         let tag = channel == "alpha" ? "Alpha" : "正式版"
         await MainActor.run {
             self.progress = 1
-            self.note = "已下载 \(tag) \(self.tempTagName)，点下方「启用」切换"
+            self.note = customTrust == nil
+                ? "已下载 \(tag) \(self.tempTagName)，点下方「启用」切换"
+                : "已下载自定义内核 \(tag) \(self.tempTagName)，请先确认信任后再启用"
         }
         return tag
     }
@@ -758,6 +999,14 @@ final class KernelManager: ObservableObject {
             }
         }
 
+        let computedImportedHash = await Task.detached(priority: .userInitiated) {
+            KernelTrust.sha256(ofFileAt: staged)
+        }.value
+        guard let importedHash = computedImportedHash else {
+            await MainActor.run { self.note = "导入失败：无法计算 SHA-256" }
+            return nil
+        }
+
         let slotName = channel == "alpha" ? "alpha" : "stable"
         let tagDir = dir + "/\(slotName)"
         let out = tagDir + "/mihomo"
@@ -778,7 +1027,13 @@ final class KernelManager: ObservableObject {
                 installedAlphaDate = ISO8601DateFormatter().string(from: Date())
             }
             scanInstalled()
-            note = "已导入 \(channel == "alpha" ? "Alpha" : "正式版") \(tempTagName)，点下方「启用」切换"
+            let displayTag = channel == "alpha" ? "Alpha" : "正式版"
+            self.pendingCustomTrust = CustomKernelTrust(
+                sha256: importedHash, version: tempTagName,
+                source: url.path, slot: slotName, displayTag: displayTag)
+            self.lastIntegrityStatus = "自定义（未经官方校验）"
+            self.lastKernelSource = url.lastPathComponent
+            note = "已导入 \(displayTag) \(tempTagName)，请先确认信任后再启用"
         }
         return channel == "alpha" ? "Alpha" : "正式版"
     }
@@ -787,7 +1042,9 @@ final class KernelManager: ObservableObject {
 
     private static func cleanCustomURL(_ raw: String) -> String {
         let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        return s.hasPrefix("http://") || s.hasPrefix("https://") ? s : ""
+        guard s.lowercased().hasPrefix("https://"), let url = URL(string: s),
+              url.scheme?.lowercased() == "https", url.host != nil else { return "" }
+        return s
     }
 
     private enum DownloadError: LocalizedError {

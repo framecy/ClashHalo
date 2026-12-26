@@ -208,6 +208,53 @@ struct YAMLPreview: Equatable {
     }
 
     func content(_ id: String) -> String { (try? String(contentsOfFile: path(id), encoding: .utf8)) ?? "" }
+
+    /// Restore a portable backup into the local store. The current manifest and
+    /// profile files are snapshotted first; the caller is responsible for
+    /// reloading the kernel and applying preferences after a successful return.
+    @discardableResult
+    func restoreBackup(_ bundle: BackupBundle) -> Bool {
+        guard bundle.schemaVersion <= BackupBundle.currentSchema else { return false }
+        let stamp = Int(Date().timeIntervalSince1970)
+        let rollbackDir = dir + "/pre-restore-\(stamp)"
+        try? fm.createDirectory(atPath: rollbackDir, withIntermediateDirectories: true,
+                                attributes: [.posixPermissions: 0o700])
+        if fm.fileExists(atPath: manifestPath) {
+            try? fm.copyItem(atPath: manifestPath, toPath: rollbackDir + "/manifest.json")
+        }
+        for p in profiles {
+            let src = path(p.id)
+            if fm.fileExists(atPath: src) {
+                try? fm.copyItem(atPath: src, toPath: rollbackDir + "/\(p.id).yaml")
+            }
+        }
+
+        for p in bundle.profiles {
+            guard writeProfileFile(p.id, p.content) else { return false }
+        }
+
+        let restored: [Profile] = bundle.profiles.map { p in
+            Profile(id: p.id, name: p.name, source: p.source, url: p.url,
+                    importedAt: p.importedAt, updatedAt: p.updatedAt,
+                    isApplied: p.isApplied, appliedHash: p.appliedHash)
+        }
+        profiles = restored
+        activeID = restored.contains(where: { $0.id == bundle.activeProfileID })
+            ? bundle.activeProfileID
+            : (restored.first?.id ?? "")
+        wiped = false
+        guard save() else { return false }
+
+        if let running = bundle.runningConfig, !running.isEmpty {
+            do {
+                try running.write(toFile: configPath, atomically: true, encoding: .utf8)
+                try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: configPath)
+            } catch {
+                return false
+            }
+        }
+        return true
+    }
     @discardableResult
     func saveContent(_ id: String, _ text: String) -> Bool {
         guard !providerMutationInFlight, writeProfileFile(id, text) else { return false }

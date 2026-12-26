@@ -18,6 +18,12 @@ import ServiceManagement
 /// something here only if it updates on the order of once a second *and* is
 /// consumed by a small, self-contained piece of UI; anything the app's own logic
 /// branches on belongs on `AppModel`, where observers expect to be woken.
+struct TrafficSample: Equatable {
+    let at: Date
+    let up: Double
+    let down: Double
+}
+
 @MainActor final class LiveMetrics: ObservableObject {
     /// Kernel resident size, bytes — the same number `ps -o rss` reports.
     ///
@@ -32,6 +38,23 @@ import ServiceManagement
     @Published var curUp: Int64 = 0
     @Published var downSeries: [Double] = Array(repeating: 0, count: 120)
     @Published var upSeries: [Double] = Array(repeating: 0, count: 120)
+    /// Timestamped ring buffer kept even while the dashboard/menu bar are
+    /// hidden. `downSeries`/`upSeries` remain the published visible window.
+    private(set) var ring: [TrafficSample] = []
+    private let ringCapacity = 600
+    private var lastRecordedAt = Date.distantPast
+
+    func recordTraffic(up: Double, down: Double, at: Date = Date(), minInterval: TimeInterval = 1.0) {
+        guard at.timeIntervalSince(lastRecordedAt) >= minInterval else { return }
+        lastRecordedAt = at
+        ring.append(TrafficSample(at: at, up: up, down: down))
+        if ring.count > ringCapacity { ring.removeFirst(ring.count - ringCapacity) }
+    }
+
+    func samples(in window: TimeInterval, now: Date = Date()) -> [TrafficSample] {
+        let cutoff = now.addingTimeInterval(-window)
+        return ring.filter { $0.at >= cutoff }
+    }
 }
 
 /// Structured coverage view of the system proxy (P1 状态模型).
@@ -125,6 +148,8 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
             reconcileActiveStreams()
         }
     }
+    /// Command palette visibility (⌘K). Driven from the app menu and ContentView.
+    @Published var commandPaletteVisible = false
     @Published var isMainWindowVisible = false {
         didSet {
             guard isMainWindowVisible != oldValue else { return }
@@ -776,7 +801,9 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
 
     // Dashboard session aggregates
     @Published var closedConns = 0
+    var lastUpTotal: Int64 = 0
     var lastDownTotal: Int64 = 0
+    var hasTrafficBaseline = false
     var lastCacheFlush = Date.distantPast
     /// Per-connection silence tracking that decides which kernel connections
     /// are corpses rather than idle sockets, plus the give-up/re-arm bookkeeping

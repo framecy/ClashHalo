@@ -1,5 +1,6 @@
 import Foundation
 import ServiceManagement
+import Security
 
 /// Ensures a CheckedContinuation is resumed exactly once across the
 /// reply / error / timeout race in `verifyConnectivity`.
@@ -298,6 +299,32 @@ public class XPCManager {
         }
     }
 
+    /// Register a verified kernel hash with the Helper's root-owned trust
+    /// store. Returns nil when the Helper is unreachable or too old to support
+    /// the call; callers must treat nil as "not registered" before root start.
+    public func callRegisterKernelHash(sha256: String, version: String, source: String,
+                                       custom: Bool, timeout: TimeInterval = 6.0) async -> Bool? {
+        guard checkStatus() == .enabled else { return nil }
+        let conn = NSXPCConnection(machServiceName: "com.clashhalo.helper", options: .privileged)
+        conn.remoteObjectInterface = NSXPCInterface(with: HelperProtocol.self)
+        conn.resume()
+        return await withCheckedContinuation { (cont: CheckedContinuation<Bool?, Never>) in
+            let lock = NSLock(); var done = false
+            let finish: (Bool?) -> Void = { v in
+                lock.lock(); defer { lock.unlock() }
+                if !done { done = true; cont.resume(returning: v); conn.invalidate() }
+            }
+            guard let proxy = conn.remoteObjectProxyWithErrorHandler({ [weak self] error in
+                self?.onLog?("registerKernelHash XPC 错误: \(error.localizedDescription)")
+                finish(nil)
+            }) as? HelperProtocol else { finish(nil); return }
+            proxy.registerKernelHash(sha256, version: version, source: source, custom: custom) { ok in
+                finish(ok)
+            }
+            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { finish(nil) }
+        }
+    }
+
     /// Stop root-owned mihomo via a *fresh* helper connection with a hard timeout.
     /// The previous path used the cached `helper()` proxy with an unbounded
     /// continuation — if Helper's stopMihomo blocked (Thread.sleep up to 1.5s
@@ -374,6 +401,56 @@ public class XPCManager {
         "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
+    /// Team ID of the running app's code signature, when it has one. Ad-hoc
+    /// local builds return nil and keep the identifier-only dev requirement.
+    private static func currentTeamID() -> String? {
+        var code: SecCode?
+        guard SecCodeCopySelf([], &code) == errSecSuccess, let code else { return nil }
+        var staticCode: SecStaticCode?
+        guard SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess,
+              let staticCode else { return nil }
+        var info: CFDictionary?
+        let flags = SecCSFlags(rawValue: kSecCSSigningInformation)
+        guard SecCodeCopySigningInformation(staticCode, flags, &info) == errSecSuccess,
+              let dict = info as? [String: Any],
+              let team = dict[kSecCodeInfoTeamIdentifier as String] as? String,
+              !team.isEmpty else { return nil }
+        return team
+    }
+
+    /// JSON manifest for the bundled official kernel. Build scripts may embed
+    /// `kernel-manifest.json`; when absent (plain Debug builds), derive the same
+    /// entry from the bundled binary so Helper can still verify root starts.
+    private static func officialKernelManifestJSON() -> String? {
+        if let url = Bundle.main.url(forResource: "kernel-manifest", withExtension: "json"),
+           let data = try? Data(contentsOf: url),
+           let entries = try? JSONDecoder().decode([KernelTrust.Entry].self, from: data),
+           !entries.isEmpty,
+           let encoded = try? JSONEncoder().encode(entries),
+           let text = String(data: encoded, encoding: .utf8) {
+            return text
+        }
+        let bundled = Bundle.main.bundlePath + "/Contents/MacOS/mihomo"
+        guard let hash = KernelTrust.sha256(ofFileAt: bundled) else { return nil }
+        var version = ""
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: bundled)
+        p.arguments = ["-v"]
+        let pipe = Pipe()
+        p.standardOutput = pipe; p.standardError = pipe
+        if (try? p.run()) != nil {
+            p.waitUntilExit()
+            let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            if let r = out.range(of: "v?[0-9]+\\.[0-9]+\\.[0-9]+", options: .regularExpression) {
+                version = String(out[r])
+            }
+        }
+        let entry = KernelTrust.Entry(sha256: hash, version: version, source: "bundled", trustedAt: nil)
+        guard let encoded = try? JSONEncoder().encode([entry]),
+              let text = String(data: encoded, encoding: .utf8) else { return nil }
+        return text
+    }
+
     /// Install / replace the privileged helper LaunchDaemon.
     /// - Parameter prompt: Optional explanation shown before the admin password sheet.
     public func installDaemon(prompt: PrivilegedPromptContent? = nil) async -> Bool {
@@ -394,6 +471,22 @@ public class XPCManager {
             return false
         }
 
+        let teamID = Self.currentTeamID()
+        let requirement = helperClientRequirement(teamID: teamID)
+        let environmentBlock: String = teamID.map { team in
+            "<key>EnvironmentVariables</key><dict><key>\(kClashHaloTeamIDEnvKey)</key><string>\(team)</string></dict>"
+        } ?? ""
+        let manifestJSON = Self.officialKernelManifestJSON()
+        let manifestBlock: String = manifestJSON.map { json in
+            """
+            cat > /Library/PrivilegedHelperTools/com.clashhalo.kernel-manifest.json <<'MANIFEST'
+            \(json)
+            MANIFEST
+            chown root:wheel /Library/PrivilegedHelperTools/com.clashhalo.kernel-manifest.json
+            chmod 644 /Library/PrivilegedHelperTools/com.clashhalo.kernel-manifest.json
+            """
+        } ?? ""
+
         let plistContent = """
         <?xml version="1.0" encoding="UTF-8"?>
         <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -402,7 +495,8 @@ public class XPCManager {
             <key>Label</key><string>com.clashhalo.helper</string>
             <key>MachServices</key><dict><key>com.clashhalo.helper</key><true/></dict>
             <key>ProgramArguments</key><array><string>\(helperDst)</string></array>
-            <key>SMAuthorizedClients</key><array><string>identifier "com.clashhalo.app"</string></array>
+            <key>SMAuthorizedClients</key><array><string>\(requirement)</string></array>
+            \(environmentBlock)
             <key>KeepAlive</key><true/>
             <key>RunAtLoad</key><true/>
             <key>StandardOutPath</key><string>/Library/Logs/ClashHalo/helper.out.log</string>
@@ -441,6 +535,7 @@ public class XPCManager {
         xattr -cr \(Self.shellQuote(plistDst + ".new")) 2>/dev/null || true
         chown root:wheel \(Self.shellQuote(plistDst + ".new"))
         chmod 644 \(Self.shellQuote(plistDst + ".new"))
+        \(manifestBlock)
         launchctl bootout system \(Self.shellQuote(legacyPlistDst)) 2>/dev/null || true
         rm -f \(Self.shellQuote(legacyPlistDst)) \(Self.shellQuote(legacyHelperDst))
         launchctl bootout system \(Self.shellQuote(plistDst)) 2>/dev/null || true

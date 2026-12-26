@@ -5,7 +5,9 @@ import SwiftUI
 struct DnsPage: View {
     @EnvironmentObject var M: AppModel
     @State private var query = ""
+    @State private var queryType = "A"
     @State private var result = ""
+    @State private var elapsedMs: Int? = nil
     @State private var resolving = false
 
     var body: some View {
@@ -30,6 +32,16 @@ struct DnsPage: View {
 
                     Card(title: "DNS 解析测试", icon: "magnifyingglass") {
                         VStack(alignment: .leading, spacing: DS.Spacing.s) {
+                            let dnsConfig = (M.configs["dns"] as? [String: Any]) ?? [:]
+                            if let fakeRange = dnsConfig["fake-ip-range"] as? String, !fakeRange.isEmpty {
+                                Text("Fake-IP 段：\(fakeRange)")
+                                    .font(.dsMono).foregroundColor(.secondary)
+                            }
+                            DSSegmentedControl(selection: $queryType, choices: [
+                                DSChoice("A", "A"), DSChoice("AAAA", "AAAA"), DSChoice("CNAME", "CNAME"),
+                                DSChoice("TXT", "TXT"), DSChoice("HTTPS", "HTTPS")
+                            ])
+                            .frame(maxWidth: 360)
                             HStack(spacing: DS.Spacing.s) {
                                 TextField("输入域名，如 google.com", text: $query)
                                     .inputStyle()
@@ -41,9 +53,13 @@ struct DnsPage: View {
                                 .disabled(query.isEmpty || resolving)
                             }
                             if !result.isEmpty {
+                                if let elapsedMs {
+                                    Text("耗时 \(elapsedMs) ms · 类型 \(queryType)")
+                                        .font(.dsCaption).foregroundColor(.secondary)
+                                }
                                 Text(result).font(.dsMono).foregroundColor(.secondary)
                                     .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                             }
+                            }
                         }
                     }
 
@@ -82,15 +98,24 @@ struct DnsPage: View {
     }
     private func resolve() async {
         resolving = true; defer { resolving = false }
-        guard let j = try? await M.api.dnsQuery(name: query) else { result = "解析失败"; return }
-        if let answers = j["Answer"] as? [[String: Any]] {
-            result = answers.compactMap { "\($0["data"] ?? "")" }.joined(separator: "\n")
-        } else if let msg = j["message"] as? String {
-            result = msg
-        } else {
-            result = "无结果"
+        let started = Date()
+        let outcome = await M.api.dnsQuery(name: query, type: queryType)
+        elapsedMs = Int(Date().timeIntervalSince(started) * 1000)
+        switch outcome {
+        case .success(let answers):
+            result = answers.map { answer in
+                let ttl = answer.ttl.isEmpty ? "" : " TTL \(answer.ttl)"
+                return "\(answer.type) \(answer.data)\(ttl)"
+            }.joined(separator: "\n")
+        case .noRecords:
+            result = "无 A 记录"
+        case .unauthorized:
+            result = "鉴权失败：API 密钥不匹配（HTTP 401/403）"
+        case .timeout:
+            result = "解析超时"
+        case .error(let message):
+            result = "解析失败：\(message)"
         }
-        if result.isEmpty { result = "无 A 记录" }
     }
 }
 

@@ -8,7 +8,11 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 BUILD_DIR="$PROJECT_DIR/build"
-SIGNING_IDENTITY="${SIGNING_IDENTITY:-Developer ID Application: Your Name (TEAMID)}"
+if [ -z "${TEAM_ID:-}" ] || [ -z "${SIGNING_IDENTITY:-}" ]; then
+    echo "❌ Distribution packaging requires TEAM_ID and SIGNING_IDENTITY (Developer ID Application)." >&2
+    echo "   Example: TEAM_ID=ABCDE12345 SIGNING_IDENTITY='Developer ID Application: Example (ABCDE12345)' bash Scripts/package.sh" >&2
+    exit 1
+fi
 
 # DMG 名带版本号，与 make.sh 命名一致；版本唯一来源是 pbxproj。
 VERSION=$(grep -oE 'MARKETING_VERSION = [0-9.]+' "$PROJECT_DIR/ClashHalo.xcodeproj/project.pbxproj" | head -1 | awk '{print $3}')
@@ -39,12 +43,45 @@ fi
 [ -d "$APP" ] || { echo "❌ Release app not found: $APP"; exit 1; }
 
 echo "      Building + embedding Helper (macOS 14.0 target)..."
+# P0-1: production Helper must anchor Apple's signature and the Team ID. The
+# source-tree Helper-Info.plist stays identifier-only for local ad-hoc builds;
+# this generated plist is the distribution truth.
+HELPER_PLIST="$BUILD_DIR/Helper-Info.plist"
+mkdir -p "$BUILD_DIR"
+cat > "$HELPER_PLIST" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key><string>com.clashhalo.helper</string>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>CFBundleName</key><string>ClashHaloHelper</string>
+    <key>CFBundleVersion</key><string>$(plutil -extract CFBundleVersion raw "$PROJECT_DIR/Helper-Info.plist" 2>/dev/null || echo 1.0.36)</string>
+    <key>SMAuthorizedClients</key>
+    <array>
+        <string>anchor apple generic and identifier "com.clashhalo.app" and certificate leaf[subject.OU] = "$TEAM_ID"</string>
+    </array>
+</dict>
+</plist>
+EOF
 swiftc \
     "$PROJECT_DIR/Sources/Helper/main.swift" "$PROJECT_DIR/Sources/XPC/ProxyManager.swift" "$PROJECT_DIR/Sources/XPC/HelperProtocol.swift" \
     -target arm64-apple-macosx14.0 -O \
     -o "$APP/Contents/MacOS/com.clashhalo.helper" \
-    -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker "$PROJECT_DIR/Helper-Info.plist"
+    -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker "$HELPER_PLIST"
 chmod 755 "$APP/Contents/MacOS/com.clashhalo.helper"
+
+# P0-3: ship the official kernel hash manifest with the app. XPCManager installs
+# this root-owned manifest alongside the Helper, and the Helper refuses any
+# binary whose SHA-256 is not present in it (or an explicit custom trust record).
+if [ -s "$PROJECT_DIR/Resources/Kernel/mihomo" ]; then
+    KERNEL_HASH=$(shasum -a 256 "$PROJECT_DIR/Resources/Kernel/mihomo" | awk '{print $1}')
+    KERNEL_VERSION=$("$PROJECT_DIR/Resources/Kernel/mihomo" -v 2>/dev/null | grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' | head -1)
+    mkdir -p "$APP/Contents/Resources"
+    printf '[{"sha256":"%s","version":"%s","source":"bundled"}]\n' \
+        "$KERNEL_HASH" "${KERNEL_VERSION:-unknown}" > "$APP/Contents/Resources/kernel-manifest.json"
+    echo "      Embedded kernel manifest: $KERNEL_VERSION $KERNEL_HASH"
+fi
 
 # Step 2: Code sign.
 # mihomo MUST NOT get hardened runtime (--options runtime): it blocks the
@@ -53,6 +90,7 @@ chmod 755 "$APP/Contents/MacOS/com.clashhalo.helper"
 # re-sign mihomo with runtime and break TUN (see make.sh signing comments).
 echo "[2/4] Code signing..."
 codesign --force --verify --verbose \
+    --options runtime \
     --sign "$SIGNING_IDENTITY" \
     "$APP/Contents/MacOS/com.clashhalo.helper"
 if [ -f "$APP/Contents/MacOS/mihomo" ]; then

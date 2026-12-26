@@ -1,30 +1,39 @@
 import SwiftUI
+import AppKit
 
 // MARK: - Logs
 
 struct LogsPage: View {
     @EnvironmentObject var M: AppModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var VM = LogsViewModel()
     @State private var q = ""
     @State private var paused = false
     @State private var frozen: [Log] = []
+    @State private var levelFilter = "ALL"
+    @State private var autoScroll = true
+    @State private var wrapLines = false
 
     var body: some View {
         let source = paused ? frozen : VM.logs
-        let rows = source.filter {
-            q.isEmpty || $0.text.localizedCaseInsensitiveContains(q)
+        let rows = source.filter { l in
+            let levelOK = levelFilter == "ALL" || l.level.lowercased() == levelFilter.lowercased()
+            let queryOK = q.isEmpty || l.text.localizedCaseInsensitiveContains(q)
+            return levelOK && queryOK
         }
         VStack(spacing: 0) {
             // P2-3：手搓顶栏改为共享 PageToolbar —— 左侧级别分段器 + 搜索，
             // 右侧暂停/导出/行数，高度与分割线与其它页同一条契约。
             PageToolbar(leading: {
-                // P1-8：选项集合只有一份（AppModel.logLevelOptions），与设置页
-                // 完全同源；`SILENT` 也在段里，选了它日志就停止追加，而不是让
-                // 四个段全都不选中、界面看起来坏掉。
-                DSSegmentedControl(selection: Binding(get: { VM.logLevel }, set: { VM.changeLogLevel($0) }),
-                                   choices: AppModel.logLevelOptions.map { DSChoice($0.label, $0.value) })
-                .frame(width: 320)
-                .help("日志订阅级别（服务端过滤）。默认 WARN，避免每条连接刷屏；SILENT 停止日志推送。")
+                // Client-side filter. Changing this must not write kernel
+                // `log-level` or resubscribe; the kernel level is an advanced
+                // setting with a much larger blast radius.
+                DSSegmentedControl(selection: $levelFilter,
+                                   choices: [DSChoice("全部", "ALL")] + AppModel.logLevelOptions
+                                    .filter { $0.value != "silent" }
+                                    .map { DSChoice($0.label, $0.value) })
+                .frame(width: 360)
+                .help("仅过滤当前页面显示，不修改内核 log-level。")
 
                 HStack(spacing: DS.Spacing.s) {
                     Image(systemName: "magnifyingglass").foregroundColor(.secondary).font(.dsBody)
@@ -39,12 +48,29 @@ struct LogsPage: View {
                 }
                 .dsButton()
 
+                Button { autoScroll.toggle() } label: {
+                    Label(autoScroll ? "自动滚动" : "手动定位", systemImage: autoScroll ? "arrow.down.to.line" : "hand.raised")
+                }
+                .dsButton(autoScroll ? .secondary : .prominent)
+
+                Button { wrapLines.toggle() } label: {
+                    Label(wrapLines ? "不换行" : "换行", systemImage: wrapLines ? "arrow.right.to.line" : "arrow.turn.down.right")
+                }
+                .dsButton()
+
+                Button { copyLogs(rows) } label: { Label("复制", systemImage: "doc.on.doc") }
+                    .dsButton()
+
+                Button { VM.clear(); frozen = [] } label: { Label("清空", systemImage: "trash") }
+                    .dsButton()
+
                 Button { exportLogs(rows) } label: { Label("导出", systemImage: "square.and.arrow.up") }
                     .dsButton()
 
                 HStack(spacing: DS.Spacing.s - 2) {
                     Circle().fill(paused ? Color.secondary : DS.Palette.accent).frame(width: 6, height: 6)
-                    Text("\(rows.count) 行").font(.dsMono).foregroundColor(.secondary)
+                    Text(VM.droppedCount > 0 ? "\(rows.count) 行 · 丢弃 \(VM.droppedCount)" : "\(rows.count) 行")
+                        .font(.dsMono).foregroundColor(.secondary)
                 }
             })
             // UI-6：不可达 ≠ 空态。内核没连上时给「重试」而不是让用户对着
@@ -71,19 +97,29 @@ struct LogsPage: View {
                                     Text(l.time).font(.dsMono).foregroundColor(.secondary)
                                     Text(l.level.uppercased()).font(.dsBodyBold)
                                         .foregroundColor(logColor(l.level)).frame(width: 46, alignment: .leading)
-                                    Text(l.text).font(.dsMono).textSelection(.enabled)
+                                    Text(highlighted(l.text)).font(.dsMono).textSelection(.enabled)
+                                        .lineLimit(wrapLines ? nil : 1)
+                                        .fixedSize(horizontal: false, vertical: wrapLines)
                                     Spacer(minLength: 0)
                                 }
                                 .padding(.horizontal, DS.Spacing.m)
                                 .padding(.vertical, 1)
                                 .id(l.id)
+                                .contextMenu {
+                                    Button("复制此行") {
+                                        NSPasteboard.general.clearContents()
+                                        NSPasteboard.general.setString("\(l.time) [\(l.level.uppercased())] \(l.text)", forType: .string)
+                                    }
+                                }
                             }
                         }.padding(.vertical, DS.Spacing.xs)
                     }
                     .onChange(of: VM.logs.count) {
                         // Newest-first: keep the latest line pinned to the top.
-                        if !paused, let newest = rows.last {
-                            withAnimation { sp.scrollTo(newest.id, anchor: .top) }
+                        if !paused, autoScroll, let newest = rows.last {
+                            withAnimation(DS.Motion.resolve(DS.Motion.micro, reduce: reduceMotion)) {
+                                sp.scrollTo(newest.id, anchor: .top)
+                            }
                         }
                     }
                 }
@@ -117,6 +153,30 @@ struct LogsPage: View {
             }
         }
     }
+
+    private func copyLogs(_ rows: [Log]) {
+        let text = rows.map { "\($0.time) [\($0.level.uppercased())] \($0.text)" }.joined(separator: "\n")
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        M.showToast("已复制 \(rows.count) 行日志", kind: .ok)
+    }
+
+    private func highlighted(_ text: String) -> AttributedString {
+        let needle = q.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty else { return AttributedString(text) }
+        var attr = AttributedString()
+        var cursor = text.startIndex
+        while let r = text.range(of: needle, options: .caseInsensitive,
+                                 range: cursor..<text.endIndex) {
+            attr.append(AttributedString(text[cursor..<r.lowerBound]))
+            var hit = AttributedString(text[r])
+            hit.backgroundColor = DS.Palette.warn.opacity(0.22)
+            attr.append(hit)
+            cursor = r.upperBound
+        }
+        attr.append(AttributedString(text[cursor...]))
+        return attr
+    }
     private func logColor(_ l: String) -> Color {
         switch l { case "warning": return DS.Palette.warn; case "error": return DS.Palette.error; case "debug": return .secondary; default: return DS.Palette.info }
     }
@@ -124,6 +184,7 @@ struct LogsPage: View {
 
 @MainActor final class LogsViewModel: ObservableObject {
     @Published var logs: [Log] = []
+    @Published var droppedCount = 0
 
     private var logWS: WSHandle?
     private var logBuffer: [Log] = []
@@ -131,6 +192,9 @@ struct LogsPage: View {
     private var logSeq = 0
     private let api = MihomoClient.shared
     private let M = AppModel.shared
+    /// Subscribe at the lowest level so the page can filter client-side without
+    /// rewriting the kernel's persisted `log-level`.
+    private let streamLevel = "debug"
 
     /// 日志级别从 M.configs["log-level"] 读取，修改时写回内核
     var logLevel: String {
@@ -151,6 +215,7 @@ struct LogsPage: View {
 
         logs.removeAll()
         logBuffer.removeAll()
+        droppedCount = 0
 
         // Subscribe to logs stream
         subscribeLogs()
@@ -172,6 +237,13 @@ struct LogsPage: View {
         // Completely clear memory
         logs.removeAll(keepingCapacity: false)
         logBuffer.removeAll(keepingCapacity: false)
+        droppedCount = 0
+    }
+
+    func clear() {
+        logs.removeAll(keepingCapacity: false)
+        logBuffer.removeAll(keepingCapacity: false)
+        droppedCount = 0
     }
 
     func changeLogLevel(_ level: String) {
@@ -193,7 +265,7 @@ struct LogsPage: View {
 
     private func subscribeLogs() {
         guard api.reachable else { return }
-        logWS = api.stream("/logs?level=\(logLevel)", type: LogTick.self) { [weak self] l in
+        logWS = api.stream("/logs?level=\(streamLevel)", type: LogTick.self) { [weak self] l in
             Task { @MainActor in
                 self?.onLog(l)
             }
@@ -212,7 +284,9 @@ struct LogsPage: View {
         logBuffer.removeAll(keepingCapacity: true)
 
         if logs.count > 300 {
-            logs.removeFirst(logs.count - 300)
+            let dropped = logs.count - 300
+            logs.removeFirst(dropped)
+            droppedCount += dropped
         }
     }
 }

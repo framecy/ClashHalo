@@ -146,10 +146,22 @@ struct SdwanTopologyView: View {
         // 阴影 / Dark 抬升色），不再手写 material + fill 描边分叉。
         .clipped()
         .dsCardChrome()
+        .overlay(alignment: .bottomTrailing) {
+            if rawDests.count > dests.count {
+                Text("仅显示前 \(dests.count) 个目标，共 \(rawDests.count) 个")
+                    .font(.dsCaption)
+                    .foregroundColor(.secondary)
+                    .padding(.horizontal, DS.Spacing.s)
+                    .padding(.vertical, DS.Spacing.xs)
+                    .background(Capsule().fill(DS.Palette.cardBg))
+                    .padding(DS.Spacing.m)
+            }
+        }
     }
 }
 
 struct SdwanPage: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject var M: AppModel
     @State private var ifaces: [NetIface] = []
     @State private var routes: [(dest: String, iface: String)] = []
@@ -774,6 +786,7 @@ struct SdwanRouteGroup: Identifiable {
 /// so each utun group reads as its own mini-card inside the parent `Card`.
 /// Tapping anywhere on the header toggles the whole group.
 struct SdwanAggregateRow<Dest: View>: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let group: SdwanRouteGroup
     @ViewBuilder let destLabel: (String) -> Dest
 
@@ -790,7 +803,7 @@ struct SdwanAggregateRow<Dest: View>: View {
             } else {
                 Button {
                     if #available(macOS 14.0, *) {
-                        withAnimation(DS.Motion.micro) { expanded.toggle() }
+                        withAnimation(DS.Motion.resolve(DS.Motion.micro, reduce: reduceMotion)) { expanded.toggle() }
                     } else {
                         expanded.toggle()
                     }

@@ -28,6 +28,7 @@ xcuserdata/
 # Swift
 .build/
 .build-debug/
+.build-release/
 .swiftpm/
 
 # Build artifacts

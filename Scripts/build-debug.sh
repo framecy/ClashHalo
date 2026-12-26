@@ -64,6 +64,11 @@ if [ -s "$MIHOMO_REPO" ]; then
     codesign --force --sign - "$APP/Contents/MacOS/mihomo" >/dev/null
     echo -n "      bundled kernel: "
     "$APP/Contents/MacOS/mihomo" -v | head -1
+    KERNEL_HASH=$(shasum -a 256 "$APP/Contents/MacOS/mihomo" | awk '{print $1}')
+    KERNEL_VERSION=$("$APP/Contents/MacOS/mihomo" -v 2>/dev/null | grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' | head -1)
+    mkdir -p "$APP/Contents/Resources"
+    printf '[{"sha256":"%s","version":"%s","source":"bundled"}]\n' \
+        "$KERNEL_HASH" "${KERNEL_VERSION:-unknown}" > "$APP/Contents/Resources/kernel-manifest.json"
 else
     echo "      WARN: in-repo kernel missing ($MIHOMO_REPO) — Debug app has no built-in kernel" >&2
 fi

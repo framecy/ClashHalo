@@ -25,7 +25,22 @@ struct Node: Identifiable, Equatable {
     let id: String        // proxy name
     let name: String
     let type: String      // Shadowsocks / Vmess / Direct / ...
-    var delay: Int        // ms, 0 = untested/timeout
+    var delayState: DelayStateMachine
+    /// Legacy bridge: >0 ok, -2 peer-only sentinel, 0 not current.
+    var delay: Int {
+        get { delayState.delay }
+        set { delayState.applyCompatibilityDelay(newValue) }
+    }
+    var delayStatus: DelayState { delayState.state }
+    var lastTestedAt: Date? { delayState.lastTestedAt }
+    var lastKnownDelay: Int? { delayState.lastKnownDelay }
+
+    init(id: String, name: String, type: String, delay: Int = 0) {
+        self.id = id
+        self.name = name
+        self.type = type
+        self.delayState = DelayStateMachine(delay: delay)
+    }
 }
 
 struct Conn: Identifiable, Equatable {
@@ -37,6 +52,9 @@ struct Conn: Identifiable, Equatable {
     let network: String   // tcp / udp
     let process: String
     let processPath: String
+    /// Raw mihomo chains array (leaf first). Kept so connection classification
+    /// uses the same single source as history and dashboard aggregation.
+    let chains: [String]
     let chain: String     // "GroupA → node"
     let group: String     // first chain element (policy group)
     let node: String      // last chain element (leaf proxy)
@@ -63,13 +81,7 @@ struct Conn: Identifiable, Equatable {
     let remoteDestination: String
     let providerChain: String
     var category: String {  // direct / proxy / reject
-        // 只认叶节点（`chains[0]`）的精确名字。此前用的是 `chain.contains("DIRECT")`，
-        // 而 `chain` 是拼接后的 **String**——子串匹配会把名为 `DIRECT-HK` 的节点、
-        // 或域名叫 `direct.example.com` 的链路一并判成直连，在详情卡「出口」段直接
-        // 把结论写错。REJECT 同理（`REJECT-DROP`）。
-        if node == "DIRECT" { return "direct" }
-        if node == "REJECT" || node == "REJECT-DROP" { return "reject" }
-        return "proxy"
+        TrafficClassifier.category(chains: chains).rawValue
     }
 }
 
@@ -817,6 +829,12 @@ func fmtDelay(_ ms: Int) -> String {
 func delayColor(_ ms: Int) -> Color {
     if ms == TailscaleLatency.peerOnlySentinel { return DS.Palette.info }
     return ms <= 0 ? .secondary : ms < 100 ? DS.Palette.ok : ms < 250 ? DS.Palette.warn : DS.Palette.error
+}
+/// Text-safe latency color. Dots/lines keep the vivid `delayColor`; labels use
+/// the darker semantic variants that clear body-text contrast on Light surfaces.
+func delayTextColor(_ ms: Int) -> Color {
+    if ms == TailscaleLatency.peerOnlySentinel { return DS.Palette.infoText }
+    return ms <= 0 ? .secondary : ms < 100 ? DS.Palette.okText : ms < 250 ? DS.Palette.warnText : DS.Palette.errorText
 }
 func modeLabel(_ m: String) -> String { ["rule":"规则","global":"全局","direct":"直连"][m] ?? m }
 

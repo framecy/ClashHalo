@@ -36,6 +36,50 @@ add_suite routeguard-tests \
   "$ROOT/Sources/XPC/HelperProtocol.swift" \
   "$ROOT/Tests/RouteGuard/main.swift"
 
+# Helper 信任边界：客户端 Team ID requirement、路由输入校验、内核哈希/属主校验。
+# 防止 ad-hoc 伪客户端与未登记内核再次进入 root 执行路径。
+add_suite helpersecurity-tests \
+  "$ROOT/Sources/XPC/HelperProtocol.swift" \
+  "$ROOT/Tests/HelperSecurity/main.swift"
+
+# 流量总账与分类：REJECT-DROP 归拦截、短连接未归属补偿、旧 traffic-history 兼容。
+add_suite trafficledger-tests \
+  "$ROOT/Sources/Model/TrafficHistory.swift" \
+  "$ROOT/Tests/TrafficLedger/main.swift"
+
+# 延迟测速状态机：成功/超时/异常/自动重测一次/过期/刷新归零。
+add_suite nodedelay-tests \
+  "$ROOT/Sources/Model/NodeDelay.swift" \
+  "$ROOT/Tests/NodeDelay/main.swift"
+
+# 订阅流式上限：Content-Length 预检、无长度分块超限、正常 1MB、HTTP 错误、空响应。
+add_suite subscriptionfetch-tests \
+  "$ROOT/Sources/Core/Subscription/SubscriptionFetch.swift" \
+  "$ROOT/Tests/SubscriptionFetch/main.swift"
+
+# MihomoClient：特殊字符 path segment 编码、统一 2xx 状态检查、DNS 结果分类。
+add_suite mihomoclient-tests \
+  "$ROOT/Sources/XPC/MihomoClient.swift" \
+  "$ROOT/Sources/XPC/MihomoModels.swift" \
+  "$ROOT/Sources/Core/YamlEditor/YamlScalar.swift" \
+  "$ROOT/Tests/MihomoClient/main.swift"
+
+# YAML 边界：数组元素转义、Double 保真、父块缩进精确匹配、旧 block 序列替换、锚点/flow 保留。
+add_suite yamlboundaries-tests \
+  "$ROOT/Sources/Core/YamlEditor/YamlScalar.swift" \
+  "$ROOT/Tests/YamlBoundaries/main.swift"
+
+# 备份/恢复：schema 往返、预览、0600 权限、WebDAV 仅 HTTPS + Basic 认证。
+add_suite backupservice-tests \
+  "$ROOT/Sources/Model/BackupService.swift" \
+  "$ROOT/Tests/BackupService/main.swift"
+
+# 配置覆盖层：顶层/嵌套解析 + 与保真 YAML 写入器组合。
+add_suite configoverlay-tests \
+  "$ROOT/Sources/Model/ConfigOverlay.swift" \
+  "$ROOT/Sources/Core/YamlEditor/YamlScalar.swift" \
+  "$ROOT/Tests/ConfigOverlay/main.swift"
+
 # TUN 数据面探针：DNS 报文校验 + 滑动窗口失败状态机。半死 fd 是「多数失败、
 # 偶尔成功」，连续计数在这种形态下永远不触发。
 add_suite tundataplane-tests \
@@ -148,6 +192,14 @@ add_suite yamlruleengine-tests \
   "$ROOT/Sources/Core/Hash.swift" \
   "$ROOT/Sources/Core/YamlEditor/YamlRuleASTEngine.swift" \
   "$ROOT/Tests/YamlRuleEngine/main.swift"
+
+# 规则保真：AND/OR/NOT、REJECT-DROP/PASS、参数与备注分离、未知规则固定在原锚点。
+add_suite rulefidelity-tests \
+  "$ROOT/Sources/Model/RuleNode.swift" \
+  "$ROOT/Sources/Core/YamlEditor/YamlScalar.swift" \
+  "$ROOT/Sources/Core/Hash.swift" \
+  "$ROOT/Sources/Core/YamlEditor/YamlRuleASTEngine.swift" \
+  "$ROOT/Tests/RuleFidelity/main.swift"
 
 # App 内存警卫：阈值分档与限频。钉住 350MB 必须触发——旧版阈值在实测占用
 # 平台期上方，等于从不运行，而构建无从发现。

@@ -9,12 +9,17 @@ extension AppModel {
         if t.up != live.curUp { live.curUp = t.up }
         if t.down != live.curDown { live.curDown = t.down }
 
+        let now = Date()
+        // Sample continuously so opening the dashboard after it was hidden
+        // still shows the recent 1/5/10-minute window.
+        live.recordTraffic(up: Double(t.up), down: Double(t.down), at: now,
+                           minInterval: max(1, trafficRefreshInterval))
+
         // Sparkline series only matters on the dashboard (or menu bar mini view).
         // Appending on every other route still publishes @Published arrays and
         // forces the whole EnvironmentObject tree to re-evaluate.
         guard isMenuBarVisible || (isMainWindowVisible && route == "dashboard") else { return }
 
-        let now = Date()
         if now.timeIntervalSince(lastUIUpdate) >= trafficRefreshInterval {
             lastUIUpdate = now
             live.downSeries.append(Double(t.down))
@@ -25,6 +30,19 @@ extension AppModel {
     }
 
     func recordHistoryOnly(from s: ConnectionsSnapshot) {
+        // Authoritative total-ledger baseline. On the first snapshot after launch
+        // (or a kernel restart where counters reset), establish the baseline
+        // without charging the kernel's entire prior lifetime to today.
+        let totalUpDelta: Int64
+        let totalDownDelta: Int64
+        if !hasTrafficBaseline || s.uploadTotal < lastUpTotal || s.downloadTotal < lastDownTotal {
+            hasTrafficBaseline = true
+            totalUpDelta = 0
+            totalDownDelta = 0
+        } else {
+            totalUpDelta = max(0, s.uploadTotal - lastUpTotal)
+            totalDownDelta = max(0, s.downloadTotal - lastDownTotal)
+        }
         if uploadTotal != s.uploadTotal { uploadTotal = s.uploadTotal }
         if downloadTotal != s.downloadTotal { downloadTotal = s.downloadTotal }
         // `s.memory` is deliberately unread now. It is Go heap inuse rather
@@ -72,6 +90,12 @@ extension AppModel {
         if localIPs != localIPsThisTick { localIPs = localIPsThisTick }
 
         var liveIDs = Set<String>(minimumCapacity: items.count)
+        // P1-1: classify every tick, including background ticks. The loop
+        // already visits each row for the stale-connection and loop sentinels;
+        // adding one exact leaf-name switch keeps the ledger continuous without
+        // allocating per-connection strings.
+        var tickDirect = 0.0, tickProxy = 0.0, tickReject = 0.0, tickDown = 0.0
+        var tickRejectCount = 0
         // C6: when the snapshot exceeds the 2000-entry cap, remember each row's
         // tick rate so the trim below keeps the *busiest* rows instead of an
         // arbitrary hash-order slice. Only populated in the oversized case.
@@ -88,7 +112,17 @@ extension AppModel {
             // re-checks the full fingerprint internally. See `TUNLoopSentinel`
             // for why this shape is impossible in real traffic.
             if let prev = prevConnBytes[c.id] {
+                let upRate = max(0, c.upload - prev.up)
                 let downRate = max(0, c.download - prev.down)
+                let delta = Double(upRate + downRate)
+                if delta > 0 {
+                    switch TrafficClassifier.category(chains: c.chains) {
+                    case .direct: tickDirect += delta
+                    case .proxy: tickProxy += delta
+                    case .reject: tickReject += delta; tickRejectCount += 1
+                    }
+                    tickDown += Double(downRate)
+                }
                 if overCap { tickRates[c.id] = max(0, c.upload - prev.up) + downRate }
                 if loopTrip == nil, downRate >= tunLoopSentinel.minTickDownBytes {
                     loopTrip = tunLoopSentinel.observe(
@@ -105,35 +139,24 @@ extension AppModel {
         // a loop that dies between ticks has nothing left to watch.
         tunLoopSentinel.reap(excluding: liveIDs)
 
+        // Total ledger is authoritative; short connections that disappeared
+        // between snapshots land in `unattributed` instead of being lost.
+        let totalDelta = Double(totalUpDelta + totalDownDelta)
+        let totals = TrafficLedger.reconcile(
+            totalDelta: totalDelta, direct: tickDirect, proxy: tickProxy, reject: tickReject,
+            down: tickDown, rejectCount: tickRejectCount)
+        history.recordBatch(
+            direct: totals.direct, proxy: totals.proxy, reject: totals.reject,
+            unattributed: totals.unattributed, down: totals.down, hour: hour,
+            rejectCount: totals.rejectCount)
+
         if needDetailedStats {
             var activeIDs = Set<String>(minimumCapacity: items.count)
-            // Sum the tick locally and hand `history` a single write — see
-            // `TrafficHistory.recordBatch` for why per-connection calls were
-            // expensive out of all proportion to the three numbers they carry.
-            var tickDirect = 0.0, tickProxy = 0.0, tickReject = 0.0, tickDown = 0.0
 
             for c in items {
                 activeIDs.insert(c.id)
                 if !activeConnsSet.contains(c.id) { totalConnsCount += 1 }
-                let prev = prevConnBytes[c.id]
-                let upRate = prev.map { max(0, c.upload - $0.up) } ?? 0
-                let downRate = prev.map { max(0, c.download - $0.down) } ?? 0
-
-                // attribute this connection's byte delta to its category → history
-                let delta = Double(upRate + downRate)
-                if delta > 0 {
-                    if c.chains.first == "DIRECT" || c.chains.contains("DIRECT") {
-                        tickDirect += delta
-                    } else if c.chains.first == "REJECT" || c.chains.contains("REJECT") {
-                        tickReject += delta
-                    } else {
-                        tickProxy += delta
-                    }
-                    tickDown += Double(downRate)
-                }
             }
-            history.recordBatch(direct: tickDirect, proxy: tickProxy, reject: tickReject,
-                                down: tickDown, hour: hour)
 
             // Must run before prevConnBytes is overwritten so per-tick rates stay correct.
             if gatewayModeOn {
@@ -193,6 +216,7 @@ extension AppModel {
         let closed = max(0, totalConnsCount - activeConnectionsCount)
         if closedConns != closed { closedConns = closed }
         history.flushIfNeeded()
+        lastUpTotal = s.uploadTotal
         lastDownTotal = s.downloadTotal
         // Outside the autoreleasepool: route forensics forks `/sbin/route`.
         // The handler is self-guarded (`tunLoopTripInFlight`) and at most one
@@ -697,7 +721,6 @@ extension AppModel {
     static func computeDashRaw(_ conns: [ConnectionItem]) -> DashStats {
         var pg = [String: Double](), hosts = [String: Double](), nodes = [String: Double]()
         var procs = [String: Double](), rules = [String: Double]()
-        var direct = 0.0, proxy = 0.0, reject = 0.0
         var hostSet = Set<String>()
         for c in conns {
             let b = Double(c.upload + c.download)
@@ -713,12 +736,6 @@ extension AppModel {
             if process != "—" { procs[process, default: 0] += b }
             rules[ruleType, default: 0] += 1
             
-            let category: String
-            if node == "DIRECT" || c.chains.contains("DIRECT") { category = "direct" }
-            else if node == "REJECT" || c.chains.contains("REJECT") { category = "reject" }
-            else { category = "proxy" }
-            
-            switch category { case "direct": direct += b; case "reject": reject += b; default: proxy += b }
         }
         func top(_ m: [String: Double]) -> [Rank] {
             m.sorted { $0.value > $1.value }.prefix(5).map { Rank(name: $0.key, value: $0.value) }
@@ -726,7 +743,6 @@ extension AppModel {
         var d = DashStats()
         d.policyGroups = top(pg); d.hosts = top(hosts); d.nodes = top(nodes)
         d.procs = top(procs); d.rules = top(rules)
-        d.directBytes = direct; d.proxyBytes = proxy; d.rejectBytes = reject
         d.uniqueHosts = hostSet.count
         return d
     }
@@ -776,7 +792,12 @@ extension AppModel {
 
     func closeConnection(id: String) {
         Task {
-            try? await api.closeConnection(id: id)
+            do {
+                try await api.closeConnection(id: id)
+            } catch {
+                showToast("断开连接失败：\(error.localizedDescription)", kind: .error)
+                logKernel("断开连接失败 \(id)：\(error.localizedDescription)")
+            }
         }
     }
 
@@ -787,8 +808,19 @@ extension AppModel {
         let ids = cachedConns.filter { ($0.host.isEmpty ? $0.dstIP : $0.host) == host }.map { $0.id }
         guard !ids.isEmpty else { return }
         Task {
-            for id in ids { try? await api.closeConnection(id: id) }
-            showToast("已断开 \(ids.count) 条 \(host)", kind: .ok)
+            var failed = 0
+            var lastError = ""
+            for id in ids {
+                do { try await api.closeConnection(id: id) }
+                catch { failed += 1; lastError = error.localizedDescription }
+            }
+            if failed == 0 {
+                showToast("已断开 \(ids.count) 条 \(host)", kind: .ok)
+            } else if failed < ids.count {
+                showToast("已断开 \(ids.count - failed) 条，\(failed) 条失败：\(lastError)", kind: .warn)
+            } else {
+                showToast("断开失败：\(lastError)", kind: .error)
+            }
         }
     }
 

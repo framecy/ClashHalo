@@ -134,6 +134,8 @@ public final class ValidationService {
             return NetworkValidator()
         case .ruleSet:
             return RuleSetValidator()
+        case .and, .or, .not:
+            return RuleSetValidator()
         case .match:
             return DefaultValidator()
         default:

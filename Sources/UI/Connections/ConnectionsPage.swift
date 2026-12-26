@@ -1,11 +1,32 @@
 import SwiftUI
+import AppKit
 
 struct ConnectionsPage: View {
     @EnvironmentObject var M: AppModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var VM = ConnectionsViewModel()
     @State private var q = ""
     @State private var showConfirmDisconnect = false
     @State private var selectedTab = 0
+    @State private var protocolFilter = "ALL"
+    @State private var originFilter = "ALL"
+    @State private var categoryFilter = "ALL"
+    @State private var groupFilter = "ALL"
+    @State private var processFilter = "ALL"
+    @State private var paused = false
+    @State private var aggregateBy: AggregateDimension = .host
+
+    private enum AggregateDimension: String, CaseIterable {
+        case host, process, rule, chain
+        var label: String {
+            switch self {
+            case .host: return "按域名"
+            case .process: return "按进程"
+            case .rule: return "按规则"
+            case .chain: return "按链路"
+            }
+        }
+    }
 
     struct RuleEditContext: Identifiable {
         let id = UUID()
@@ -60,7 +81,8 @@ struct ConnectionsPage: View {
         let head = source.first?.id ?? "-"
         let tail = source.last?.id ?? "-"
         let sortKey = sortOrder.map { "\($0.keyPath):\($0.order == .forward ? "f" : "r")" }.joined(separator: ",")
-        let fp = "\(selectedTab)|\(q)|\(source.count)|\(head)|\(tail)|\(rateSum)|\(sortKey)"
+        let filters = "\(protocolFilter)|\(originFilter)|\(categoryFilter)|\(groupFilter)|\(processFilter)|\(aggregateBy.rawValue)"
+        let fp = "\(selectedTab)|\(q)|\(source.count)|\(head)|\(tail)|\(rateSum)|\(sortKey)|\(filters)"
         guard fp != filterFingerprint else { return }
         filterFingerprint = fp
         filteredRows = source.filter { matches($0) }.sorted(using: sortOrder)
@@ -84,7 +106,7 @@ struct ConnectionsPage: View {
 
                 HStack(spacing: DS.Spacing.s) {
                     Image(systemName: "magnifyingglass").foregroundColor(.secondary).font(.dsBody)
-                    TextField("搜索域名 / 进程 / 规则", text: $q)
+                    TextField("搜索域名 / IP / 端口 / 进程 / 规则", text: $q)
                         .textFieldStyle(.plain)
                         .font(.dsBody)
                 }
@@ -110,6 +132,8 @@ struct ConnectionsPage: View {
                 }
                 .dsButton(.destructive)
             })
+
+            filterBar
 
             if selectedTab == 2 {
                 ConnAggregateView(
@@ -153,19 +177,27 @@ struct ConnectionsPage: View {
         }
         .onChange(of: selectedTab) { _, _ in recomputeFilteredRowsIfNeeded() }
         .onChange(of: q) { _, _ in recomputeFilteredRowsIfNeeded() }
+        .onChange(of: protocolFilter) { _, _ in recomputeFilteredRowsIfNeeded() }
+        .onChange(of: originFilter) { _, _ in recomputeFilteredRowsIfNeeded() }
+        .onChange(of: categoryFilter) { _, _ in recomputeFilteredRowsIfNeeded() }
+        .onChange(of: groupFilter) { _, _ in recomputeFilteredRowsIfNeeded() }
+        .onChange(of: processFilter) { _, _ in recomputeFilteredRowsIfNeeded() }
+        .onChange(of: aggregateBy) { _, _ in recomputeFilteredRowsIfNeeded() }
         .onChange(of: sortOrder) { _, _ in recomputeFilteredRowsIfNeeded() }
-        .onChange(of: VM.conns) { _, _ in recomputeFilteredRowsIfNeeded() }
-        .onChange(of: VM.closedConnections) { _, _ in recomputeFilteredRowsIfNeeded() }
+        .onChange(of: VM.conns) { _, _ in if !paused { recomputeFilteredRowsIfNeeded() } }
+        .onChange(of: VM.closedConnections) { _, _ in if !paused { recomputeFilteredRowsIfNeeded() } }
         // UI-1：内核未就绪时打开本页，start() 的 reachable guard 会直接返回，
         // 之后内核恢复也没有人再调 start —— 页面永久失联，只能切走再切回。
         // reachable 变真时补一次 start（start 内部的 guard 保留，幂等）。
         .onChange(of: M.reachable) { _, up in
             if up { VM.start() }
         }
-        .overlay(alignment: .bottomTrailing) {
+        .overlay(alignment: .trailing) {
             if let id = selection, let c = (VM.conns + VM.closedConnections).first(where: { $0.id == id }) {
                 ConnDetailCard(conn: c) { selection = nil }
-                    .padding()
+                    .padding(.vertical, DS.Spacing.l)
+                    .padding(.trailing, DS.Spacing.l)
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
             }
         }
         .confirmationDialog("确定要断开所有连接吗？", isPresented: $showConfirmDisconnect, titleVisibility: .visible) {
@@ -201,8 +233,16 @@ struct ConnectionsPage: View {
     }
 
     private func matches(_ c: Conn) -> Bool {
-        q.isEmpty
+        if protocolFilter != "ALL", c.network != protocolFilter { return false }
+        if originFilter != "ALL", origin(for: c).kind.rawValue != originFilter { return false }
+        if categoryFilter != "ALL", c.category != categoryFilter { return false }
+        if groupFilter != "ALL", c.group != groupFilter { return false }
+        if processFilter != "ALL", c.process != processFilter { return false }
+        return q.isEmpty
             || c.host.localizedCaseInsensitiveContains(q)
+            || c.dstIP.localizedCaseInsensitiveContains(q)
+            || c.srcIP.localizedCaseInsensitiveContains(q)
+            || c.port.localizedCaseInsensitiveContains(q)
             || c.process.localizedCaseInsensitiveContains(q)
             || c.chain.localizedCaseInsensitiveContains(q)
             || c.rule.localizedCaseInsensitiveContains(q)
@@ -226,6 +266,48 @@ struct ConnectionsPage: View {
     /// 「来源」列是常驻列，不做显隐切换：条件列（`if`）在 `TableColumnBuilder` 里
     /// 需要 macOS 14.4+，本工程部署目标 14.0；用 `TableColumnCustomization` 隐藏
     /// 会多出一条「表头右键」的控制路径，与自绘开关不同步。列宽压到 88pt 即可。
+    private var filterBar: some View {
+        let processes = Array(Set(VM.conns.map(\.process).filter { $0 != "—" })).sorted()
+        let groups = M.groups.map(\.name)
+        return HStack(spacing: DS.Spacing.s) {
+            DSMenuPicker(selection: $protocolFilter, choices: [
+                DSChoice("协议：全部", "ALL"), DSChoice("TCP", "TCP"), DSChoice("UDP", "UDP")
+            ]).frame(width: 112)
+
+            DSMenuPicker(selection: $originFilter, choices: [
+                DSChoice("来源：全部", "ALL"), DSChoice("本机", "local"),
+                DSChoice("局域网", "lan"), DSChoice("外部", "external"), DSChoice("未知", "unknown")
+            ]).frame(width: 120)
+
+            DSMenuPicker(selection: $categoryFilter, choices: [
+                DSChoice("类别：全部", "ALL"), DSChoice("直连", "direct"),
+                DSChoice("代理", "proxy"), DSChoice("拦截", "reject")
+            ]).frame(width: 112)
+
+            DSMenuPicker(selection: $groupFilter, choices: [DSChoice("策略组：全部", "ALL")] + groups.map { DSChoice($0, $0) })
+                .frame(width: 140)
+
+            DSMenuPicker(selection: $processFilter, choices: [DSChoice("进程：全部", "ALL")] + processes.map { DSChoice($0, $0) })
+                .frame(width: 140)
+
+            Spacer(minLength: 0)
+
+            if selectedTab == 2 {
+                DSMenuPicker(selection: $aggregateBy, choices: AggregateDimension.allCases.map { DSChoice($0.label, $0) })
+                    .frame(width: 112)
+            }
+
+            Button { paused.toggle(); if !paused { recomputeFilteredRowsIfNeeded() } } label: {
+                Label(paused ? "继续刷新" : "暂停刷新", systemImage: paused ? "play.fill" : "pause.fill")
+            }
+            .dsButton()
+        }
+        .padding(.horizontal, DS.Layout.pageContentInset)
+        .padding(.vertical, DS.Spacing.s)
+        .background(DS.Palette.windowBg)
+        .overlay(alignment: .bottom) { Divider().overlay(DS.Palette.separator) }
+    }
+
     private var connTable: some View {
         Table(filteredRows, selection: $selection, sortOrder: $sortOrder) {
             TableColumn("目标", value: \.host) { c in
@@ -257,6 +339,16 @@ struct ConnectionsPage: View {
         .contentMargins(.horizontal, DS.Layout.pageContentInset, for: .scrollContent)
         .contextMenu(forSelectionType: Conn.ID.self) { ids in
             if let id = ids.first, let c = filteredRows.first(where: { $0.id == id }) {
+                Button("复制整行") {
+                    let line = "\(c.host)\t\(c.dstIP):\(c.port)\t\(c.process)\t\(c.rule)\t\(c.chain)\t↓\(c.downRate)B/s ↑\(c.upRate)B/s"
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(line, forType: .string)
+                }
+                Button("复制域名 / IP") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(c.host, forType: .string)
+                }
+                Divider()
                 Button("添加/修改分流规则...") {
                     prepareRuleEdit(for: c)
                 }
@@ -350,6 +442,7 @@ struct ConnectionsPage: View {
                 .buttonStyle(.borderless)
                 .foregroundColor(.secondary)
                 .help("断开此连接")
+                .accessibilityLabel("断开连接 \(c.host)")
         }
     }
 
@@ -426,7 +519,7 @@ struct ConnectionsPage: View {
                     match = (raw as NSString).lastPathComponent
                 case .network:
                     match = c.network
-                case .geosite, .geoip, .srcGeoip, .dscp, .ruleSet, .subRule, .match:
+                case .geosite, .geoip, .srcGeoip, .dscp, .ruleSet, .subRule, .and, .or, .not, .match:
                     // For these types, it's usually better to create a direct rule for the host/ip
                     let isIP = c.host == c.dstIP
                     if isIP {
@@ -578,8 +671,14 @@ struct ConnectionsPage: View {
     /// and sorted by combined rate descending so the busiest domain floats up.
     private func aggregateGroups() -> [ConnGroup] {
         var map: [String: ConnGroup] = [:]
-        for c in VM.conns {
-            let key = c.host.isEmpty ? c.dstIP : c.host
+        for c in VM.conns where matches(c) {
+            let key: String
+            switch aggregateBy {
+            case .host: key = c.host.isEmpty ? c.dstIP : c.host
+            case .process: key = c.process.isEmpty ? "未知进程" : c.process
+            case .rule: key = c.rule.isEmpty ? "未命中规则" : c.rule
+            case .chain: key = c.chain.isEmpty ? c.node : c.chain
+            }
             let isDirect = c.category == "direct"
             if var g = map[key] {
                 g.count += 1
@@ -649,6 +748,7 @@ struct ConnectionsPage: View {
 // （NestedControlSurface：cardBg + 角色色描边，无 ambient 阴影）、
 // 头部整行命中、计数走 14% 着色胶囊（不是实心徽章）、角色由描边承载。
 struct ConnAggregateView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let groups: [ConnectionsPage.ConnGroup]
     let query: String
     let onDisconnectOne: (String) -> Void
@@ -671,7 +771,7 @@ struct ConnAggregateView: View {
                             group: g,
                             isExpanded: expanded.contains(g.id),
                             onToggle: {
-                                withAnimation(DS.Motion.micro) {
+                                withAnimation(DS.Motion.resolve(DS.Motion.micro, reduce: reduceMotion)) {
                                     if expanded.contains(g.id) { expanded.remove(g.id) }
                                     else { expanded.insert(g.id) }
                                 }
@@ -1193,6 +1293,7 @@ struct ConnDetailCard: View {
                     network: c.metadata.network == "tcp" ? "TCP" : c.metadata.network.uppercased(),
                     process: c.metadata.process ?? "—",
                     processPath: c.metadata.processPath ?? "—",
+                    chains: c.chains,
                     chain: prevConn?.chain ?? c.chains.reversed().joined(separator: " → "),
                     group: c.chains.last ?? "?",
                     node: c.chains.first ?? "?",

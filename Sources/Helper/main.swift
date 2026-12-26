@@ -4,7 +4,11 @@ import Darwin
 
 let kHelperVersion = kSharedHelperVersion
 
-private let kClientRequirement = "identifier \"com.clashhalo.app\""
+private let kClientRequirement: String = {
+    let team = ProcessInfo.processInfo.environment[kClashHaloTeamIDEnvKey]
+    return helperClientRequirement(teamID: team)
+}()
+private let kClientRequirementHardened = helperRequirementIsHardened(kClientRequirement)
 
 /// Validate that an incoming XPC peer is the ClashHalo app.
 ///
@@ -102,7 +106,7 @@ func isAuthorizedClient(_ conn: NSXPCConnection) -> Bool {
         return false
     }
 
-    log("isAuthorizedClient: accepted pid \(pid): \(clientPath)")
+    log("isAuthorizedClient: accepted pid \(pid): \(clientPath) hardened=\(kClientRequirementHardened)")
     return true
 }
 
@@ -136,9 +140,11 @@ private func isAllowedBundleParent(_ lowercasedParent: String) -> Bool {
     let p = lowercasedParent
     if p == "/applications" { return true }
     let comps = p.split(separator: "/", omittingEmptySubsequences: true)
-    // 从挂载卷（DMG）直接运行：只认「/Volumes/<卷名>」一层（XPC-1 收紧：
-    // 旧实现 hasPrefix("/volumes/") 放行卷内任意深度目录，攻击者可构造）。
-    if comps.count == 2, comps[0] == "volumes" { return true }
+    // P0-1: /Volumes is deliberately NOT an install root. A normal user can
+    // mount an arbitrary disk image there and place an ad-hoc-signed app with
+    // the same identifier. The DMG first-run script copies the app to
+    // /Applications before Helper installation, so real users never need this
+    // root.
     #if DEBUG
     // Xcode 产物布局 …/Build/Products/{Debug,Release}：仅 DEBUG 放行（P1-1b），
     // Release 产物只应出现在 /Applications 或挂载卷里。残余边界（P1-1c，仅
@@ -150,7 +156,7 @@ private func isAllowedBundleParent(_ lowercasedParent: String) -> Bool {
     #endif
     // 原「控制台用户 ~/Applications」分支已移除（P1-1a）：用户免管理员即可
     // 创建该目录，是与 /Applications 等价的伪客户端跳板；真客户端只从
-    // /Applications、DMG 卷或（DEBUG）Xcode 产物目录运行。
+    // /Applications 或（DEBUG）Xcode 产物目录运行。
     return false
 }
 
@@ -252,13 +258,130 @@ func isAllowedKernelPath(_ path: String) -> Bool {
        type == .typeSymbolicLink { return false }
     let resolved = (std as NSString).resolvingSymlinksInPath
     guard !resolved.contains("..") else { return false }
+    if KernelTrust.isPathInsideRootRepo(resolved) {
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: resolved, isDirectory: &isDir), !isDir.boolValue else { return false }
+        return true
+    }
     guard let home = consoleUser()?.home else { return false }
-    let homeResolved = (home as NSString).resolvingSymlinksInPath
-    guard resolved == homeResolved + "/Library/Application Support/ClashHalo/bin/mihomo"
-        || resolved == homeResolved + "/Library/Application Support/ClashPow/bin/mihomo" else { return false }
+    let canonicalHome = (home as NSString).resolvingSymlinksInPath
+    guard resolved == canonicalHome + "/Library/Application Support/ClashHalo/bin/mihomo"
+        || resolved == canonicalHome + "/Library/Application Support/ClashPow/bin/mihomo" else { return false }
     var isDir: ObjCBool = false
     guard fm.fileExists(atPath: resolved, isDirectory: &isDir), !isDir.boolValue else { return false }
     return true
+}
+
+/// Stage a hash-approved kernel into a root-owned repository and return the
+/// root-owned path that may be executed. A user-writable source is never
+/// executed directly: it is verified, copied, chowned and verified again.
+private func stageVerifiedKernel(sourcePath: String) -> String? {
+    guard let hash = KernelTrust.sha256(ofFileAt: sourcePath) else {
+        log("startMihomo REJECTED: cannot hash kernel at \(sourcePath)")
+        return nil
+    }
+    let official = KernelTrust.readEntries(at: KernelTrust.officialManifestPath)
+    let custom = KernelTrust.readEntries(at: KernelTrust.customTrustPath)
+    guard KernelTrust.isTrusted(hash: hash, in: official)
+            || KernelTrust.isTrusted(hash: hash, in: custom) else {
+        log("startMihomo REJECTED: kernel SHA-256 \(hash) is not in the official manifest or custom trust store")
+        return nil
+    }
+
+    if KernelTrust.isPathInsideRootRepo(sourcePath) {
+        let check = KernelTrust.verifyRootOwnedExecutable(path: sourcePath, expectedSHA256: hash)
+        guard check.ok else {
+            log("startMihomo REJECTED: root kernel repository entry failed verification: \(check.reason)")
+            return nil
+        }
+        return sourcePath
+    }
+
+    guard let destination = KernelTrust.rootRepoPath(for: hash) else { return nil }
+    let existing = KernelTrust.verifyRootOwnedExecutable(path: destination, expectedSHA256: hash)
+    if existing.ok { return destination }
+
+    let fm = FileManager.default
+    let directory = (destination as NSString).deletingLastPathComponent
+    do {
+        try fm.createDirectory(atPath: directory, withIntermediateDirectories: true,
+                               attributes: [.posixPermissions: 0o755])
+    } catch {
+        log("startMihomo REJECTED: cannot create root kernel directory: \(error)")
+        return nil
+    }
+    _ = chown(directory, 0, 0)
+    _ = chmod(directory, 0o755)
+
+    let temp = destination + ".new.\(UUID().uuidString)"
+    do {
+        try? fm.removeItem(atPath: temp)
+        try fm.copyItem(atPath: sourcePath, toPath: temp)
+        guard chown(temp, 0, 0) == 0, chmod(temp, 0o755) == 0 else {
+            try? fm.removeItem(atPath: temp)
+            log("startMihomo REJECTED: cannot set root ownership on staged kernel")
+            return nil
+        }
+        let xattr = Process()
+        xattr.executableURL = URL(fileURLWithPath: "/usr/bin/xattr")
+        xattr.arguments = ["-cr", temp]
+        xattr.standardOutput = Pipe(); xattr.standardError = Pipe()
+        try? xattr.run(); xattr.waitUntilExit()
+        if fm.fileExists(atPath: destination) { try fm.removeItem(atPath: destination) }
+        try fm.moveItem(atPath: temp, toPath: destination)
+    } catch {
+        try? fm.removeItem(atPath: temp)
+        log("startMihomo REJECTED: failed to stage verified kernel: \(error)")
+        return nil
+    }
+    let finalCheck = KernelTrust.verifyRootOwnedExecutable(path: destination, expectedSHA256: hash)
+    guard finalCheck.ok else {
+        try? fm.removeItem(atPath: destination)
+        log("startMihomo REJECTED: staged root kernel failed verification: \(finalCheck.reason)")
+        return nil
+    }
+    log("startMihomo: staged verified kernel \(hash) at \(destination)")
+    return destination
+}
+
+/// PIDs of root-owned mihomo processes launched from our root kernel repository.
+/// Matching on the executable path (not the process name) is what keeps a
+/// co-resident mihomo from another app out of our stop path.
+private func ownedRootKernelPIDs() -> [Int32] {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/bin/ps")
+    p.arguments = ["-axww", "-o", "pid=,uid=,comm="]
+    let out = Pipe()
+    p.standardOutput = out; p.standardError = Pipe()
+    guard (try? p.run()) != nil else { return [] }
+    let data = out.fileHandleForReading.readDataToEndOfFile()
+    p.waitUntilExit()
+    let text = String(data: data, encoding: .utf8) ?? ""
+    let prefix = KernelTrust.rootRepoDirectory + "/"
+    var pids: [Int32] = []
+    for row in text.split(separator: "\n") {
+        var rest = row.drop { $0 == " " }
+        guard let pidEnd = rest.firstIndex(of: " "), let pid = Int32(rest[..<pidEnd]) else { continue }
+        rest = rest[pidEnd...].drop { $0 == " " }
+        guard let uidEnd = rest.firstIndex(of: " "), let uid = UInt32(rest[..<uidEnd]) else { continue }
+        let comm = String(rest[uidEnd...].drop { $0 == " " })
+        guard uid == 0, comm.hasPrefix(prefix) else { continue }
+        pids.append(pid)
+    }
+    return pids
+}
+
+private func terminateOwnedRootKernelsLocked() {
+    for pid in ownedRootKernelPIDs() {
+        kill(pid, SIGTERM)
+    }
+    let deadline = Date().addingTimeInterval(0.4)
+    while !ownedRootKernelPIDs().isEmpty && Date() < deadline {
+        Thread.sleep(forTimeInterval: 0.05)
+    }
+    for pid in ownedRootKernelPIDs() {
+        kill(pid, SIGKILL)
+    }
 }
 
 /// helper.log 写入锁：尺寸闸是读-改-写，log() 会被多条 XPC 线程并发调用，
@@ -367,6 +490,23 @@ class Helper: NSObject, HelperProtocol {
         reply(kHelperVersion)
     }
 
+    func registerKernelHash(_ sha256: String, version: String, source: String, custom: Bool,
+                            withReply reply: @escaping (Bool) -> Void) {
+        guard let hash = KernelTrust.normalizeSHA256(sha256),
+              version.count <= 128, source.count <= 512 else {
+            log("registerKernelHash REJECTED: invalid hash/version/source")
+            reply(false); return
+        }
+        let path = custom ? KernelTrust.customTrustPath : KernelTrust.officialManifestPath
+        var entries = KernelTrust.readEntries(at: path)
+        let stamp = ISO8601DateFormatter().string(from: Date())
+        entries.append(.init(sha256: hash, version: version, source: source, trustedAt: stamp))
+        let ok = KernelTrust.writeEntries(entries, to: path)
+        log("registerKernelHash: \(ok ? "stored" : "FAILED") \(custom ? "custom" : "official") \(hash) (\(version)) from \(source)")
+        if ok { Self.armWatchForCurrentClient() }
+        reply(ok)
+    }
+
     func setSystemProxy(enabled: Bool, port: Int, withReply reply: @escaping (Bool) -> Void) {
         log("setSystemProxy(enabled: \(enabled), port: \(port))")
         let ok = ProxyManager.setSystemProxy(enabled: enabled, port: port)
@@ -386,6 +526,15 @@ class Helper: NSObject, HelperProtocol {
             log("startMihomo REJECTED: binPath not in allowlist: \(binPath)")
             reply(false); return
         }
+        guard let target = consoleRepairTarget(),
+              (homeDir as NSString).standardizingPath == target.dir,
+              !homeDir.contains("..") else {
+            log("startMihomo REJECTED: homeDir is not the console user's ClashHalo data directory")
+            reply(false); return
+        }
+        guard let executablePath = stageVerifiedKernel(sourcePath: binPath) else {
+            reply(false); return
+        }
 
         Self.processLock.lock()
         defer { Self.processLock.unlock() }
@@ -403,29 +552,9 @@ class Helper: NSObject, HelperProtocol {
         }
         Self.mihomoProcess = nil
 
-        // Kill ALL mihomo processes (handles untracked processes from previous
-        // helper instances or session remnants that would block the port).
-        // killall exits 0 only when it actually signalled something — only then
-        // wait (briefly, polled) for the process table to clear so ports/utun
-        // are released. A clean start pays no fixed delay.
-        let killAll = Process()
-        killAll.executableURL = URL(fileURLWithPath: "/usr/bin/killall")
-        killAll.arguments = ["-9", "mihomo"]
-        killAll.standardOutput = Pipe(); killAll.standardError = Pipe()
-        try? killAll.run(); killAll.waitUntilExit()
-        if killAll.terminationStatus == 0 {
-            let deadline = Date().addingTimeInterval(0.3)
-            while Date() < deadline {
-                let check = Process()
-                check.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
-                check.arguments = ["-x", "mihomo"]
-                check.standardOutput = Pipe(); check.standardError = Pipe()
-                guard (try? check.run()) != nil else { break }
-                check.waitUntilExit()
-                if check.terminationStatus == 1 { break }   // no match — table clear
-                Thread.sleep(forTimeInterval: 0.05)
-            }
-        }
+        // P1-7: only reap kernels launched from our own root repository. A
+        // co-resident mihomo owned by another client is not ours to signal.
+        terminateOwnedRootKernelsLocked()
 
         // Ownership repair (mihomo incident 2026-09-12, defect 5.2): a root
         // session leaves cache.db / providers/ / ruleset/ / ui/ owned by root,
@@ -447,32 +576,25 @@ class Helper: NSObject, HelperProtocol {
         // group semantics. A stat first: correct owner (the overwhelmingly
         // common case) skips the recursive walk entirely, keeping the
         // critical section far from the GUI's 8s XPC timeout.
-        if let target = consoleRepairTarget() {
-            let requested = (homeDir as NSString).standardizingPath
-            if requested == target.dir, !homeDir.contains("..") {
-                var dst = stat()
-                if stat(target.dir, &dst) == 0, dst.st_uid != target.uid {
-                    let fix = Process()
-                    fix.executableURL = URL(fileURLWithPath: "/usr/sbin/chown")
-                    fix.arguments = ["-R", String(target.uid), target.dir]
-                    let errPipe = Pipe()
-                    fix.standardOutput = Pipe(); fix.standardError = errPipe
-                    try? fix.run(); fix.waitUntilExit()
-                    if fix.terminationStatus != 0 {
-                        let tail = String(data: errPipe.fileHandleForReading
-                            .readDataToEndOfFile().prefix(512), encoding: .utf8) ?? ""
-                        log("startMihomo: chown \(target.uid) \(target.dir) status \(fix.terminationStatus) \(tail)")
-                    } else {
-                        log("startMihomo: repaired data-dir ownership to uid \(target.uid)")
-                    }
-                }
-            } else if homeDir.hasSuffix("/Library/Application Support/ClashHalo") {
-                log("startMihomo: ownership repair skipped — requested dir is not the console user's own (session switch or unexpected path)")
+        var dst = stat()
+        if stat(target.dir, &dst) == 0, dst.st_uid != target.uid {
+            let fix = Process()
+            fix.executableURL = URL(fileURLWithPath: "/usr/sbin/chown")
+            fix.arguments = ["-R", String(target.uid), target.dir]
+            let errPipe = Pipe()
+            fix.standardOutput = Pipe(); fix.standardError = errPipe
+            try? fix.run(); fix.waitUntilExit()
+            if fix.terminationStatus != 0 {
+                let tail = String(data: errPipe.fileHandleForReading
+                    .readDataToEndOfFile().prefix(512), encoding: .utf8) ?? ""
+                log("startMihomo: chown \(target.uid) \(target.dir) status \(fix.terminationStatus) \(tail)")
+            } else {
+                log("startMihomo: repaired data-dir ownership to uid \(target.uid)")
             }
         }
 
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: binPath)
+        process.executableURL = URL(fileURLWithPath: executablePath)
         process.arguments = ["-d", homeDir]
         var env = ProcessInfo.processInfo.environment
         env["GOGC"] = "50"
@@ -525,7 +647,7 @@ class Helper: NSObject, HelperProtocol {
                     + (tail.isEmpty ? "；日志无内容" : "；最后 20 行：\(tail)"))
                 Helper.setState { mihomo, _, _ in mihomo = false }
             }
-            log("startMihomo: started pid \(process.processIdentifier)")
+            log("startMihomo: started pid \(process.processIdentifier) from \(executablePath)")
             reply(true)
         } catch {
             log("startMihomo: failed to start: \(error)")
@@ -553,12 +675,9 @@ class Helper: NSObject, HelperProtocol {
             }
             mihomoProcess = nil
         }
-        // killall as final safety net (catches processes not owned by this instance)
-        let t = Process()
-        t.executableURL = URL(fileURLWithPath: "/usr/bin/killall")
-        t.arguments = ["-9", "mihomo"]
-        t.standardOutput = Pipe(); t.standardError = Pipe()
-        try? t.run(); t.waitUntilExit()
+        // P1-7: no global killall. Reap only processes launched from our root
+        // repository (covers a helper restart that lost the tracked handle).
+        terminateOwnedRootKernelsLocked()
     }
 
     func stopMihomo(withReply reply: @escaping (Bool) -> Void) {
@@ -792,16 +911,26 @@ class Helper: NSObject, HelperProtocol {
         // of one code path. An older GUI talking to this helper cannot reintroduce
         // the LAN hijack.
         let localSubnets = PeerRouteGuard.localAttachedSubnets()
-        let routes = routes.filter { dest, _ in
-            guard PeerRouteGuard.isForbidden(dest, localSubnets: localSubnets) else { return true }
-            log("setupExcludeRoutes: 拒绝 \(dest) — 链路专用或本机直连网段，不得指向隧道")
-            refused += 1
-            refusedList.append(dest)   // P1-8：被拒明细进日志，拒绝≠失败
-            return false
+        var validatedRoutes: [String: String] = [:]
+        for (dest, iface) in routes {
+            guard RouteInputValidator.isValidIPv4CIDR(dest) else {
+                log("setupExcludeRoutes: 拒绝 \(dest) — 非法 IPv4 CIDR")
+                refused += 1; refusedList.append(dest); continue
+            }
+            guard RouteInputValidator.isValidInterfaceName(iface), if_nametoindex(iface) != 0 else {
+                log("setupExcludeRoutes: 拒绝 \(dest) -> \(iface) — 非法或不存在接口")
+                refused += 1; refusedList.append(dest); continue
+            }
+            guard !PeerRouteGuard.isForbidden(dest, localSubnets: localSubnets) else {
+                log("setupExcludeRoutes: 拒绝 \(dest) — 链路专用或本机直连网段，不得指向隧道")
+                refused += 1; refusedList.append(dest); continue
+            }
+            validatedRoutes[dest] = iface
         }
+        let acceptedRoutes = validatedRoutes
 
         // Withdraw only entries we created that are no longer wanted.
-        for (dest, iface) in Self.addedRoutes where routes[dest] != iface {
+        for (dest, iface) in Self.addedRoutes where acceptedRoutes[dest] != iface {
             if Self.routeInterface(exactly: dest) == iface {
                 if Self.runRoute(Self.routeArgs("delete", dest: dest, iface: iface)) {
                     continue
@@ -814,7 +943,7 @@ class Helper: NSObject, HelperProtocol {
             }
         }
 
-        for (dest, iface) in routes {
+        for (dest, iface) in acceptedRoutes {
             if let current = RouteTable.interface(exactly: dest, in: table) {
                 if current == iface {
                     // The peer installed it and still owns it. Nothing to do —
@@ -857,7 +986,7 @@ class Helper: NSObject, HelperProtocol {
 
         Self.addedRoutes = stillOurs
         Self.persistAddedRoutes()
-        log("setupExcludeRoutes: 请求 \(routes.count) 条 — 新建 \(installed)、已存在保持不动 \(present)、失败 \(failed)、拒绝 \(refused)、回收孤儿 \(reclaimed)；自有记账 \(stillOurs.count) 条")
+        log("setupExcludeRoutes: 请求 \(acceptedRoutes.count) 条 — 新建 \(installed)、已存在保持不动 \(present)、失败 \(failed)、拒绝 \(refused)、回收孤儿 \(reclaimed)；自有记账 \(stillOurs.count) 条")
         if !refusedList.isEmpty {
             log("setupExcludeRoutes: 被拒网段（防护性拒绝，不计失败）：\(refusedList.joined(separator: ", "))")
         }
@@ -1066,13 +1195,7 @@ class HelperDelegate: NSObject, NSXPCListenerDelegate {
     /// kernel surviving its dead client is by definition our orphan — the
     /// reality-based counterpart to the `stateMihomoStarted` session flag.
     private static func isRootMihomoRunning() -> Bool {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
-        p.arguments = ["-u", "root", "-x", "mihomo"]
-        p.standardOutput = Pipe(); p.standardError = Pipe()
-        guard (try? p.run()) != nil else { return false }
-        p.waitUntilExit()
-        return p.terminationStatus == 0
+        !ownedRootKernelPIDs().isEmpty
     }
 
     fileprivate static func handleClientExit(pid: Int32) {

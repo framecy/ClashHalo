@@ -59,6 +59,16 @@ struct ProviderEntry: Decodable {
     struct SubInfo: Decodable { let Upload: Int64?; let Download: Int64?; let Total: Int64?; let Expire: Int64? }
 }
 
+struct RuleProvidersPayload: Decodable { let providers: [String: RuleProviderEntry] }
+struct RuleProviderEntry: Decodable, Equatable {
+    let name: String
+    let type: String
+    let vehicleType: String
+    let behavior: String?
+    let ruleCount: Int?
+    let updatedAt: String?
+}
+
 struct TrafficTick: Decodable { let up: Int64; let down: Int64 }
 struct DelayResult: Decodable { let delay: Int }
 
@@ -108,7 +118,7 @@ struct ConnMeta: Decodable {
 
 
 enum MihomoError: LocalizedError {
-    case badURL, http(Int), notRunning, reload(String)
+    case badURL, http(Int), httpMessage(Int, String), notRunning, reload(String)
     /// 订阅（proxy provider）刷新被拒时携带的内核原文。
     ///
     /// 单独一个 case 而不是复用 `.http(code)`：mihomo 对「订阅内容坏了」回的是
@@ -120,11 +130,27 @@ enum MihomoError: LocalizedError {
         switch self {
         case .badURL: return "无效的 API 地址"
         case .http(let c): return "HTTP \(c)"
+        case .httpMessage(let c, let m): return "HTTP \(c)：\(m)"
         case .notRunning: return "内核未运行或地址错误"
         case .reload(let m): return m
         case .provider(let m): return m
         }
     }
+}
+
+struct DNSQueryAnswer: Equatable {
+    let name: String
+    let type: String
+    let ttl: String
+    let data: String
+}
+
+enum DNSQueryOutcome: Equatable {
+    case success([DNSQueryAnswer])
+    case noRecords
+    case unauthorized
+    case timeout
+    case error(String)
 }
 
 

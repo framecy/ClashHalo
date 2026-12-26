@@ -3209,10 +3209,16 @@ extension AppModel {
 
     /// 只供日志区分「DNS 坏」还是「出网坏」，绝不参与成败判定。
     private func classifyTUNDNSForDiagnosis() async -> TUNPublicEgressGate.DNSVerdict {
-        guard let payload = try? await api.dnsQuery(name: "example.com", type: "A") else {
+        switch await api.dnsQuery(name: "example.com", type: "A") {
+        case .success(let answers):
+            let payload: [String: Any] = [
+                "Status": 0,
+                "Answer": answers.map { ["A": $0.data] }
+            ]
+            return TUNPublicEgressGate.classify(payload)
+        case .noRecords, .unauthorized, .timeout, .error:
             return .broken
         }
-        return TUNPublicEgressGate.classify(payload)
     }
 
     /// Verify the kernel really adopted `tun.enable == want`, re-PATCHing while

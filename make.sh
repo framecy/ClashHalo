@@ -4,6 +4,33 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 BUILD="$ROOT/build"
 mkdir -p "$BUILD"
 
+# Local ad-hoc packaging stays the default. Set TEAM_ID + SIGNING_IDENTITY to
+# produce a Developer ID signed build with the strict Helper requirement; the
+# distribution path (notarization + DMG) is Scripts/package.sh.
+TEAM_ID="${TEAM_ID:-}"
+SIGNING_IDENTITY="${SIGNING_IDENTITY:-}"
+SIGN_ID="${SIGNING_IDENTITY:--}"
+HELPER_PLIST="$ROOT/Helper-Info.plist"
+if [ -n "$TEAM_ID" ]; then
+    HELPER_PLIST="$BUILD/Helper-Info.plist"
+    cat > "$HELPER_PLIST" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key><string>com.clashhalo.helper</string>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>CFBundleName</key><string>ClashHaloHelper</string>
+    <key>CFBundleVersion</key><string>$(plutil -extract CFBundleVersion raw "$ROOT/Helper-Info.plist" 2>/dev/null || echo 1.0.36)</string>
+    <key>SMAuthorizedClients</key>
+    <array>
+        <string>anchor apple generic and identifier "com.clashhalo.app" and certificate leaf[subject.OU] = "$TEAM_ID"</string>
+    </array>
+</dict>
+</plist>
+EOF
+fi
+
 echo "[1/4] Building Helper Tool…"
 
 # Auto-increment build number
@@ -22,7 +49,7 @@ swiftc \
     "$ROOT/Sources/Helper/main.swift" "$ROOT/Sources/XPC/ProxyManager.swift" "$ROOT/Sources/XPC/HelperProtocol.swift" \
     -target arm64-apple-macosx14.0 -O \
     -o "$BUILD/com.clashhalo.helper" \
-    -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker "$ROOT/Helper-Info.plist"
+    -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker "$HELPER_PLIST"
 echo "      Helper compiled and Info.plist embedded."
 
 echo "[2/4] Building GUI (xcodebuild Release, sign later)…"
@@ -152,6 +179,9 @@ if [ -s "$MIHOMO_DST" ]; then
         exit 1
     fi
     echo "      mihomo kernel bundled ✓ ($MIHOMO_VERSION)"
+    KERNEL_HASH=$(shasum -a 256 "$MIHOMO_DST" | awk '{print $1}')
+    printf '[{"sha256":"%s","version":"%s","source":"bundled"}]\n' \
+        "$KERNEL_HASH" "$MIHOMO_VERSION" > "$RES/kernel-manifest.json"
 else
     echo "      ============================================================"
     echo "      ⚠️  WARN: mihomo 内核未内置！App 将在首次启动时自动下载。"
@@ -162,12 +192,17 @@ fi
 echo "[4/4] Ad-hoc signing + DMG…"
 xattr -cr "$APP"
 # Sign helper tool
-codesign --force --sign - "$APP/Contents/MacOS/com.clashhalo.helper"
+if [ "$SIGN_ID" = "-" ]; then
+    codesign --force --sign - "$APP/Contents/MacOS/com.clashhalo.helper"
+else
+    codesign --force --verify --verbose --options runtime --sign "$SIGN_ID" \
+        "$APP/Contents/MacOS/com.clashhalo.helper"
+fi
 # Sign mihomo WITHOUT --options runtime: hardened runtime blocks AF_SYSTEM sockets
 # (utun device creation) that mihomo needs for TUN mode even when running as root.
 # Pre-signing before the bundle step prevents --deep from overriding this.
 if [ -f "$APP/Contents/MacOS/mihomo" ]; then
-    codesign --force --sign - "$APP/Contents/MacOS/mihomo"
+    codesign --force --sign "$SIGN_ID" "$APP/Contents/MacOS/mihomo"
 fi
 # Sign the app bundle WITHOUT --deep (--deep would re-sign mihomo with runtime,
 # breaking TUN). Pre-signed nested binaries are preserved in the bundle seal.
@@ -175,7 +210,7 @@ fi
 # pbxproj's CODE_SIGN_ENTITLEMENTS never lands in the product, and hardened
 # runtime without disable-library-validation/allow-unsigned-executable-memory
 # diverges from the Debug build (build-debug.sh).
-codesign --force --options runtime --entitlements "$ROOT/ClashHalo.entitlements" --sign - "$APP"
+codesign --force --options runtime --entitlements "$ROOT/ClashHalo.entitlements" --sign "$SIGN_ID" "$APP"
 # Assemble DMG staging: the app + an /Applications shortcut + a usage guide,
 # so users can drag-install and read how to bypass Gatekeeper (ad-hoc signed).
 STAGE="$BUILD/dmg"

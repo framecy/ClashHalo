@@ -5,12 +5,21 @@ import Combine
 public final class RuleEditorModel: ObservableObject {
     @Published public var nodes: [RuleNode] = []
     @Published public var errorMessage: String? = nil
+    /// Last save's rule diff summary (before → after). Empty before the first save.
+    @Published public var lastDiffSummary: String = ""
+    @Published public var lastAffectedRange: String = ""
     
     private var targetFilePath: String
     private var originalYaml: String = ""
     /// `load()` 时解析出的节点快照。保存时用它区分「改了哪条规则」，
     /// 从而只改动对应的行，而不是把整个 rules 块按节点重建（那会丢掉块内注释）。
     private var loadedNodes: [RuleNode] = []
+
+    /// Preview of unsaved edits (drag/reorder/toggle/add/delete).
+    public var pendingDiffItems: [RuleDiffItem] { RuleDiff.diff(before: loadedNodes, after: nodes) }
+    public var pendingDiffSummary: String { RuleDiff.summary(pendingDiffItems) }
+    public var pendingAffectedRange: String { RuleDiff.affectedRange(before: loadedNodes, after: nodes) ?? "" }
+    public var hasPendingChanges: Bool { !pendingDiffItems.isEmpty }
     
     public init(targetFilePath: String) {
         self.targetFilePath = targetFilePath
@@ -36,6 +45,9 @@ public final class RuleEditorModel: ObservableObject {
             for i in 0..<nodes.count {
                 nodes[i].sort = i
             }
+            let diffItems = RuleDiff.diff(before: loadedNodes, after: nodes)
+            self.lastDiffSummary = RuleDiff.summary(diffItems)
+            self.lastAffectedRange = RuleDiff.affectedRange(before: loadedNodes, after: nodes) ?? ""
             // 保留 rules 块内的注释与空行：旧实现按节点重建整块，用户手写的证据注释
             // 会在每次保存时被清掉（真实配置实测一次空往返少 50 行，其中 43 行注释）。
             let newYaml = try YamlRuleASTEngine.injectRulesPreservingComments(

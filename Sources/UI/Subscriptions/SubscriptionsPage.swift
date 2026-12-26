@@ -1,4 +1,7 @@
 import SwiftUI
+import AppKit
+import CoreImage
+import CoreImage.CIFilterBuiltins
 
 // MARK: - Subscriptions (proxy providers)
 
@@ -38,6 +41,17 @@ struct SubscriptionsPage: View {
     @State private var managedFileProviders: Set<String> = []
     @State private var draftProfileID = ""
     @State private var reloadGeneration = 0
+    @State private var qrTarget: QRShareTarget? = nil
+    @AppStorage("subscriptions.autoRefreshMinutes") private var autoRefreshMinutes = 0
+    @State private var lastAutoRefresh = Date.distantPast
+
+    struct QRShareTarget: Identifiable {
+        let id = UUID()
+        let name: String
+        let url: String
+    }
+
+    private let autoTimer = Timer.publish(every: 60, on: .main, in: .common).autoconnect()
 
     /// 以磁盘清单为准渲染；内核在线时把节点数 / 协议 / 流量等运行时信息补上。
     /// 只用 `/providers` 的数据会让「配置里有、内核还没加载」的订阅整个消失。
@@ -52,6 +66,13 @@ struct SubscriptionsPage: View {
     var body: some View {
         VStack(spacing: 0) {
             PageToolbar {
+                DSMenuPicker(selection: $autoRefreshMinutes, choices: [
+                    DSChoice("自动刷新：关闭", 0),
+                    DSChoice("每 30 分钟", 30),
+                    DSChoice("每小时", 60),
+                    DSChoice("每 6 小时", 360)
+                ])
+                .frame(width: 150)
                 // P2-2（方案 B）：本页刷的是**内核里的 proxy-provider 缓存**，不重写
                 // 磁盘配置文件（那是配置页的事）。文案必须让两者分得开。
                 Button { Task { await updateAll() } } label: { Label("全部刷新节点", systemImage: "arrow.clockwise") }
@@ -105,6 +126,12 @@ struct SubscriptionsPage: View {
             }
         }
         .task { await reload() }
+        .onReceive(autoTimer) { now in
+            guard autoRefreshMinutes > 0, !updatingAll, M.reachable,
+                  now.timeIntervalSince(lastAutoRefresh) >= TimeInterval(autoRefreshMinutes * 60) else { return }
+            lastAutoRefresh = now
+            Task { await updateAll() }
+        }
         // UI-6：内核恢复后自动重取，不需要切走再切回。
         .onChange(of: M.reachable) { _, _ in Task { await reload() } }
         .onChange(of: M.configContentEpoch) { _, _ in Task { await reload() } }
@@ -122,6 +149,9 @@ struct SubscriptionsPage: View {
                                mode: d.mode, originalName: d.originalName)
                 }
             )
+        }
+        .sheet(item: $qrTarget) { target in
+            QRShareSheet(target: target)
         }
         .confirmationDialog("删除订阅「\(confirmDelete ?? "")」？", isPresented: Binding(get: { confirmDelete != nil }, set: { if !$0 { confirmDelete = nil } }), titleVisibility: .visible) {
             Button("删除", role: .destructive) { if let n = confirmDelete { Task { await delete(n) } }; confirmDelete = nil }
@@ -163,17 +193,29 @@ struct SubscriptionsPage: View {
                     } else {
                         Button { Task { await update(p.name) } } label: { Image(systemName: "arrow.clockwise") }
                             .buttonStyle(.borderless).help("刷新内核节点（不重写配置文件）")
+                            .accessibilityLabel("刷新 \(p.name)")
                             .disabled(M.engine.isBusy || (!M.reachable && !managedFileProviders.contains(p.name)))
+                        Button { Task { await healthCheck(p.name) } } label: { Image(systemName: "gauge.with.dots.needle.67percent") }
+                            .buttonStyle(.borderless).help("健康检查：触发全部节点测速")
+                            .accessibilityLabel("健康检查 \(p.name)")
+                            .disabled(M.engine.isBusy || !M.reachable)
+                        if let url = localProviders.first(where: { $0.name == p.name })?.url, !url.isEmpty {
+                            Button { qrTarget = QRShareTarget(name: p.name, url: url) } label: { Image(systemName: "qrcode") }
+                                .buttonStyle(.borderless).help("二维码分享 / 导入")
+                                .accessibilityLabel("二维码分享 \(p.name)")
+                        }
                         if localFileProviders.contains(p.name) {
                             Button { openBindSource(p.name) } label: {
                                 Image(systemName: "link")
                             }
                             .buttonStyle(.borderless)
                             .help("绑定远程源到当前配置；旧版同名源不会自动跨配置继承")
+                            .accessibilityLabel("绑定远程源 \(p.name)")
                             .disabled(M.engine.isBusy)
                         } else {
                             Button { openEdit(p.name) } label: { Image(systemName: "pencil") }
                                 .buttonStyle(.borderless).help("编辑订阅（名称 / 链接 / 策略组）")
+                                .accessibilityLabel("编辑 \(p.name)")
                                 .disabled(M.engine.isBusy)
                             // base64 节点订阅（.txt）内核解析不了，转成本地文件才有节点。
                             Button { Task { await M.convertProviderToLocalFile(name: p.name) } } label: {
@@ -181,10 +223,12 @@ struct SubscriptionsPage: View {
                             }
                             .buttonStyle(.borderless)
                             .help("转为本地订阅：把节点链接列表固化成文件，不再依赖远程源；标准 YAML 订阅直接刷新即可")
+                            .accessibilityLabel("转为本地订阅 \(p.name)")
                             .disabled(M.engine.isBusy)
                         }
                         Button { confirmDelete = p.name } label: { Image(systemName: "trash") }
                             .buttonStyle(.borderless).foregroundColor(DS.Palette.error).help("删除")
+                            .accessibilityLabel("删除订阅 \(p.name)")
                             .disabled(M.engine.isBusy)
                     }
                 }
@@ -201,6 +245,12 @@ struct SubscriptionsPage: View {
                             .truncationMode(.tail)
                             .help("按协议统计的节点数，合计 \(summary.total) 个")
                     }
+                }
+                let duplicates = duplicateCount(for: p)
+                if duplicates > 0 {
+                    Label("\(duplicates) 个节点名与其他订阅重复", systemImage: "exclamationmark.triangle")
+                        .font(.dsCaption).foregroundColor(DS.Palette.warnText)
+                        .help("同名节点可能互相覆盖；检查是否需要重命名或停用其中一个订阅")
                 }
                 if localFileProviders.contains(p.name) && !managedFileProviders.contains(p.name) {
                     Text("该文件未绑定当前配置的远程源；点击链接图标绑定后可下载刷新。")
@@ -221,13 +271,16 @@ struct SubscriptionsPage: View {
                 if let s = p.subscriptionInfo, let total = s.Total, total > 0 {
                     let used = (s.Upload ?? 0) + (s.Download ?? 0)
                     let frac = min(1, Double(used) / Double(total))
-                    VStack(alignment: .leading, spacing: DS.Spacing.xs) {
-                        ProgressView(value: frac).tint(frac > 0.85 ? DS.Palette.error : DS.Palette.accent)
-                        HStack {
-                            Text("\(fmtBytes(Double(used))) / \(fmtBytes(Double(total)))").font(.dsMono).foregroundColor(.secondary)
-                            Spacer(minLength: 0)
+                    HStack(spacing: DS.Spacing.m) {
+                        UsageRing(fraction: frac)
+                        VStack(alignment: .leading, spacing: DS.Spacing.xs) {
+                            Text("\(fmtBytes(Double(used))) / \(fmtBytes(Double(total)))")
+                                .font(.dsMono).foregroundColor(.secondary)
+                            ProgressView(value: frac).tint(frac > 0.85 ? DS.Palette.error : DS.Palette.accent)
                             if let exp = s.Expire, exp > 0 {
-                                Text("到期 " + dateStr(exp)).font(.dsMono).foregroundColor(.secondary)
+                                let days = Int((Double(exp) - Date().timeIntervalSince1970) / 86400)
+                                Text((days >= 0 ? "剩 \(days) 天 · " : "已过期 · ") + dateStr(exp))
+                                    .font(.dsMono).foregroundColor(days >= 0 ? .secondary : DS.Palette.errorText)
                             }
                         }
                     }
@@ -428,6 +481,27 @@ struct SubscriptionsPage: View {
         defer { updatingAll = false }
         _ = await M.refreshProviderNodes()
         await reload()
+    }
+
+    private func healthCheck(_ name: String) async {
+        guard !busy.contains(name), M.reachable else { return }
+        busy.insert(name)
+        defer { busy.remove(name) }
+        do {
+            try await M.api.healthCheckProvider(name)
+            _ = await M.refreshProviderNodes(names: [name])
+            await reload()
+            M.showToast("订阅「\(name)」健康检查已触发", kind: .ok)
+        } catch {
+            M.showToast("健康检查失败：\(error.localizedDescription)", kind: .error)
+        }
+    }
+
+    private func duplicateCount(for p: ProviderEntry) -> Int {
+        let own = Set((p.proxies ?? []).map(\.name))
+        guard !own.isEmpty else { return 0 }
+        let others = Set(displayed.filter { $0.name != p.name }.flatMap { ($0.proxies ?? []).map(\.name) })
+        return own.intersection(others).count
     }
     // 到期日只渲染为墙上日期；formatter 构建一次（LogsPage.logDF 同款写法），
     // 不随每行每次 body 求值重建（DateFormatter 初始化是重对象操作）。
@@ -690,5 +764,73 @@ private struct SubscriptionSheet: View {
         if let err = await onSave(name, url, selected) {
             error = err
         }
+    }
+}
+
+struct QRShareSheet: View {
+    let target: SubscriptionsPage.QRShareTarget
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(spacing: DS.Spacing.m) {
+            Text(target.name).font(.dsCardLabel).lineLimit(1)
+            if let image = qrImage {
+                Image(nsImage: image)
+                    .interpolation(.none)
+                    .resizable()
+                    .frame(width: 220, height: 220)
+                    .padding(DS.Spacing.s)
+                    .background(Color.white)
+                    .clipShape(RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous))
+            } else {
+                ContentUnavailable("无法生成二维码", "qrcode")
+                    .frame(width: 220, height: 220)
+            }
+            Text(target.url)
+                .font(.dsMono)
+                .foregroundColor(.secondary)
+                .textSelection(.enabled)
+                .lineLimit(3)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 320)
+            Text("二维码包含订阅地址，请只分享给你信任的人。")
+                .font(.dsCaption).foregroundColor(.secondary)
+            Button("关闭") { dismiss() }
+                .dsButton(.prominent)
+        }
+        .padding(DS.Spacing.xl)
+        .frame(width: 400)
+    }
+
+    private var qrImage: NSImage? {
+        let filter = CIFilter.qrCodeGenerator()
+        filter.message = Data(target.url.utf8)
+        filter.correctionLevel = "M"
+        guard let output = filter.outputImage else { return nil }
+        let scaled = output.transformed(by: CGAffineTransform(scaleX: 10, y: 10))
+        let context = CIContext()
+        guard let cg = context.createCGImage(scaled, from: scaled.extent) else { return nil }
+        return NSImage(cgImage: cg, size: NSSize(width: 220, height: 220))
+    }
+}
+
+struct UsageRing: View {
+    let fraction: Double
+
+    var body: some View {
+        let clamped = min(max(fraction, 0), 1)
+        let tint = clamped > 0.85 ? DS.Palette.error : DS.Palette.accent
+        ZStack {
+            Circle().stroke(DS.Palette.track, lineWidth: 4)
+            Circle()
+                .trim(from: 0, to: clamped)
+                .stroke(tint, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+            Text("\(Int(clamped * 100))%")
+                .font(.dsCaption).monospacedDigit()
+        }
+        .frame(width: 42, height: 42)
+        .accessibilityElement()
+        .accessibilityLabel("订阅流量已用 \(Int(clamped * 100))%")
     }
 }

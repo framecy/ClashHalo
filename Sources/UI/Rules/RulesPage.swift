@@ -21,14 +21,27 @@ struct RulesPage: View {
         /// 同一刻的节点名快照（内存态，无读盘），供目标下拉区分节点与组（CFG-17）。
         let nodeNames: Set<String>
     }
+    struct RuleTypeGroup: Identifiable {
+        let type: MihomoRuleType
+        let rules: [RuleNode]
+        var id: String { type.rawValue }
+    }
     @State private var editTarget: RuleEditTarget? = nil
     /// UI-10：删除确认（批量与单条共用）。此前「删除」直接执行，
     /// 其余破坏性操作（删订阅/删转发/清空配置）都有确认弹窗。
     @State private var pendingDeleteIDs: Set<UUID> = []
     @State private var showDeleteConfirm = false
+    @State private var typeFilter = "ALL"
+    @State private var actionFilter = "ALL"
+    @State private var onlyEnabled = false
+    @AppStorage("rules.groupByType") private var groupByType = false
+    @State private var showRuleProviders = false
 
     private func matches(_ r: RuleNode) -> Bool {
         let pg = r.proxyGroup ?? ""
+        if typeFilter != "ALL", r.type.rawValue != typeFilter { return false }
+        if actionFilter != "ALL", r.action.rawValue != actionFilter { return false }
+        if onlyEnabled, !r.isEnabled { return false }
         return q.isEmpty || "\(r.type.rawValue)\(r.match)\(pg)".localizedCaseInsensitiveContains(q)
     }
 
@@ -84,6 +97,9 @@ struct RulesPage: View {
                     .dsButton()
                     .disabled(M.engine.isBusy)
 
+                Button { showRuleProviders = true } label: { Label("规则集", systemImage: "square.stack.3d.up") }
+                    .dsButton()
+
 
                 Button(action: {
                     editTarget = RuleEditTarget(node: nil, knownTargets: M.ruleTargetNames,
@@ -95,24 +111,38 @@ struct RulesPage: View {
                 .disabled(M.engine.isBusy)
             })
 
+            ruleFilterBar
+            if model.hasPendingChanges, q.isEmpty, typeFilter == "ALL", actionFilter == "ALL" {
+                pendingChangesBanner
+            }
+
             if let err = model.errorMessage {
                 ContentUnavailable("加载出错: \(err)", "exclamationmark.triangle")
             } else if model.nodes.isEmpty {
                 ContentUnavailable("没有规则 (未找到 rules: 节点)", "list.bullet.rectangle")
             } else {
-                List(selection: $selection) {
-                    ForEach(rows) { r in
-                        row(r).tag(r.id)
-                    }
-                    .onMove { indices, newOffset in
-                        // Only allow move when not filtering to prevent data corruption
-                        if q.isEmpty {
-                            model.nodes.move(fromOffsets: indices, toOffset: newOffset)
-                            saveAndReloadKernel()
+                if groupByType || !q.isEmpty || typeFilter != "ALL" || actionFilter != "ALL" {
+                    List(selection: $selection) {
+                        ForEach(ruleGroups(rows), id: \.type) { group in
+                            Section(group.type.rawValue) {
+                                ForEach(group.rules) { r in row(r).tag(r.id) }
+                            }
                         }
                     }
+                    .listStyle(.inset(alternatesRowBackgrounds: true))
+                } else {
+                    List(selection: $selection) {
+                        ForEach(rows) { r in
+                            row(r).tag(r.id)
+                        }
+                        .onMove { indices, newOffset in
+                            // Drag reorder is previewed first; the banner below
+                            // the toolbar shows the affected range before Apply.
+                            model.nodes.move(fromOffsets: indices, toOffset: newOffset)
+                        }
+                    }
+                    .listStyle(.inset(alternatesRowBackgrounds: true))
                 }
-                .listStyle(.inset(alternatesRowBackgrounds: true))
             }
         }
         .onAppear {
@@ -145,6 +175,10 @@ struct RulesPage: View {
                 }
             }
         }
+        .sheet(isPresented: $showRuleProviders) {
+            RuleProviderSheet()
+                .environmentObject(M)
+        }
         // UI-10：删规则（批量/单条）统一走确认弹窗，对齐删订阅范式。
         .confirmationDialog("删除 \(pendingDeleteIDs.count) 条规则？",
                             isPresented: $showDeleteConfirm, titleVisibility: .visible) {
@@ -161,7 +195,8 @@ struct RulesPage: View {
     }
 
     private func row(_ r: RuleNode) -> some View {
-        HStack(spacing: DS.Spacing.s) {
+        let shadowed = isShadowed(r)
+        return HStack(spacing: DS.Spacing.s) {
             DSCompactSwitch(isOn: r.isEnabled, isEnabled: !M.engine.isBusy, accessibilityText: "启用规则") {
                 model.toggleNode(id: r.id)
                 saveAndReloadKernel()
@@ -177,6 +212,13 @@ struct RulesPage: View {
                 .font(.dsMono).lineLimit(1)
                 .strikethrough(!r.isEnabled)
                 .opacity(r.isEnabled ? 1.0 : 0.5)
+
+            if shadowed {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.dsCaption)
+                    .foregroundColor(DS.Palette.warn)
+                    .help("可能被前序规则遮蔽：相同匹配或更早的 MATCH 已先命中")
+            }
 
             Spacer()
 
@@ -216,12 +258,179 @@ struct RulesPage: View {
         }
     }
 
+    private var ruleFilterBar: some View {
+        HStack(spacing: DS.Spacing.s) {
+            DSMenuPicker(selection: $typeFilter, choices: [DSChoice("类型：全部", "ALL")] + MihomoRuleType.allCases.map {
+                DSChoice($0.rawValue, $0.rawValue)
+            }).frame(width: 150)
+
+            DSMenuPicker(selection: $actionFilter, choices: [DSChoice("动作：全部", "ALL")] + RuleAction.allCases.map {
+                DSChoice($0.rawValue, $0.rawValue)
+            }).frame(width: 150)
+
+            Toggle("仅启用", isOn: $onlyEnabled)
+                .toggleStyle(.checkbox)
+                .font(.dsBody)
+
+            Toggle("按类型分组", isOn: $groupByType)
+                .toggleStyle(.checkbox)
+                .font(.dsBody)
+
+            Spacer(minLength: 0)
+            Text("\(model.nodes.filter(matches).count)/\(model.nodes.count) 条")
+                .font(.dsBody).foregroundColor(.secondary)
+        }
+        .padding(.horizontal, DS.Layout.pageContentInset)
+        .padding(.vertical, DS.Spacing.s)
+        .background(DS.Palette.windowBg)
+        .overlay(alignment: .bottom) { Divider().overlay(DS.Palette.separator) }
+    }
+
+    private var pendingChangesBanner: some View {
+        HStack(spacing: DS.Spacing.s) {
+            Image(systemName: "arrow.triangle.2.circlepath")
+                .foregroundColor(DS.Palette.info)
+            Text("待应用：\(model.pendingDiffSummary)" + (model.pendingAffectedRange.isEmpty ? "" : " · 受影响 \(model.pendingAffectedRange)"))
+                .font(.dsBody)
+            Spacer(minLength: 0)
+            Button("应用更改") { saveAndReloadKernel() }
+                .dsButton(.prominent)
+                .disabled(M.engine.isBusy)
+        }
+        .padding(.horizontal, DS.Layout.pageContentInset)
+        .padding(.vertical, DS.Spacing.s)
+        .background(DS.Palette.info.opacity(0.08))
+        .overlay(alignment: .bottom) { Divider().overlay(DS.Palette.separator) }
+    }
+
+    private func ruleGroups(_ rows: [RuleNode]) -> [RuleTypeGroup] {
+        var order: [MihomoRuleType] = []
+        var map: [MihomoRuleType: [RuleNode]] = [:]
+        for row in rows {
+            if map[row.type] == nil { order.append(row.type) }
+            map[row.type, default: []].append(row)
+        }
+        return order.map { RuleTypeGroup(type: $0, rules: map[$0] ?? []) }
+    }
+
+    private func isShadowed(_ node: RuleNode) -> Bool {
+        guard node.isEnabled, let idx = model.nodes.firstIndex(where: { $0.id == node.id }) else { return false }
+        for prev in model.nodes.prefix(idx) where prev.isEnabled {
+            if prev.type == .match { return true }
+            if prev.type == node.type && prev.match == node.match { return true }
+        }
+        return false
+    }
+
     /// Transactional save: isBusy + disk backup + reload (or disk-only when
     /// kernel is down) + refreshRules. On reload failure the disk is rolled back
     /// and the in-memory model is reloaded from the restored file.
     private func saveAndReloadKernel() {
         M.applyRuleEditorSave(save: { self.model.save() }) { ok in
             if !ok { self.reloadModel() }
+        }
+    }
+}
+
+/// Rule-provider management entry. The kernel exposes `/providers/rules`; this
+/// sheet lists them, shows behavior/vehicle/count/last update, and refreshes a
+/// single provider. Structural enable/disable still requires editing the
+/// profile, so it is deliberately not a fake toggle.
+struct RuleProviderSheet: View {
+    @EnvironmentObject var M: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var providers: [RuleProviderEntry] = []
+    @State private var loading = true
+    @State private var busy: Set<String> = []
+    @State private var error: String? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: DS.Spacing.m) {
+            HStack(spacing: DS.Spacing.s) {
+                Label("规则集 / Rule Providers", systemImage: "square.stack.3d.up")
+                    .font(.dsCardLabel)
+                Spacer()
+                Button { Task { await reload() } } label: { Label("刷新", systemImage: "arrow.clockwise") }
+                    .dsButton()
+                Button("关闭") { dismiss() }
+                    .dsButton()
+            }
+            if loading {
+                ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let error {
+                VStack(spacing: DS.Spacing.s) {
+                    Text(error).font(.dsBody).foregroundColor(DS.Palette.errorText)
+                    Text("规则集由配置中的 rule-providers 定义；内核连接后可查看与更新。")
+                        .font(.dsCaption).foregroundColor(.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if providers.isEmpty {
+                ContentUnavailable("当前配置未定义 rule-providers", "square.stack.3d.up")
+            } else {
+                ScrollView {
+                    VStack(spacing: DS.Spacing.s) {
+                        ForEach(providers.sorted { $0.name < $1.name }, id: \.name) { p in
+                            row(p)
+                        }
+                    }
+                }
+            }
+            Text("启用/禁用规则集需要在配置中增删对应 provider 与 RULE-SET 规则；此处提供只读状态与单条更新，避免误写配置。")
+                .font(.dsCaption).foregroundColor(.secondary)
+        }
+        .padding(DS.Spacing.xl)
+        .frame(width: 620, height: 440)
+        .task { await reload() }
+    }
+
+    private func row(_ p: RuleProviderEntry) -> some View {
+        HStack(spacing: DS.Spacing.s) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(p.name).font(.dsBodySemibold).lineLimit(1)
+                HStack(spacing: DS.Spacing.s) {
+                    Text(p.vehicleType).font(.dsCaption).foregroundColor(.secondary)
+                    if let behavior = p.behavior { Text(behavior).font(.dsCaption).foregroundColor(.secondary) }
+                    if let count = p.ruleCount { Text("\(count) 条").font(.dsCaption).foregroundColor(.secondary) }
+                    if let updated = p.updatedAt, !updated.isEmpty {
+                        Text(updated.prefix(19).replacingOccurrences(of: "T", with: " "))
+                            .font(.dsCaption).foregroundColor(.secondary)
+                    }
+                }
+            }
+            Spacer(minLength: 0)
+            if busy.contains(p.name) { ProgressView().controlSize(.mini) }
+            Button { update(p) } label: { Label("更新", systemImage: "arrow.clockwise") }
+                .dsButton()
+                .disabled(busy.contains(p.name) || M.engine.isBusy)
+        }
+        .padding(DS.Spacing.m)
+        .background(DS.Palette.fillFaint)
+        .clipShape(RoundedRectangle(cornerRadius: DS.Radius.chip, style: .continuous))
+    }
+
+    private func reload() async {
+        loading = true
+        defer { loading = false }
+        guard M.reachable else { error = "内核未连接，无法读取 rule-providers 状态"; return }
+        do {
+            providers = Array(try await M.api.fetchRuleProviders().providers.values)
+            error = nil
+        } catch {
+            self.error = "读取规则集失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func update(_ p: RuleProviderEntry) {
+        busy.insert(p.name)
+        Task {
+            defer { Task { @MainActor in busy.remove(p.name) } }
+            do {
+                try await M.api.updateRuleProvider(p.name)
+                await reload()
+                await MainActor.run { M.showToast("规则集 \(p.name) 已更新", kind: .ok) }
+            } catch {
+                await MainActor.run { M.showToast("规则集更新失败：\(error.localizedDescription)", kind: .error) }
+            }
         }
     }
 }

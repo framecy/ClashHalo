@@ -30,24 +30,90 @@ public final class YamlRuleASTEngine {
     public static func serialize(node: RuleNode) -> String {
         let prefix = node.isEnabled ? "-" : "# -"
         let rawNote = node.note?.trimmingCharacters(in: .whitespaces) ?? ""
-        let parameter: String? = ruleParameterTokens.contains(rawNote.lowercased()) ? rawNote : nil
-        let comment: String? = (parameter == nil && !rawNote.isEmpty) ? rawNote : nil
+        var parameters = node.parameters
+        let noteIsParameter = ruleParameterTokens.contains(rawNote.lowercased())
+        if noteIsParameter, !rawNote.isEmpty, !parameters.contains(where: { $0.lowercased() == rawNote.lowercased() }) {
+            parameters.append(rawNote)
+        }
+        let comment: String? = (!noteIsParameter && !rawNote.isEmpty) ? rawNote : nil
 
         func line(_ body: String) -> String {
             var out = "\(prefix) \(body)"
-            if let parameter { out += ",\(parameter)" }
+            if !parameters.isEmpty { out += "," + parameters.joined(separator: ",") }
             if let comment { out += " # \(comment)" }
             return out
         }
 
-        // MATCH 规则无需 match 参数
-        if node.type == .match {
-            let actionStr = node.action == .proxy ? (node.proxyGroup ?? "PROXY") : node.action.rawValue
-            return line("MATCH,\(actionStr)")
+        let actionStr: String
+        if node.action == .proxy {
+            actionStr = node.proxyGroup ?? "PROXY"
+        } else {
+            actionStr = node.action.rawValue
         }
 
-        let actionStr = node.action == .proxy ? (node.proxyGroup ?? "PROXY") : node.action.rawValue
+        // MATCH 规则无需 match 参数
+        if node.type == .match {
+            return line("MATCH,\(actionStr)")
+        }
         return line("\(node.type.rawValue),\(node.match),\(actionStr)")
+    }
+
+    /// Split a rule line on top-level commas only. Logical rules carry a nested
+    /// expression like `AND,((DOMAIN,a.com),(NETWORK,TCP)),PROXY`; a naive split
+    /// breaks that expression into unrelated fields.
+    static func splitRuleFields(_ content: String) -> [String] {
+        var fields: [String] = []
+        var current = ""
+        var depth = 0
+        var quote: Character? = nil
+        var escaped = false
+        for ch in content {
+            if let q = quote {
+                current.append(ch)
+                if escaped { escaped = false }
+                else if q == "\"" && ch == "\\" { escaped = true }
+                else if ch == q { quote = nil }
+                continue
+            }
+            if ch == "'" || ch == "\"" { quote = ch; current.append(ch); continue }
+            if ch == "(" { depth += 1; current.append(ch); continue }
+            if ch == ")" { depth = max(0, depth - 1); current.append(ch); continue }
+            if ch == ",", depth == 0 {
+                fields.append(current.trimmingCharacters(in: .whitespaces))
+                current = ""
+                continue
+            }
+            current.append(ch)
+        }
+        fields.append(current.trimmingCharacters(in: .whitespaces))
+        return fields
+    }
+
+    private static func parseAction(_ raw: String) -> (RuleAction, String?) {
+        switch raw.uppercased() {
+        case "DIRECT": return (.direct, nil)
+        case "REJECT": return (.reject, nil)
+        case "REJECT-DROP": return (.rejectDrop, nil)
+        case "PASS": return (.pass, nil)
+        case "COMPATIBLE": return (.compatible, nil)
+        default: return (.proxy, raw)
+        }
+    }
+
+    private static func parseExtras(_ extras: ArraySlice<String>, comment: String?) -> (parameters: [String], note: String?) {
+        var parameters: [String] = []
+        var note: String? = nil
+        for raw in extras {
+            let token = raw.trimmingCharacters(in: .whitespaces)
+            guard !token.isEmpty else { continue }
+            if ruleParameterTokens.contains(token.lowercased()) {
+                parameters.append(token)
+            } else if note == nil {
+                note = token
+            }
+        }
+        if note == nil { note = comment }
+        return (parameters, note)
     }
 
     /// 取行尾注释（`#` 之后的内容）。与 `YamlScalar.stripInlineComment` 同一口径：
@@ -82,42 +148,47 @@ public final class YamlRuleASTEngine {
         // is data. The old first-`#` cut silently deleted any rule whose value
         // contained `#` the moment the editor saved.
         content = YamlScalar.stripInlineComment(content)
-        let parts = content.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        let parts = splitRuleFields(content)
         guard parts.count >= 2 else { return nil } // 至少 TYPE,ACTION (MATCH)
         
         let typeStr = parts[0]
         guard let type = MihomoRuleType(rawValue: typeStr.uppercased()) else { return nil }
-        
+
         if type == .match {
-            let actionStr = parts[1].uppercased()
-            var action: RuleAction = .proxy
-            var proxyGroup: String? = parts[1]
-            if actionStr == "DIRECT" { action = .direct; proxyGroup = nil }
-            else if actionStr == "REJECT" { action = .reject; proxyGroup = nil }
-            
-            return RuleNode(type: type, match: "", action: action, sort: 0, isEnabled: isEnabled, proxyGroup: proxyGroup)
+            let (action, proxyGroup) = parseAction(parts[1])
+            let extras = parseExtras(parts.dropFirst(2), comment: commentNote)
+            return RuleNode(type: type, match: "", action: action, sort: 0, isEnabled: isEnabled,
+                            proxyGroup: proxyGroup, note: extras.note, parameters: extras.parameters)
         }
         
         guard parts.count >= 3 else { return nil }
         let match = parts[1]
-        let actionStr = parts[2].uppercased()
-        
-        var action: RuleAction = .proxy
-        var proxyGroup: String? = parts[2] // 原始字符串，保留大小写
-        if actionStr == "DIRECT" { action = .direct; proxyGroup = nil }
-        else if actionStr == "REJECT" { action = .reject; proxyGroup = nil }
-        
-        let note = parts.count > 3 ? parts[3] : commentNote
-        
-        return RuleNode(type: type, match: match, action: action, sort: 0, isEnabled: isEnabled, proxyGroup: proxyGroup, note: note)
+        let (action, proxyGroup) = parseAction(parts[2])
+        var extras = parseExtras(parts.dropFirst(3), comment: commentNote)
+        // Backward compatibility: the legacy model exposed a lone parameter
+        // token (e.g. no-resolve) through `note`. Keep that mirror when there is
+        // no real comment, while `parameters` remains the structured truth.
+        if extras.note == nil, commentNote == nil, extras.parameters.count == 1 {
+            extras.note = extras.parameters[0]
+        }
+        return RuleNode(type: type, match: match, action: action, sort: 0, isEnabled: isEnabled,
+                        proxyGroup: proxyGroup, note: extras.note, parameters: extras.parameters)
     }
     
     /// 获取文件中的所有规则
     public static func extractRules(from yaml: String) -> [RuleNode] {
+        extractRulesDetailed(from: yaml).rules
+    }
+
+    /// Extract parsed rules plus opaque lines that must stay at their original
+    /// anchor. Unknown rule-shaped lines are never promoted to editable nodes.
+    public static func extractRulesDetailed(from yaml: String) -> RuleExtraction {
         let lines = configLines(yaml)
         var rules: [RuleNode] = []
+        var opaque: [OpaqueRuleLine] = []
         var inRulesBlock = false
         var sortIndex = 0
+        var lastRuleID: UUID? = nil
 
         for line in lines {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
@@ -134,11 +205,20 @@ public final class YamlRuleASTEngine {
                     var n = node
                     n.sort = sortIndex
                     rules.append(n)
+                    lastRuleID = n.id
                     sortIndex += 1
+                } else {
+                    let looksLikeRule = trimmed.hasPrefix("-") || trimmed.hasPrefix("# -")
+                    if looksLikeRule {
+                        opaque.append(OpaqueRuleLine(
+                            raw: line,
+                            afterRuleIndex: lastRuleID == nil ? nil : sortIndex - 1,
+                            anchorID: lastRuleID))
+                    }
                 }
             }
         }
-        return rules
+        return RuleExtraction(rules: rules, opaque: opaque)
     }
     
     /// 在 `rules:` 块**首部**插入一行序列化后的规则，其余字节原样保留。
@@ -248,6 +328,8 @@ public final class YamlRuleASTEngine {
         var rulesKeyLine: String? = nil
         var rows: [BlockRow] = []
         var blockDone = false
+        var parsedCount = 0
+        var lastRuleID: UUID? = nil
 
         for raw in lines {
             let trimmed = raw.trimmingCharacters(in: .whitespaces)
@@ -285,11 +367,23 @@ public final class YamlRuleASTEngine {
 
             if inRulesBlock {
                 // 第 k 个能解析成规则的块内行，对应 load() 时的第 k 个节点。
-                let parsedCount = rows.reduce(into: 0) { n, r in if case .rule = r { n += 1 } }
-                if parseLine(raw) != nil, parsedCount < loadedNodes.count {
-                    rows.append(.rule(id: loadedNodes[parsedCount].id, raw: raw))
+                let parsed = parseLine(raw)
+                if parsed != nil, parsedCount < loadedNodes.count {
+                    let id = loadedNodes[parsedCount].id
+                    rows.append(.rule(id: id, raw: raw))
+                    lastRuleID = id
+                    parsedCount += 1
+                } else if parsed != nil {
+                    // More parsed rules than load() saw: keep the extra line
+                    // verbatim rather than silently dropping it.
+                    rows.append(.opaque(raw: raw, anchorID: lastRuleID))
                 } else {
-                    rows.append(.plain(raw))
+                    let trimmed = raw.trimmingCharacters(in: .whitespaces)
+                    if trimmed.hasPrefix("-") || trimmed.hasPrefix("# -") {
+                        rows.append(.opaque(raw: raw, anchorID: lastRuleID))
+                    } else {
+                        rows.append(.plain(raw))
+                    }
                 }
                 continue
             }
@@ -316,6 +410,8 @@ public final class YamlRuleASTEngine {
         case plain(String)
         /// 一条规则行；`id` 是 `load()` 时对应节点的 id。
         case rule(id: UUID, raw: String)
+        /// 无法解析的规则行；固定锚定在加载时前一条规则之后，不参与注释搬移。
+        case opaque(raw: String, anchorID: UUID?)
     }
 
     /// 重建 `rules:` 块。注释跟随规则移动，删掉的规则把注释移交给下一条存活规则。
@@ -323,6 +419,8 @@ public final class YamlRuleASTEngine {
                                     loadedNodes: [RuleNode],
                                     rows: [BlockRow]) -> [String] {
         var comments: [UUID: [String]] = [:]
+        var opaqueByAnchor: [UUID: [String]] = [:]
+        var leadingOpaque: [String] = []
         var pending: [String] = []
 
         for row in rows {
@@ -332,6 +430,15 @@ public final class YamlRuleASTEngine {
             case .rule(let id, _):
                 // 一条规则前的注释归它；若同一 id 已出现过（重复匹配的规则行），追加。
                 comments[id, default: []].append(contentsOf: pending)
+                pending = []
+            case .opaque(let raw, let anchorID):
+                var block = pending
+                block.append(raw)
+                if let anchorID {
+                    opaqueByAnchor[anchorID, default: []].append(contentsOf: block)
+                } else {
+                    leadingOpaque.append(contentsOf: block)
+                }
                 pending = []
             }
         }
@@ -343,21 +450,26 @@ public final class YamlRuleASTEngine {
         let alive = Set(nodes.map(\.id))
         var carry: [String] = []
         var effective: [UUID: [String]] = [:]
+        var effectiveOpaque: [UUID: [String]] = [:]
         for loaded in loadedNodes {
             let own = comments[loaded.id] ?? []
+            let ownOpaque = opaqueByAnchor[loaded.id] ?? []
             if alive.contains(loaded.id) {
                 // carry 来自前面被删规则的注释，own 是本规则紧邻的注释：
                 // carry 在前才保持文件原有顺序。
                 effective[loaded.id] = carry + own
+                effectiveOpaque[loaded.id] = ownOpaque
                 carry = []
             } else {
                 carry += own
+                carry += ownOpaque
             }
         }
         tail = carry + tail
 
         // `rules:` 这一行由扫描阶段原样输出（含行尾注释），这里只产出块内内容。
         var result: [String] = []
+        result.append(contentsOf: leadingOpaque)
 
         // 原始行（用于未改动规则逐字节复用）与缩进。
         var rawByID: [UUID: String] = [:]
@@ -376,6 +488,9 @@ public final class YamlRuleASTEngine {
                     String(raw.prefix { $0 == " " || $0 == "\t" })
                 } ?? "  "
                 result.append(indent + serialize(node: node))
+            }
+            for extra in effectiveOpaque[node.id] ?? [] {
+                result.append(contentsOf: extra.components(separatedBy: "\n"))
             }
         }
         for extra in tail {

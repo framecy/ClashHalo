@@ -127,21 +127,12 @@ import SystemConfiguration
         }
     }
 
-    /// Check via pgrep whether mihomo is owned by root and set the flag accordingly.
-    /// Uses exact name match (-x) to avoid false positives from similarly named binaries.
-    /// Blocks the calling thread briefly — only call from Tasks, not the main run loop.
+    /// Check whether a root-owned kernel from our own managed paths is running.
+    /// Matching the executable path avoids mistaking another client's mihomo for
+    /// ours (the old `pgrep -u root -x mihomo` did exactly that).
     func syncRunningAsRootIfNeeded() async {
         guard !runningAsRoot else { return }
-        let isRootOwned = await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
-            DispatchQueue.global().async {
-                let p = Process()
-                p.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
-                p.arguments = ["-u", "root", "-x", "mihomo"]
-                p.standardOutput = Pipe()
-                try? p.run(); p.waitUntilExit()
-                cont.resume(returning: p.terminationStatus == 0)
-            }
-        }
+        let isRootOwned = await Self.managedKernels(at: kernelPath).contains(where: { $0.root })
         if isRootOwned { runningAsRoot = true }
     }
 
@@ -531,33 +522,7 @@ import SystemConfiguration
     /// 纯文本版 `setTopLevelScalars`：把标量/一层嵌套块渲染进 YAML 文本。
     /// 抽出来给持久化事务做「候选内容预校验」用（见 `composedConfig`）。
     static func applyingScalars(_ kv: [String: Any], to text: String) -> String {
-        var lines = text.components(separatedBy: "\n")
-        func render(_ v: Any) -> String {
-            if let b = v as? Bool { return b ? "true" : "false" }
-            if let i = v as? Int { return "\(i)" }
-            if let d = v as? Double { return "\(Int(d))" }
-            if let s = v as? String { return Self.quoteYAMLScalarIfNeeded(s) }
-            return "\(v)"
-        }
-
-        for (key, value) in kv {
-            if let nested = value as? [String: Any] {
-                // Handle one level of nesting for known blocks: tun, dns, sniffer
-                applyingNestedScalars(parent: key, kv: nested, in: &lines)
-            } else {
-                let val = render(value)
-                var found = false
-                for i in lines.indices {
-                    let line = lines[i]
-                    guard !line.hasPrefix(" "), !line.hasPrefix("\t"), line.hasPrefix(key) else { continue }
-                    if line.dropFirst(key.count).first == ":" {
-                        lines[i] = "\(key): \(val)"; found = true; break
-                    }
-                }
-                if !found { lines.insert("\(key): \(val)", at: 0) }
-            }
-        }
-        return lines.joined(separator: "\n")
+        YamlScalar.applyingScalars(kv, to: text)
     }
 
     /// 事务用的候选内容：把这笔写入和运行态 TUN 状态一次渲染到内存，**不落盘**。
@@ -595,53 +560,7 @@ import SystemConfiguration
     }
 
     static func applyingNestedScalars(parent: String, kv: [String: Any], in lines: inout [String]) {
-        func render(_ v: Any) -> String {
-            if let b = v as? Bool { return b ? "true" : "false" }
-            if let i = v as? Int { return "\(i)" }
-            if let d = v as? Double { return "\(Int(d))" }
-            if let s = v as? String { return Self.quoteYAMLScalarIfNeeded(s) }
-            if let arr = v as? [Any] {
-                return "[" + arr.map { "\($0)" }.joined(separator: ", ") + "]"
-            }
-            return "\(v)"
-        }
-
-        var parentIdx = -1
-        for i in lines.indices {
-            let line = lines[i]
-            if !line.hasPrefix(" ") && !line.hasPrefix("\t") && line.hasPrefix("\(parent):") {
-                parentIdx = i; break
-            }
-        }
-
-        if parentIdx == -1 {
-            // Parent not found, add it to the top
-            lines.insert("\(parent):", at: 0)
-            for (k, v) in kv {
-                lines.insert("  \(k): \(render(v))", at: 1)
-            }
-            return
-        }
-
-        for (k, v) in kv {
-            var found = false
-            let val = render(v)
-            var i = parentIdx + 1
-            while i < lines.count {
-                let line = lines[i]
-                if !line.hasPrefix(" ") && !line.hasPrefix("\t") && !line.isEmpty { break }
-                let trimmed = line.trimmingCharacters(in: .whitespaces)
-                if trimmed.hasPrefix("\(k):") {
-                    let indent = String(line.prefix(while: { $0 == " " || $0 == "\t" }))
-                    lines[i] = "\(indent.isEmpty ? "  " : indent)\(k): \(val)"
-                    found = true; break
-                }
-                i += 1
-            }
-            if !found {
-                lines.insert("  \(k): \(val)", at: parentIdx + 1)
-            }
-        }
+        YamlScalar.applyingNestedScalars(parent: parent, kv: kv, in: &lines)
     }
 
     // MARK: - proxy-providers (config.yaml editing)
@@ -1386,11 +1305,12 @@ import SystemConfiguration
     /// Matching on the executable path — macOS `ps -o comm` prints it in full —
     /// rather than on the process name is the whole point: a `mihomo` belonging
     /// to another client, or one the user runs by hand from a terminal, is not
-    /// ours to signal. (The helper's root start path can afford a blanket
-    /// `killall mihomo` because it needs the utun and ports unconditionally; the
-    /// user-mode path has no such excuse.)
+    /// ours to signal. Root-started kernels live in the Helper's root repository
+    /// and are also matched here so stop/reap never falls back to a global
+    /// `killall`.
     nonisolated private static func managedKernels(at kernelPath: String) async -> [(pid: Int32, root: Bool)] {
         let suffix = "/Library/Application Support/ClashHalo/bin/mihomo"
+        let rootPrefix = KernelTrust.rootRepoDirectory + "/"
         return await withCheckedContinuation { (cont: CheckedContinuation<[(pid: Int32, root: Bool)], Never>) in
             DispatchQueue.global().async {
                 let p = Process()
@@ -1420,7 +1340,7 @@ import SystemConfiguration
                     // `/System/Volumes/Data/Users/...` form of a home path, and a
                     // near-miss here would silently disable the whole reap.
                     // Still specific enough that no foreign `mihomo` matches.
-                    guard comm == kernelPath || comm.hasSuffix(suffix) else { continue }
+                    guard comm == kernelPath || comm.hasSuffix(suffix) || comm.hasPrefix(rootPrefix) else { continue }
                     found.append((pid, uid == 0))
                 }
                 cont.resume(returning: found)
@@ -1981,16 +1901,18 @@ import SystemConfiguration
         // a few hundred ms — worth polling for. Without one, either nothing is
         // running (single quick pgrep confirms) or the process needs the helper
         // force-stop anyway — don't stall in front of it.
-        let gone = await Self.waitForMihomoExit(deadline: gracefulAttempted ? 1.2 : 0.15)
+        let path = kernelPath
+        let gone = await Self.waitForMihomoExit(deadline: gracefulAttempted ? 1.2 : 0.15, kernelPath: path)
         if !gone {
-            // Helper stop with hard timeout, then killall safety net — both off MainActor.
+            // Helper stop with hard timeout (root kernels), then signal only
+            // our own user-mode kernels — never a global `killall mihomo`.
             await Task.detached(priority: .userInitiated) {
                 _ = await XPCManager.shared.callStopMihomo(timeout: 4.0)
-                let t = Process(); t.executableURL = URL(fileURLWithPath: "/usr/bin/killall")
-                t.arguments = ["-9", "mihomo"]
-                t.standardOutput = Pipe(); t.standardError = Pipe()
-                try? t.run(); t.waitUntilExit()
             }.value
+            for o in await Self.managedKernels(at: path) where !o.root { kill(o.pid, SIGTERM) }
+            if !(await Self.managedKernelsGone(at: path, within: 0.5)) {
+                for o in await Self.managedKernels(at: path) where !o.root { kill(o.pid, SIGKILL) }
+            }
         }
 
         // Kernel is gone — clear the root-mode ownership flag. Leaving it true
@@ -2012,18 +1934,12 @@ import SystemConfiguration
     /// the helper-stop + killall path). Only pgrep status 1 ("no match") counts
     /// as gone — exec/usage errors keep polling so we never skip the safety net
     /// on a false negative.
-    nonisolated static func waitForMihomoExit(deadline: TimeInterval) async -> Bool {
+    nonisolated static func waitForMihomoExit(deadline: TimeInterval,
+                                              kernelPath: String = NSHomeDirectory() + "/Library/Application Support/ClashHalo/bin/mihomo") async -> Bool {
         await Task.detached(priority: .userInitiated) {
             let end = Date().addingTimeInterval(deadline)
             while true {
-                let p = Process()
-                p.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
-                p.arguments = ["-x", "mihomo"]
-                p.standardOutput = Pipe(); p.standardError = Pipe()
-                if (try? p.run()) != nil {
-                    p.waitUntilExit()
-                    if p.terminationStatus == 1 { return true }
-                }
+                if await Self.managedKernels(at: kernelPath).isEmpty { return true }
                 if Date() >= end { return false }
                 try? await Task.sleep(nanoseconds: 100_000_000)
             }

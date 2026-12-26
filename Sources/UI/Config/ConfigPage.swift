@@ -91,6 +91,7 @@ struct ConfigPage: View {
                 ScrollView {
                     VStack(spacing: DS.Spacing.l) {
                         if !drift.isEmpty { driftBanner }
+                        ConfigOverlayCard()
                         // 接管还没开时，把三步清单压在配置列表上方：导入成功后
                         // 「第 1 步变勾」就在原地可见，接管一开即退场。
                         if GettingStartedCard.shouldShowAboveProfileList(M) {
@@ -281,6 +282,64 @@ struct ConfigPage: View {
         if s < 3600 { return "\(s/60) 分钟前" }
         if s < 86400 { return "\(s/3600) 小时前" }
         return "\(s/86400) 天前"
+    }
+}
+
+// MARK: - Config overlay (merge layer)
+
+struct ConfigOverlayCard: View {
+    @EnvironmentObject var M: AppModel
+    @State private var text = ""
+    @State private var loaded = false
+
+    var body: some View {
+        Card(title: "配置覆盖层", icon: "square.3.layers.3d") {
+            VStack(alignment: .leading, spacing: DS.Spacing.s) {
+                Text("在配置之上应用顶层标量或一层嵌套键（如 mode、dns.enable、fake-ip-filter 流式数组）。应用走备份 → 校验 → 重载 → 失败回滚；未知行不会被重排。")
+                    .font(.dsBody).foregroundColor(.secondary)
+                TextEditor(text: $text)
+                    .font(.dsMono)
+                    .frame(minHeight: 100, maxHeight: 160)
+                    .padding(DS.Spacing.xs)
+                    .background(DS.Palette.controlBg)
+                    .clipShape(RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous).stroke(DS.Palette.border, lineWidth: 1))
+                HStack(spacing: DS.Spacing.s) {
+                    Button("应用覆盖") { apply() }
+                        .dsButton(.prominent)
+                        .disabled(M.engine.isBusy)
+                    Button("载入上一版") {
+                        if let prev = ConfigOverlayStore.loadBackup() { text = prev }
+                    }
+                    .dsButton()
+                    .disabled(ConfigOverlayStore.loadBackup() == nil)
+                    Button("清空") { text = "" }
+                        .dsButton()
+                    Spacer(minLength: 0)
+                    Text("保存位置：Application Support/ClashHalo/overrides.yaml")
+                        .font(.dsCaption).foregroundColor(.secondary).lineLimit(1)
+                }
+            }
+        }
+        .onAppear {
+            guard !loaded else { return }
+            loaded = true
+            text = ConfigOverlayStore.load()
+        }
+    }
+
+    private func apply() {
+        let parsed = ConfigOverlay.parse(text)
+        guard !parsed.isEmpty else {
+            M.showToast("覆盖层没有可应用的键", kind: .warn)
+            return
+        }
+        do { try ConfigOverlayStore.save(text) }
+        catch { M.showToast("覆盖层保存失败：\(error.localizedDescription)", kind: .error); return }
+        Task {
+            let ok = await M.patchPersistent(parsed)
+            if ok { M.logKernel("配置覆盖层已应用：\(parsed.keys.sorted().joined(separator: ", "))") }
+        }
     }
 }
 

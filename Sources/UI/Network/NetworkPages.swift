@@ -298,6 +298,7 @@ struct NetworkPage: View {
                             ToggleRow("TCP 并发连接", key: "tcp-concurrent", persistent: true)
                         }
                     }
+                    EgressCheckCard()
                     Card(title: "访问控制", icon: "lock.shield") {
                         VStack(spacing: 2) {
                             ToggleRow("允许局域网连接", key: "allow-lan", persistent: true)
@@ -332,6 +333,55 @@ struct NetworkPage: View {
                     }
                     Spacer(minLength: 0)
                 }.padding(DS.Spacing.xl)
+            }
+        }
+    }
+}
+
+/// Manual exit-IP / region probe. Uses the system network path so in TUN or
+/// system-proxy mode it reports the actual egress, not a direct bypass.
+struct EgressCheckCard: View {
+    @State private var loading = false
+    @State private var result: String? = nil
+    @State private var error: String? = nil
+
+    var body: some View {
+        Card(title: "出口 IP / 地区检测", icon: "location.circle") {
+            VStack(alignment: .leading, spacing: DS.Spacing.s) {
+                Text("检测当前系统网络路径的出口 IP、地区与运营商；未开启代理 / TUN 时会显示本机直连出口。")
+                    .font(.dsBody).foregroundColor(.secondary)
+                HStack(spacing: DS.Spacing.s) {
+                    Button { check() } label: {
+                        if loading { ProgressView().controlSize(.small) } else { Label("检测出口", systemImage: "location") }
+                    }
+                    .dsButton(.prominent)
+                    .disabled(loading)
+                    if let result { Text(result).font(.dsMono).textSelection(.enabled) }
+                    if let error { Text(error).font(.dsBody).foregroundColor(DS.Palette.errorText) }
+                }
+            }
+        }
+    }
+
+    private func check() {
+        loading = true; error = nil; result = nil
+        guard let url = URL(string: "https://ipinfo.io/json") else { loading = false; return }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 10
+        Task {
+            defer { Task { @MainActor in loading = false } }
+            do {
+                let (data, resp) = try await URLSession.shared.data(for: req)
+                if let h = resp as? HTTPURLResponse, !(200..<300).contains(h.statusCode) {
+                    throw URLError(.badServerResponse)
+                }
+                let obj = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+                let ip = obj["ip"] as? String ?? "—"
+                let country = obj["country"] as? String ?? "—"
+                let org = obj["org"] as? String ?? "—"
+                await MainActor.run { result = "\(ip) · \(country) · \(org)" }
+            } catch {
+                await MainActor.run { self.error = "检测失败：\(error.localizedDescription)" }
             }
         }
     }
@@ -1351,7 +1401,7 @@ struct KernelCard: View {
                 HStack {
                     Text("自定义下载源").font(.dsBody)
                     Spacer()
-                    TextField("留空用 GitHub 官方源，可填镜像/直链", text: $km.customDownloadURL)
+                    TextField("留空用 GitHub 官方源，自定义源必须为 https://", text: $km.customDownloadURL)
                         .inputStyle()
                         .font(.dsMono)
                         .frame(width: DS.Layout.fieldTrailing)
@@ -1382,6 +1432,21 @@ struct KernelCard: View {
                 }
                 .font(.dsBody).foregroundColor(.secondary).frame(maxWidth: .infinity, alignment: .leading)
                 if !km.note.isEmpty { Text(km.note).font(.dsBody).foregroundColor(.secondary).frame(maxWidth: .infinity, alignment: .leading) }
+                if !km.lastIntegrityStatus.isEmpty || !km.lastKernelSource.isEmpty {
+                    HStack(spacing: DS.Spacing.s) {
+                        if !km.lastIntegrityStatus.isEmpty {
+                            Label(km.lastIntegrityStatus, systemImage: km.lastIntegrityStatus.contains("官方") ? "checkmark.shield" : "exclamationmark.shield")
+                                .font(.dsBody)
+                                .foregroundColor(km.lastIntegrityStatus.contains("官方") ? DS.Palette.ok : DS.Palette.warn)
+                        }
+                        if !km.lastKernelSource.isEmpty {
+                            Text("来源：\(km.lastKernelSource)")
+                                .font(.dsBody).foregroundColor(.secondary).lineLimit(1)
+                        }
+                        Spacer()
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
                 Text("下载源 MetaCubeX/mihomo releases；下载失败可填自定义源或从文件导入。启用外部内核后引擎以监管进程模式运行；随时可切回内置内核。")
                     .font(.dsBody).foregroundColor(.secondary).frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -1390,6 +1455,22 @@ struct KernelCard: View {
             km.scanInstalled()
             km.detectBuiltin()
             Task { await km.refreshRunningVersion() }
+        }
+        .alert("信任自定义内核？", isPresented: Binding(
+            get: { km.pendingCustomTrust != nil },
+            set: { if !$0 { km.pendingCustomTrust = nil } }
+        )) {
+            Button("确认信任并允许启用", role: .destructive) {
+                Task {
+                    let ok = await km.confirmPendingCustomKernelTrust()
+                    M.showToast(ok ? "已确认信任自定义内核" : km.note, kind: ok ? .ok : .error)
+                }
+            }
+            Button("取消", role: .cancel) { km.pendingCustomTrust = nil }
+        } message: {
+            if let pending = km.pendingCustomTrust {
+                Text("该内核不在官方 SHA-256 清单中（版本 \(pending.version)，来源 \(pending.source)）。确认后 Helper 才会允许它以 root 启动；请只信任你自行核验过的二进制。")
+            }
         }
         .confirmationDialog("关闭内核？", isPresented: $showStopConfirm, titleVisibility: .visible) {
             Button("关闭内核", role: .destructive) { M.toggleEngine() }

@@ -1,15 +1,81 @@
 import SwiftUI
+import AppKit
 
 // MARK: - Proxies
 
 struct ProxiesPage: View {
     @EnvironmentObject var M: AppModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var collapsed: Set<String> = []
     @AppStorage("proxies.displayMode") private var displayMode = "list" // list | grid
+    @State private var query = ""
+    @State private var filter: ProxyFilter = .all
+    @State private var sort: ProxySort = .config
+    @AppStorage("proxies.favorites") private var favoritesJSON = ""
+
+    private enum ProxyFilter: String, CaseIterable {
+        case all, available, lowLatency, timeout, favorites
+        var label: String {
+            switch self {
+            case .all: return "全部"
+            case .available: return "可用"
+            case .lowLatency: return "低延迟"
+            case .timeout: return "超时"
+            case .favorites: return "收藏"
+            }
+        }
+    }
+
+    private enum ProxySort: String, CaseIterable {
+        case config, delay, name
+        var label: String {
+            switch self {
+            case .config: return "配置顺序"
+            case .delay: return "延迟"
+            case .name: return "名称"
+            }
+        }
+    }
+
+    private var favorites: Set<String> {
+        guard let data = favoritesJSON.data(using: .utf8),
+              let list = try? JSONDecoder().decode([String].self, from: data) else { return [] }
+        return Set(list)
+    }
+
+    private func toggleFavorite(_ name: String) {
+        var set = favorites
+        if set.contains(name) { set.remove(name) } else { set.insert(name) }
+        if let data = try? JSONEncoder().encode(Array(set).sorted()),
+           let text = String(data: data, encoding: .utf8) {
+            favoritesJSON = text
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             PageToolbar {
+                HStack(spacing: DS.Spacing.s) {
+                    Image(systemName: "magnifyingglass").font(.dsBody).foregroundColor(.secondary)
+                    TextField("搜索节点或策略组", text: $query)
+                        .textFieldStyle(.plain)
+                        .font(.dsBody)
+                        .frame(width: 150)
+                }
+                .padding(.horizontal, DS.Spacing.s)
+                .padding(.vertical, DS.Spacing.xs)
+                .background(RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous).fill(DS.Palette.controlBg))
+
+                DSMenuPicker(selection: $filter, choices: ProxyFilter.allCases.map {
+                    DSChoice($0.label, $0)
+                })
+                .frame(width: 86)
+
+                DSMenuPicker(selection: $sort, choices: ProxySort.allCases.map {
+                    DSChoice($0.label, $0)
+                })
+                .frame(width: 100)
+
                 DSSegmentedControl(selection: $displayMode, choices: [
                     DSChoice("", "list", systemImage: "list.bullet"),
                     DSChoice("", "grid", systemImage: "square.grid.2x2")
@@ -35,15 +101,18 @@ struct ProxiesPage: View {
                 Button { M.testAll() } label: { Label("全部测速", systemImage: "bolt.fill") }
                     .dsButton(.prominent)
 
+                Button { M.selectFastestInAllGroups() } label: { Label("一键选最快", systemImage: "bolt.badge.automatic") }
+                    .dsButton()
+
             }
 
             if let err = M.proxiesError {
                 VStack(spacing: DS.Spacing.m) {
-                    Image(systemName: "exclamationmark.triangle.fill")
+                    Image(systemName: M.reachable ? "exclamationmark.triangle.fill" : "bolt.slash")
                         .font(DS.Icon.font(DS.Icon.xl))
                         .foregroundStyle(.secondary.opacity(0.45))
                         .symbolRenderingMode(.hierarchical)
-                    Text("加载代理失败")
+                    Text(M.reachable ? "加载代理失败" : "内核未连接")
                         .font(.dsBody)
                         .foregroundStyle(.secondary)
                     Text(err)
@@ -65,6 +134,8 @@ struct ProxiesPage: View {
                 } else {
                     ContentUnavailable("暂无可用代理组", "diamond.circle")
                 }
+            } else if filteredGroups.isEmpty {
+                ContentUnavailable("没有匹配的节点", "line.3.horizontal.decrease.circle")
             } else {
                 ScrollView {
                     if displayMode == "grid" {
@@ -75,14 +146,14 @@ struct ProxiesPage: View {
                             ],
                             spacing: DS.Spacing.m
                         ) {
-                            ForEach(M.groups) { g in gridGroupCard(g) }
+                            ForEach(filteredGroups) { g in gridGroupCard(g) }
                         }
                         .padding(.horizontal, DS.Layout.pageContentInset)
                         .padding(.top, DS.Spacing.l)
                         .padding(.bottom, DS.Spacing.xxl)
                     } else {
                         LazyVStack(spacing: DS.Spacing.m) {
-                            ForEach(M.groups) { g in groupCard(g) }
+                            ForEach(filteredGroups) { g in groupCard(g) }
                         }
                         .padding(.horizontal, DS.Layout.pageContentInset)
                         .padding(.top, DS.Spacing.l)
@@ -103,6 +174,60 @@ struct ProxiesPage: View {
         }
     }
 
+    private var filteredGroups: [ProxyGroup] {
+        M.groups.compactMap { group in
+            let names = visibleNames(in: group)
+            return names.isEmpty ? nil : group
+        }
+    }
+
+    private func visibleNames(in group: ProxyGroup) -> [String] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let groupMatchesQuery = !q.isEmpty && group.name.lowercased().contains(q)
+        var names = group.all.filter { matches(name: $0, query: q) }
+        if groupMatchesQuery, filter == .all { names = group.all }
+        switch sort {
+        case .config:
+            break
+        case .name:
+            names.sort { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+        case .delay:
+            names.sort { a, b in
+                let da = normalizedDelay(M.nodes[a])
+                let db = normalizedDelay(M.nodes[b])
+                if da == db { return a.localizedCaseInsensitiveCompare(b) == .orderedAscending }
+                return da < db
+            }
+        }
+        return names
+    }
+
+    private func normalizedDelay(_ node: Node?) -> Int {
+        guard let node else { return Int.max }
+        if node.delayStatus == .ok, node.delay > 0 { return node.delay }
+        if node.delayStatus == .ok, node.delay == TailscaleLatency.peerOnlySentinel { return 1 }
+        return Int.max
+    }
+
+    private func matches(name: String, query q: String) -> Bool {
+        guard let node = M.nodes[name] else {
+            // A nested policy group is not a leaf node; keep it visible when
+            // searching by name or when no leaf-node filter is active.
+            if filter != .all { return false }
+            return q.isEmpty || name.lowercased().contains(q)
+        }
+        if !q.isEmpty,
+           !name.lowercased().contains(q),
+           !node.type.lowercased().contains(q) { return false }
+        switch filter {
+        case .all: return true
+        case .available: return node.delayStatus == .ok
+        case .lowLatency: return node.delayStatus == .ok && node.delay > 0 && node.delay < 150
+        case .timeout: return node.delayStatus == .timeout || node.delayStatus == .error || node.delayStatus == .stale
+        case .favorites: return favorites.contains(name)
+        }
+    }
+
     private func groupIcon(_ type: String) -> String {
         switch type {
         case "URLTest": return "bolt.badge.automatic.fill"
@@ -116,8 +241,10 @@ struct ProxiesPage: View {
     /// Compact Grid Card layout for multi-column grid display mode.
     private func gridGroupCard(_ g: ProxyGroup) -> some View {
         let cur = g.now
-        let curDelay = M.nodes[cur]?.delay ?? 0
-        let busy = g.all.contains { M.testing.contains($0) }
+        let curNode = M.nodes[cur]
+        let names = visibleNames(in: g)
+        let choices = names.contains(cur) ? names : [cur] + names
+        let busy = names.contains { M.testing.contains($0) }
         let c = DS.Palette.accent
 
         return Card {
@@ -128,28 +255,27 @@ struct ProxiesPage: View {
                     Spacer(minLength: 0)
                     Button { M.testGroup(g) } label: { Image(systemName: "bolt") }
                         .buttonStyle(.borderless).controlSize(.small).font(.dsBody)
+                        .accessibilityLabel("测速 \(g.name)")
                 }
 
                 HStack(spacing: DS.Spacing.xs) {
                     DSMenuPicker(selection: Binding(
                         get: { g.now },
                         set: { if g.selectable { M.select(group: g.id, name: $0) } }
-                    ), choices: g.all.map { DSChoice($0, $0) })
+                    ), choices: choices.map { DSChoice($0, $0) })
                     .frame(maxWidth: .infinity)
                     // UI-13：URLTest/LoadBalance 等不可选组禁止点开下拉——
                     // 旧实现能点、选了又被 set 里的 guard 静默回弹。
                     .disabled(!g.selectable)
                     .opacity(g.selectable ? 1 : 0.55)
-                    if curDelay == TailscaleLatency.peerOnlySentinel {
-                        Text("对等").font(.dsMono).foregroundColor(delayColor(curDelay))
-                    } else if curDelay > 0 {
-                        Text("\(curDelay)ms").font(.dsMono).foregroundColor(delayColor(curDelay))
+                    if curNode != nil {
+                        Text(nodeDelayText(for: curNode)).font(.dsMono).foregroundColor(nodeDelayTextColor(for: curNode))
                     }
                     if busy {
                         ProgressView().controlSize(.mini).scaleEffect(DS.Progress.miniScale)
                     }
                     Spacer(minLength: 0)
-                    Text("\(g.all.count) 节点").font(.dsBody).foregroundColor(.secondary)
+                    Text("\(names.count)/\(g.all.count) 节点").font(.dsBody).foregroundColor(.secondary)
                 }
             }
         }
@@ -158,11 +284,12 @@ struct ProxiesPage: View {
     private func groupCard(_ g: ProxyGroup) -> some View {
         let isOpen = !collapsed.contains(g.id)
         let cur = g.now
-        let curDelay = M.nodes[cur]?.delay ?? 0
+        let curNode = M.nodes[cur]
+        let names = visibleNames(in: g)
         return Card {
             VStack(spacing: 0) {
                 Button {
-                    withAnimation(DS.Motion.micro) {
+                    withAnimation(DS.Motion.resolve(DS.Motion.micro, reduce: reduceMotion)) {
                         if isOpen { collapsed.insert(g.id) } else { collapsed.remove(g.id) }
                     }
                 } label: {
@@ -183,17 +310,25 @@ struct ProxiesPage: View {
                             }
                             HStack(spacing: DS.Spacing.xs) {
                                 Text(cur).font(.dsBody).foregroundColor(DS.Palette.accent).lineLimit(1)
-                                if curDelay == TailscaleLatency.peerOnlySentinel {
-                                    Text("对等").font(.dsMono).foregroundColor(delayColor(curDelay))
-                                } else if curDelay > 0 {
-                                    Text("\(curDelay)ms").font(.dsMono).foregroundColor(delayColor(curDelay))
+                                if curNode != nil {
+                                    Text(nodeDelayText(for: curNode)).font(.dsMono).foregroundColor(nodeDelayTextColor(for: curNode))
+                                    if let last = curNode?.lastTestedAt {
+                                        Text("·").font(.dsBody).foregroundColor(.secondary)
+                                        Text(last, style: .relative).font(.dsBody).foregroundColor(.secondary)
+                                    }
                                 }
                             }
                         }
                         Spacer(minLength: 0)
+                        if g.selectable {
+                            Button { selectFastest(in: g) } label: { Image(systemName: "bolt.badge.automatic") }
+                                .buttonStyle(.borderless).controlSize(.small).help("选择延迟最低的节点")
+                                .accessibilityLabel("为 \(g.name) 选择最快节点")
+                        }
                         Button { M.testGroup(g) } label: { Image(systemName: "bolt") }
                             .buttonStyle(.borderless).controlSize(.small).help("测速")
-                        Text("\(g.all.count)").font(.dsBody)
+                            .accessibilityLabel("测速 \(g.name)")
+                        Text("\(names.count)").font(.dsBody)
                             .padding(.horizontal, DS.Spacing.s)
                             .padding(.vertical, DS.Spacing.xs / 2)
                             .background(Capsule().fill(DS.Palette.hairline))
@@ -205,19 +340,27 @@ struct ProxiesPage: View {
                 if isOpen {
                     Divider().overlay(DS.Palette.separator).padding(.vertical, DS.Spacing.s)
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 168), spacing: DS.Spacing.s)], spacing: DS.Spacing.s) {
-                        ForEach(g.all, id: \.self) { name in nodeChip(group: g, name: name) }
+                        ForEach(names, id: \.self) { name in nodeChip(group: g, name: name) }
                     }
                 }
             }
         }
     }
 
+    private func selectFastest(in group: ProxyGroup) {
+        guard group.selectable else { return }
+        let candidates = group.all.filter { M.nodes[$0] != nil }
+        guard let best = candidates.min(by: { normalizedDelay(M.nodes[$0]) < normalizedDelay(M.nodes[$1]) }),
+              normalizedDelay(M.nodes[best]) != Int.max else { return }
+        M.select(group: group.id, name: best)
+    }
+
     private func nodeChip(group: ProxyGroup, name: String) -> some View {
         let on = (group.now) == name
         let node = M.nodes[name]
         let isGroup = M.groups.contains { $0.id == name }
-        let delay = node?.delay ?? 0
-        let busy = M.testing.contains(name)
+        let busy = M.testing.contains(name) || node?.delayStatus == .testing
+        let favorite = favorites.contains(name)
         return Button {
             if group.selectable { M.select(group: group.id, name: name) }
         } label: {
@@ -225,6 +368,9 @@ struct ProxiesPage: View {
                 HStack(spacing: DS.Spacing.s) {
                     Text(name).font(on ? .dsBodySemibold : .dsBody)
                         .foregroundColor(on ? DS.Palette.accent : .primary).lineLimit(1)
+                    if favorite {
+                        Image(systemName: "star.fill").font(.dsCaption).foregroundColor(DS.Palette.warn)
+                    }
                     Spacer(minLength: DS.Spacing.xs / 2)
                     if on { Image(systemName: "checkmark.circle.fill").font(.dsBody).foregroundColor(DS.Palette.accent) }
                 }
@@ -233,12 +379,30 @@ struct ProxiesPage: View {
                     Spacer(minLength: DS.Spacing.xs / 2)
                     if busy {
                         ProgressView().controlSize(.mini).scaleEffect(DS.Progress.miniScale)
+                        Text("测速中").font(.dsMono).foregroundColor(DS.Palette.info)
                     } else if !isGroup {
-                        Circle().fill(delayColor(delay)).frame(width: 6, height: 6)
-                        Text(fmtDelay(delay)).font(.dsMono).foregroundColor(delayColor(delay))
+                        Circle().fill(nodeDelayColor(for: node)).frame(width: 6, height: 6)
+                        Text(nodeDelayText(for: node)).font(.dsMono).foregroundColor(nodeDelayTextColor(for: node))
                     } else {
                         Image(systemName: "chevron.right.circle").font(.dsBody).foregroundColor(.secondary)
                     }
+                }
+                if !isGroup, !busy {
+                    if let last = node?.lastTestedAt {
+                        Text("最近测速 \(last.formatted(.relative(presentation: .named)))")
+                            .font(.dsCaption).foregroundColor(.secondary).lineLimit(1)
+                    } else if node?.delayStatus == .untested {
+                        Text("未测").font(.dsCaption).foregroundColor(.secondary)
+                    }
+                    if let lastKnown = node?.lastKnownDelay, lastKnown > 0,
+                       node?.delayStatus != .ok {
+                        Text("上次成功 \(lastKnown)ms").font(.dsCaption).foregroundColor(.secondary).lineLimit(1)
+                    }
+                }
+                if !isGroup, let history = node?.delayState.history, history.count >= 2 {
+                    MiniDelaySparkline(values: history)
+                        .frame(height: 10)
+                        .accessibilityHidden(true)
                 }
             }
             .padding(.horizontal, DS.Spacing.m)
@@ -249,5 +413,79 @@ struct ProxiesPage: View {
         }
         .buttonStyle(.plain)
         .disabled(!group.selectable)
+        .contextMenu {
+            if !isGroup {
+                Button { M.testNode(name) } label: { Label("测速", systemImage: "bolt") }
+                Button { M.select(group: group.id, name: name) } label: { Label("设为当前", systemImage: "checkmark.circle") }
+                    .disabled(!group.selectable)
+                Button { toggleFavorite(name) } label: {
+                    Label(favorite ? "取消收藏" : "收藏", systemImage: favorite ? "star.slash" : "star")
+                }
+                Divider()
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(name, forType: .string)
+                } label: { Label("复制名称", systemImage: "doc.on.doc") }
+            }
+        }
+    }
+
+    private func nodeDelayText(for node: Node?) -> String {
+        guard let node else { return "—" }
+        switch node.delayStatus {
+        case .ok:
+            if node.delay == TailscaleLatency.peerOnlySentinel { return "对等" }
+            return node.delay > 0 ? "\(node.delay)ms" : "正常"
+        case .untested: return "未测"
+        case .testing: return "测速中"
+        case .timeout: return "超时"
+        case .error: return "错误"
+        case .stale: return "过期"
+        }
+    }
+
+    private func nodeDelayColor(for node: Node?) -> Color {
+        guard let node else { return .secondary }
+        switch node.delayStatus {
+        case .ok: return delayColor(node.delay)
+        case .testing: return DS.Palette.info
+        case .timeout, .error: return DS.Palette.error
+        case .stale: return DS.Palette.warn
+        case .untested: return .secondary
+        }
+    }
+
+    private func nodeDelayTextColor(for node: Node?) -> Color {
+        guard let node else { return .secondary }
+        switch node.delayStatus {
+        case .ok: return delayTextColor(node.delay)
+        case .testing: return DS.Palette.infoText
+        case .timeout, .error: return DS.Palette.errorText
+        case .stale: return DS.Palette.warnText
+        case .untested: return .secondary
+        }
+    }
+}
+
+private struct MiniDelaySparkline: View {
+    let values: [Int]
+
+    var body: some View {
+        GeometryReader { geo in
+            Canvas { context, size in
+                guard values.count > 1, size.width > 0, size.height > 0 else { return }
+                let maxV = max(values.max() ?? 1, 1)
+                let minV = min(values.min() ?? 0, maxV)
+                let span = max(maxV - minV, 1)
+                let step = size.width / CGFloat(values.count - 1)
+                var path = Path()
+                for (i, v) in values.enumerated() {
+                    let x = CGFloat(i) * step
+                    let y = size.height * (1 - CGFloat(v - minV) / CGFloat(span))
+                    if i == 0 { path.move(to: CGPoint(x: x, y: y)) } else { path.addLine(to: CGPoint(x: x, y: y)) }
+                }
+                context.stroke(path, with: .color(DS.Palette.info.opacity(0.75)), lineWidth: 1)
+            }
+        }
     }
 }

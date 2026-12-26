@@ -22,6 +22,7 @@ struct RuleFormView: View {
     @State private var action: RuleAction = .proxy
     @State private var proxyGroup: String = ""
     @State private var note: String = ""
+    @State private var parametersText: String = ""
 
     @State private var errorMessage: String? = nil
 
@@ -44,6 +45,7 @@ struct RuleFormView: View {
             _action = State(initialValue: node.action)
             _proxyGroup = State(initialValue: node.proxyGroup ?? "")
             _note = State(initialValue: node.note ?? "")
+            _parametersText = State(initialValue: node.parameters.joined(separator: ","))
         } else {
             if let first = proxyGroups.first {
                 _proxyGroup = State(initialValue: first)
@@ -80,10 +82,13 @@ struct RuleFormView: View {
                 }
 
                 fieldBlock("动作") {
-                    DSSegmentedControl(selection: $action, choices: [
+                    DSMenuPicker(selection: $action, choices: [
                         DSChoice("代理", RuleAction.proxy),
-                        DSChoice("直连", RuleAction.direct),
-                        DSChoice("拦截", RuleAction.reject)
+                        DSChoice("直连 (DIRECT)", RuleAction.direct),
+                        DSChoice("拦截 (REJECT)", RuleAction.reject),
+                        DSChoice("静默丢弃 (REJECT-DROP)", RuleAction.rejectDrop),
+                        DSChoice("放行 (PASS)", RuleAction.pass),
+                        DSChoice("兼容 (COMPATIBLE)", RuleAction.compatible)
                     ])
                 }
 
@@ -105,6 +110,13 @@ struct RuleFormView: View {
 
                 fieldBlock(noteLabel) {
                     TextField("", text: $note)
+                        .inputStyle()
+                        .font(.dsMono)
+                        .onSubmit { save() }
+                }
+
+                fieldBlock("规则参数（可选，逗号分隔）") {
+                    TextField("如 no-resolve,src", text: $parametersText)
                         .inputStyle()
                         .font(.dsMono)
                         .onSubmit { save() }
@@ -175,6 +187,8 @@ struct RuleFormView: View {
                     newMatch = c.network.uppercased()
                 case .geosite, .ipAsn, .geoip, .srcGeoip, .dscp, .ruleSet, .subRule, .match:
                     newMatch = ""
+                case .and, .or, .not:
+                    newMatch = ""
                 }
 
                 self.match = newMatch
@@ -235,6 +249,7 @@ struct RuleFormView: View {
         case .dscp:              return "如 46"
         case .ruleSet:           return "规则集名称"
         case .subRule:           return "子规则名称"
+        case .and, .or, .not:    return "逻辑表达式，如 ((DOMAIN,example.com),(NETWORK,TCP))"
         case .match:             return ""
         }
     }
@@ -249,6 +264,8 @@ struct RuleFormView: View {
         if proxyGroup != group { proxyGroup = group }
         let noteText = node.note ?? ""
         if note != noteText { note = noteText }
+        let paramsText = node.parameters.joined(separator: ",")
+        if parametersText != paramsText { parametersText = paramsText }
     }
 
     /// 当前选中的目标是否已不在配置里（`nil` = 没失效，或拿不到配置而无从判断）。
@@ -286,7 +303,8 @@ struct RuleFormView: View {
             action: action,
             sort: 0,
             proxyGroup: action == .proxy ? proxyGroup : nil,
-            note: note.isEmpty ? nil : note
+            note: note.isEmpty ? nil : note,
+            parameters: parsedParameters
         )
         let res = ValidationService.shared.validate(node: node, knownTargets: knownTargets)
         if res.isValid {
@@ -302,7 +320,8 @@ struct RuleFormView: View {
             action: action,
             sort: existingNode?.sort ?? 0,
             proxyGroup: action == .proxy ? proxyGroup : nil,
-            note: note.isEmpty ? nil : note
+            note: note.isEmpty ? nil : note,
+            parameters: parsedParameters
         )
 
         let res = ValidationService.shared.validate(node: node, knownTargets: knownTargets)
@@ -319,6 +338,12 @@ struct RuleFormView: View {
         } else {
             errorMessage = res.errorMsg ?? "校验失败"
         }
+    }
+
+    private var parsedParameters: [String] {
+        parametersText.split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
     }
 
     private func getDomainSuffix(_ host: String) -> String {

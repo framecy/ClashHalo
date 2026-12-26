@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import CryptoKit
 
 /// Single source of truth for the privileged helper version.
 /// Shared by both the Helper binary (compiled via make.sh) and the main app
@@ -58,7 +59,33 @@ import Darwin
 /// session takeover before its destructive steps (quit/relaunch race).
 /// 1.0.25: system-proxy rework (shared ProxyServicePlan, branch-order fix, no
 /// 2-service cap, full-success-only Bool).
-public let kSharedHelperVersion = "1.0.35"
+public let kSharedHelperVersion = "1.0.36"
+
+// MARK: - Helper client trust requirement
+
+/// Environment key the GUI writes into the LaunchDaemon plist. The Helper reads
+/// it at startup and requires the signed client to carry this Team ID. Local
+/// ad-hoc builds omit it and keep the identifier-only requirement (dev only).
+public let kClashHaloTeamIDEnvKey = "CLASHHALO_TEAM_ID"
+
+/// Build one requirement string for both `SMAuthorizedClients` and the runtime
+/// `SecCodeCheckValidity` check, so the two cannot drift apart.
+public func helperClientRequirement(teamID: String?) -> String {
+    let identifier = "identifier \"com.clashhalo.app\""
+    guard let raw = teamID?.trimmingCharacters(in: .whitespacesAndNewlines),
+          !raw.isEmpty,
+          raw.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else {
+        return identifier
+    }
+    return "anchor apple generic and \(identifier) and certificate leaf[subject.OU] = \"\(raw)\""
+}
+
+/// True when the requirement pins Apple's anchor and a Team ID. Used to decide
+/// whether the Helper should refuse legacy install roots such as /Volumes.
+public func helperRequirementIsHardened(_ requirement: String) -> Bool {
+    requirement.contains("anchor apple generic")
+        && requirement.contains("certificate leaf[subject.OU]")
+}
 
 /// The utun name mihomo is asked to take, instead of accepting whatever index
 /// the kernel hands out. Shared with the Helper so it can tell a route our own
@@ -837,6 +864,171 @@ public enum ProxyServicePlan {
     }
 }
 
+// MARK: - Helper input validation
+
+/// Strict shapes for values crossing the XPC boundary into `route`/`ifconfig`.
+/// The Helper still owns the privileged call; this is the last cheap gate that
+/// keeps a malformed request from becoming a surprising shell argument.
+public enum RouteInputValidator {
+    public static func isValidIPv4CIDR(_ raw: String) -> Bool {
+        let parts = raw.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 2,
+              let length = Int(parts[1]),
+              (0...32).contains(length),
+              String(length) == String(parts[1]) else { return false }
+        let octets = parts[0].split(separator: ".", omittingEmptySubsequences: false)
+        guard octets.count == 4 else { return false }
+        for octet in octets {
+            guard !octet.isEmpty, octet.count <= 3,
+                  octet.allSatisfy({ $0.isASCII && $0.isNumber }) else { return false }
+            if octet.count > 1, octet.first == "0" { return false }
+            guard let value = Int(octet), (0...255).contains(value) else { return false }
+        }
+        return true
+    }
+
+    public static func isValidInterfaceName(_ raw: String) -> Bool {
+        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard name == raw, !name.isEmpty, name.count <= 16 else { return false }
+        let pattern = "^(utun[0-9]+|en[0-9]+|pdp_ip[0-9]+|bridge[0-9]+|anpi[0-9]+|awdl[0-9]+|llw[0-9]+|XHC[0-9]+)$"
+        return name.range(of: pattern, options: .regularExpression) != nil
+    }
+}
+
+// MARK: - Root kernel trust store
+
+/// The single place that knows how a kernel binary is allowed to become root.
+/// Official hashes live in a root-owned manifest installed with the Helper;
+/// custom hashes live in a separate root-owned trust record written only after
+/// the signed GUI reports an explicit user confirmation.
+public enum KernelTrust {
+    public static let officialManifestPath = "/Library/PrivilegedHelperTools/com.clashhalo.kernel-manifest.json"
+    public static let customTrustPath = "/Library/PrivilegedHelperTools/com.clashhalo.kernel-trust.json"
+    public static let rootRepoDirectory = "/Library/PrivilegedHelperTools/ClashHalo/kernels"
+
+    public struct Entry: Codable, Equatable {
+        public let sha256: String
+        public let version: String
+        public let source: String
+        public let trustedAt: String?
+
+        public init(sha256: String, version: String, source: String, trustedAt: String? = nil) {
+            self.sha256 = sha256
+            self.version = version
+            self.source = source
+            self.trustedAt = trustedAt
+        }
+    }
+
+    public struct FileVerification: Equatable {
+        public let ok: Bool
+        public let reason: String
+        public init(ok: Bool, reason: String) {
+            self.ok = ok
+            self.reason = reason
+        }
+    }
+
+    public static func normalizeSHA256(_ raw: String) -> String? {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if s.hasPrefix("sha256:") { s = String(s.dropFirst("sha256:".count)) }
+        guard s.count == 64, s.allSatisfy({ $0.isASCII && ($0.isNumber || ("a"..."f").contains($0)) }) else {
+            return nil
+        }
+        return s
+    }
+
+    public static func sha256(ofFileAt path: String) -> String? {
+        guard let handle = FileHandle(forReadingAtPath: path) else { return nil }
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while true {
+            let chunk: Data?
+            do { chunk = try handle.read(upToCount: 1024 * 1024) } catch { return nil }
+            guard let chunk, !chunk.isEmpty else { break }
+            hasher.update(data: chunk)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    public static func readEntries(at path: String) -> [Entry] {
+        guard let data = FileManager.default.contents(atPath: path),
+              let entries = try? JSONDecoder().decode([Entry].self, from: data) else { return [] }
+        return entries.compactMap { e in
+            guard let hash = normalizeSHA256(e.sha256) else { return nil }
+            return Entry(sha256: hash, version: e.version, source: e.source, trustedAt: e.trustedAt)
+        }
+    }
+
+    @discardableResult
+    public static func writeEntries(_ entries: [Entry], to path: String) -> Bool {
+        let cleaned = Dictionary(grouping: entries.compactMap { e -> Entry? in
+            guard let hash = normalizeSHA256(e.sha256) else { return nil }
+            return Entry(sha256: hash, version: e.version, source: e.source, trustedAt: e.trustedAt)
+        }, by: { $0.sha256 }).compactMapValues { $0.last }
+        let sorted = cleaned.values.sorted { $0.sha256 < $1.sha256 }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        guard let data = try? encoder.encode(sorted) else { return false }
+        let fm = FileManager.default
+        let dir = (path as NSString).deletingLastPathComponent
+        try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true,
+                                attributes: [.posixPermissions: 0o755])
+        guard fm.createFile(atPath: path, contents: data,
+                            attributes: [.posixPermissions: 0o644]) else { return false }
+        if getuid() == 0 {
+            _ = chown(path, 0, 0)
+            _ = chmod(path, 0o644)
+        }
+        return true
+    }
+
+    public static func isTrusted(hash: String, in entries: [Entry]) -> Bool {
+        guard let normalized = normalizeSHA256(hash) else { return false }
+        return entries.contains { normalizeSHA256($0.sha256) == normalized }
+    }
+
+    public static func rootRepoPath(for hash: String) -> String? {
+        guard let normalized = normalizeSHA256(hash) else { return nil }
+        return rootRepoDirectory + "/\(normalized)/mihomo"
+    }
+
+    public static func isPathInsideRootRepo(_ path: String) -> Bool {
+        let root = (rootRepoDirectory as NSString).resolvingSymlinksInPath
+        let resolved = (path as NSString).resolvingSymlinksInPath
+        return resolved == root || resolved.hasPrefix(root + "/")
+    }
+
+    /// Root execution requires a root-owned, non-group/other-writable regular
+    /// file whose bytes match the approved hash. Symlinks are rejected before
+    /// resolving so a root-owned symlink cannot redirect the spawn target.
+    public static func verifyRootOwnedExecutable(path: String, expectedSHA256: String) -> FileVerification {
+        guard let expected = normalizeSHA256(expectedSHA256) else {
+            return FileVerification(ok: false, reason: "哈希格式非法")
+        }
+        var st = stat()
+        guard lstat(path, &st) == 0 else {
+            return FileVerification(ok: false, reason: "文件不存在")
+        }
+        guard (st.st_mode & S_IFMT) == S_IFREG else {
+            return FileVerification(ok: false, reason: "不是普通文件（拒绝符号链接）")
+        }
+        guard st.st_uid == 0 else {
+            return FileVerification(ok: false, reason: "属主不是 root")
+        }
+        guard (st.st_mode & 0o022) == 0 else {
+            return FileVerification(ok: false, reason: "组或其他用户可写")
+        }
+        guard (st.st_mode & 0o111) != 0 else {
+            return FileVerification(ok: false, reason: "不可执行")
+        }
+        guard let actual = sha256(ofFileAt: path), actual == expected else {
+            return FileVerification(ok: false, reason: "SHA-256 不匹配")
+        }
+        return FileVerification(ok: true, reason: "ok")
+    }
+}
+
 @objc(HelperProtocol)
 public protocol HelperProtocol {
     func getVersion(withReply reply: @escaping (String) -> Void)
@@ -850,4 +1042,9 @@ public protocol HelperProtocol {
     /// route flush) after a TUN teardown the kernel did not reclaim. Brought
     /// online as the privilege-side fallback for the GUI's zombie-utun probe.
     func cleanupTUNResidual(withReply reply: @escaping (Bool) -> Void)
+    /// Register a verified kernel hash with the root-owned trust store. Official
+    /// entries are recorded only after the GUI verified a release digest;
+    /// custom entries only after the user explicitly accepted the risk.
+    func registerKernelHash(_ sha256: String, version: String, source: String, custom: Bool,
+                            withReply reply: @escaping (Bool) -> Void)
 }

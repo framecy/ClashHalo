@@ -62,9 +62,13 @@ extension AppModel {
             }
         }
 
-        // Preserve existing measured delays for nodes that report 0 now.
-        // TS-3：条件是 `!= 0` 而不是 `> 0`——peer-only 哨兵 (-2) 也要保住。
-        for (k, v) in nodes where ns[k]?.delay == 0 && v.delay != 0 { ns[k]?.delay = v.delay }
+        // Preserve only the historical "last known" value for nodes the kernel
+        // currently reports as 0. The current state becomes untested: a stale
+        // green delay must not survive a refresh after the node went down.
+        for (k, v) in nodes where ns[k]?.delay == 0 {
+            ns[k]?.delayState.lastKnownDelay = v.delayState.lastKnownDelay
+            ns[k]?.delayState.lastTestedAt = v.delayState.lastTestedAt
+        }
 
         // TS-3：重建后对 peer-only Tailscale 节点重新分类（与 test() 同一判据）。
         // 无 exit node 时它们没有公网出口，URL 测试必红；旧实现每次 refresh 都把
@@ -127,12 +131,21 @@ extension AppModel {
 
     func select(group: String, name: String) {
         // optimistic
+        let previous = groups.first(where: { $0.id == group })?.now
         if let i = groups.firstIndex(where: { $0.id == group }) { groups[i].now = name }
         Task {
-            try? await api.selectProxy(group: group, name: name)
-            // Optionally drop existing connections so live traffic re-dials through
-            // the freshly selected node instead of sticking to the old one.
-            if closeOnSwitch { try? await api.closeAllConnections() }
+            do {
+                try await api.selectProxy(group: group, name: name)
+                // Optionally drop existing connections so live traffic re-dials through
+                // the freshly selected node instead of sticking to the old one.
+                if closeOnSwitch { try? await api.closeAllConnections() }
+            } catch {
+                if let previous, let i = groups.firstIndex(where: { $0.id == group }) {
+                    groups[i].now = previous
+                }
+                showToast("切换节点失败：\(error.localizedDescription)", kind: .error)
+                logKernel("切换节点失败 \(group) → \(name)：\(error.localizedDescription)")
+            }
             await refreshProxies()
         }
     }
@@ -144,6 +157,27 @@ extension AppModel {
 
     func testAll() {
         test(names: Array(nodes.keys))
+    }
+
+    func testNode(_ name: String) {
+        test(names: [name])
+    }
+
+    /// Optional smart selection: pick the lowest measured delay in every
+    /// selectable group. Never runs automatically; the user opts in from the
+    /// proxies toolbar after a delay test.
+    func selectFastestInAllGroups() {
+        var changed = 0
+        for group in groups where group.selectable {
+            let candidates = group.all.compactMap { nodes[$0] }
+                .filter { $0.delayState.isAvailable && $0.delay > 0 }
+            guard let best = candidates.min(by: { $0.delay < $1.delay }),
+                  best.name != group.now else { continue }
+            select(group: group.id, name: best.name)
+            changed += 1
+        }
+        if changed == 0 { showToast("没有可用的测速结果，先测速再选最快", kind: .warn) }
+        else { showToast("已为 \(changed) 个策略组选择最快节点", kind: .ok) }
     }
 
     private func test(names: [String]) {
@@ -176,8 +210,11 @@ extension AppModel {
             }
         }
 
+        for name in names where nodes[name] != nil {
+            nodes[name]?.delayState.beginTest()
+        }
         for name in peerOnly {
-            nodes[name]?.delay = TailscaleLatency.peerOnlySentinel
+            nodes[name]?.delayState.setPeerOnly()
             testing.remove(name)
         }
 
@@ -196,8 +233,20 @@ extension AppModel {
                     inflight += 1
                     group.addTask { @MainActor [weak self] in
                         guard let self else { return }
-                        if let d = try? await self.api.testDelay(name: name) {
-                            self.nodes[name]?.delay = d
+                        do {
+                            let d = try await self.api.testDelay(name: name)
+                            self.nodes[name]?.delayState.succeed(d)
+                        } catch {
+                            let failure = Self.delayFailure(from: error)
+                            if self.nodes[name]?.delayState.fail(failure, allowRetry: true) == true {
+                                do {
+                                    let d = try await self.api.testDelay(name: name)
+                                    self.nodes[name]?.delayState.succeed(d)
+                                } catch {
+                                    self.nodes[name]?.delayState.fail(
+                                        Self.delayFailure(from: error), allowRetry: false)
+                                }
+                            }
                         }
                         self.testing.remove(name)
                     }
@@ -216,7 +265,11 @@ extension AppModel {
                         for px in proxies {
                             let delay = px.history?.last?.delay ?? 0
                             if nodes[px.name] != nil {
-                                nodes[px.name]?.delay = delay
+                                if delay > 0 {
+                                    nodes[px.name]?.delayState.succeed(delay)
+                                } else {
+                                    nodes[px.name]?.delayState.fail(.timeout, allowRetry: false)
+                                }
                             }
                             testing.remove(px.name)
                         }
@@ -224,11 +277,20 @@ extension AppModel {
                 } else {
                     // Fallback: clear testing state for all nodes in this provider
                     for n in providerNodeNames where nodeToProvider[n] == provName {
+                        nodes[n]?.delayState.fail(.error("刷新失败"), allowRetry: false)
                         testing.remove(n)
                     }
                 }
             }
         }
+    }
+
+    private static func delayFailure(from error: Error) -> DelayFailure {
+        let ns = error as NSError
+        if ns.domain == NSURLErrorDomain, ns.code == NSURLErrorTimedOut { return .timeout }
+        if case MihomoError.http(let code) = error, code == 408 || code == 504 { return .timeout }
+        if case MihomoError.httpMessage(let code, _) = error, code == 408 || code == 504 { return .timeout }
+        return .error(error.localizedDescription)
     }
 
     func currentProxyName() -> String {

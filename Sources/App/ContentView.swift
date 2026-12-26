@@ -43,6 +43,10 @@ struct ContentView: View {
         // ⌘W 只收起窗口、不退出应用（见 MainWindowCloseKeepsRunning）：
         // 这个零尺寸探针视图负责把窗口的 close 拦截代理挂上去。
         .background(MainWindowCloseGuard())
+        .sheet(isPresented: $M.commandPaletteVisible) {
+            CommandPaletteView()
+                .environmentObject(M)
+        }
         .onAppear { M.isMainWindowVisible = true }
         .onDisappear { M.isMainWindowVisible = false }
         // macOS 最小化不触发 onDisappear，需单独监听窗口通知
@@ -527,5 +531,126 @@ struct Card<Content: View, Actions: View>: View {
 extension Card where Actions == EmptyView {
     init(title: String? = nil, icon: String? = nil, pad: Bool = true, fillHeight: Bool = true, @ViewBuilder content: @escaping () -> Content) {
         self.init(title: title, icon: icon, pad: pad, fillHeight: fillHeight, actions: { EmptyView() }, content: content)
+    }
+}
+
+// MARK: - Command palette (⌘K)
+
+struct CommandPaletteView: View {
+    @EnvironmentObject var M: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+    @FocusState private var searchFocused: Bool
+
+    private struct Item: Identifiable {
+        let id: String
+        let title: String
+        let subtitle: String
+        let icon: String
+        let run: () -> Void
+    }
+
+    private static let pages: [(id: String, title: String, icon: String)] = [
+        ("dashboard", "仪表盘", "gauge.with.dots.needle.67percent"),
+        ("connections", "连接", "link"),
+        ("logs", "日志", "doc.text"),
+        ("proxies", "代理节点", "diamond"),
+        ("rules", "规则", "list.bullet.rectangle"),
+        ("subscriptions", "订阅", "icloud.and.arrow.down"),
+        ("config", "配置", "slider.horizontal.3"),
+        ("network", "网络", "network"),
+        ("map", "网络拓扑", "point.3.connected.trianglepath.dotted"),
+        ("general", "设置", "gearshape")
+    ]
+
+    private var items: [Item] {
+        var out: [Item] = []
+        for page in Self.pages {
+            out.append(Item(id: "page:\(page.id)", title: page.title, subtitle: "页面", icon: page.icon) {
+                M.route = page.id
+                dismiss()
+            })
+        }
+        for profile in M.store.profiles {
+            out.append(Item(id: "profile:\(profile.id)", title: profile.name,
+                            subtitle: profile.id == M.store.activeID ? "配置 · 当前" : "配置", icon: "doc.on.doc") {
+                M.activateProfile(profile.id)
+                M.route = "config"
+                dismiss()
+            })
+        }
+        for (group, node) in M.nodes {
+            let name = node.name
+            let targetGroup = M.groups.first(where: { $0.selectable && $0.all.contains(name) })?.id ?? group
+            out.append(Item(id: "node:\(group):\(name)", title: name,
+                            subtitle: "节点 · \(node.type)", icon: "diamond") {
+                M.select(group: targetGroup, name: name)
+                M.route = "proxies"
+                dismiss()
+            })
+        }
+        out.append(contentsOf: [
+            Item(id: "action:proxy", title: M.systemProxyOn ? "关闭系统代理" : "开启系统代理",
+                 subtitle: "动作", icon: "globe") { M.toggleSystemProxy(); dismiss() },
+            Item(id: "action:tun", title: M.tunOn ? "关闭 TUN" : "开启 TUN",
+                 subtitle: "动作", icon: "shield") { M.toggleTUN(); dismiss() },
+            Item(id: "action:reload", title: "重载配置", subtitle: "动作", icon: "arrow.clockwise") {
+                M.reloadActiveConfig(); dismiss()
+            },
+            Item(id: "action:reconnect", title: "重新连接内核", subtitle: "动作", icon: "arrow.triangle.2.circlepath") {
+                Task { await M.reconnect() }; dismiss()
+            }
+        ])
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return out }
+        return out.filter { $0.title.lowercased().contains(q) || $0.subtitle.lowercased().contains(q) }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: DS.Spacing.m) {
+            HStack(spacing: DS.Spacing.s) {
+                Image(systemName: "magnifyingglass").foregroundColor(.secondary)
+                TextField("搜索页面、配置、节点或动作…", text: $query)
+                    .textFieldStyle(.plain)
+                    .font(.dsBody)
+                    .focused($searchFocused)
+                    .onSubmit { items.first?.run() }
+                Text("⌘K").font(.dsCaption).foregroundColor(.secondary)
+            }
+            .padding(DS.Spacing.m)
+            .background(RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous).fill(DS.Palette.controlBg))
+
+            if items.isEmpty {
+                ContentUnavailable("没有匹配项", "magnifyingglass")
+                    .frame(maxWidth: .infinity, minHeight: 180)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(items) { item in
+                            Button { item.run() } label: {
+                                HStack(spacing: DS.Spacing.m) {
+                                    Image(systemName: item.icon)
+                                        .font(.dsBody)
+                                        .foregroundColor(DS.Palette.accent)
+                                        .frame(width: DS.Icon.lg)
+                                    Text(item.title).font(.dsBody).lineLimit(1)
+                                    Spacer(minLength: DS.Spacing.s)
+                                    Text(item.subtitle).font(.dsCaption).foregroundColor(.secondary).lineLimit(1)
+                                }
+                                .padding(.horizontal, DS.Spacing.m)
+                                .padding(.vertical, DS.Spacing.s)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            Divider().overlay(DS.Palette.separator)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(DS.Spacing.l)
+        .frame(width: 560, height: 420)
+        .background(DS.Palette.cardBg)
+        .onAppear { searchFocused = true }
     }
 }

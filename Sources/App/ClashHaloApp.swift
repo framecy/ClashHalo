@@ -1,5 +1,6 @@
 import SwiftUI
 import ObjectiveC
+import Darwin
 
 // MARK: - App Delegate
 
@@ -247,21 +248,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         // 3. Stop the kernel: helper first (only it can signal a root-owned
-        //    mihomo), then a user-level killall for a user-mode kernel the
-        //    helper never started.
+        //    mihomo), then signal only our own user-mode kernel binary. A
+        //    global `killall mihomo` would kill other clients' kernels too.
         _ = callHelperSync { helper, done in
             helper.stopMihomo { _ in done() }
         }
-        let kill = Process()
-        kill.executableURL = URL(fileURLWithPath: "/usr/bin/killall")
-        kill.arguments = ["-9", "mihomo"]
-        kill.standardOutput = Pipe(); kill.standardError = Pipe()
-        try? kill.run(); kill.waitUntilExit()
+        terminateUserManagedKernels()
 
         // 4. 日志收尾（2026-11-17 审查）：app.log 已改为缓冲写（≤32 行或 0.5s
         //    定界 flush）。退出是落盘尾部日志的最后机会——「为什么一退出就坏」
         //    的排查恰恰依赖这几行。
         AppModel.flushAppLogNow()
+    }
+
+    /// Signal only mihomo processes whose executable is ClashHalo's own user
+    /// kernel path. Root kernels are owned by the Helper and stopped via XPC.
+    private static func terminateUserManagedKernels() {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/ps")
+        p.arguments = ["-axww", "-o", "pid=,uid=,comm="]
+        let out = Pipe()
+        p.standardOutput = out; p.standardError = Pipe()
+        guard (try? p.run()) != nil else { return }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        let text = String(data: data, encoding: .utf8) ?? ""
+        let suffix = "/Library/Application Support/ClashHalo/bin/mihomo"
+        for row in text.split(separator: "\n") {
+            var rest = row.drop { $0 == " " }
+            guard let pidEnd = rest.firstIndex(of: " "), let pid = Int32(rest[..<pidEnd]) else { continue }
+            rest = rest[pidEnd...].drop { $0 == " " }
+            guard let uidEnd = rest.firstIndex(of: " "), let uid = UInt32(rest[..<uidEnd]) else { continue }
+            let comm = String(rest[uidEnd...].drop { $0 == " " })
+            guard uid != 0, comm.hasSuffix(suffix) else { continue }
+            kill(pid, SIGTERM)
+        }
     }
 
     /// One-shot privileged call over a throwaway XPC connection, bounded so quit
@@ -348,6 +369,12 @@ struct ClashHaloApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @StateObject private var model = AppModel.shared
 
+    private static let pages: [(id: String, label: String)] = [
+        ("dashboard", "仪表盘"), ("connections", "连接"), ("logs", "日志"),
+        ("proxies", "代理节点"), ("rules", "规则"), ("subscriptions", "订阅"),
+        ("config", "配置"), ("network", "网络"), ("map", "网络拓扑"), ("general", "设置")
+    ]
+
     var body: some Scene {
         // Single-instance window: `WindowGroup` spawns a NEW window on every
         // openWindow(id:) call (it supports multiple windows), which piled up
@@ -371,5 +398,25 @@ struct ClashHaloApp: App {
             Image(model.reachable ? "StatusBarConnected" : "StatusBarDisconnected")
         }
         .menuBarExtraStyle(.window)
+        .commands {
+            CommandMenu("ClashHalo") {
+                Button("命令面板…") { model.commandPaletteVisible = true }
+                    .keyboardShortcut("k", modifiers: .command)
+                Divider()
+                Button("切换系统代理") { model.toggleSystemProxy() }
+                    .keyboardShortcut("p", modifiers: [.command, .option])
+                Button("切换 TUN") { model.toggleTUN() }
+                    .keyboardShortcut("t", modifiers: [.command, .option])
+                Button("重载配置") { model.reloadActiveConfig() }
+                    .keyboardShortcut("r", modifiers: [.command, .shift])
+                Divider()
+                ForEach(Array(Self.pages.enumerated()), id: \.offset) { index, page in
+                    if index < 9 {
+                        Button(page.label) { model.route = page.id }
+                            .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
+                    }
+                }
+            }
+        }
     }
 }

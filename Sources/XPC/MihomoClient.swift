@@ -39,6 +39,30 @@ private struct SafeDecoder: @unchecked Sendable {
     private var apiBase: String { "http://\(host):\(port)" }
     private var wsBase: String { "ws://\(host):\(port)" }
 
+    /// Single path-segment encoder. `urlPathAllowed` keeps `/`, which split a
+    /// proxy/group/connection name into extra route segments. `%?#` are also
+    /// removed so names containing URL syntax survive a round-trip.
+    private static func pathSegment(_ raw: String) -> String {
+        let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/%?#"))
+        return raw.addingPercentEncoding(withAllowedCharacters: allowed) ?? raw
+    }
+
+    private static func queryValue(_ raw: String) -> String {
+        let allowed = CharacterSet.urlQueryAllowed.subtracting(CharacterSet(charactersIn: "&=+#"))
+        return raw.addingPercentEncoding(withAllowedCharacters: allowed) ?? raw
+    }
+
+    /// Single REST status gate: every call throws on non-2xx, carrying mihomo's
+    /// `message` when the body has one.
+    private func ensure2xx(_ response: URLResponse, data: Data = Data()) throws {
+        guard let h = response as? HTTPURLResponse, !(200..<300).contains(h.statusCode) else { return }
+        let message = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["message"] as? String
+        if let message, !message.isEmpty {
+            throw MihomoError.httpMessage(h.statusCode, message)
+        }
+        throw MihomoError.http(h.statusCode)
+    }
+
     // MARK: Controller discovery (B1)
 
     /// Discover the controller endpoint/secret from the kernel's config file, so the
@@ -98,7 +122,7 @@ private struct SafeDecoder: @unchecked Sendable {
     private func get<T: Decodable>(_ path: String) async throws -> T {
         guard let req = request(path) else { throw MihomoError.badURL }
         let (data, resp) = try await session.data(for: req)
-        if let h = resp as? HTTPURLResponse, h.statusCode != 200 { throw MihomoError.http(h.statusCode) }
+        try ensure2xx(resp, data: data)
         return try autoreleasepool {
             try SafeDecoder.shared.decode(T.self, from: data)
         }
@@ -108,6 +132,7 @@ private struct SafeDecoder: @unchecked Sendable {
     func fetchProxies() async throws -> ProxiesPayload { try await get("/proxies") }
     func fetchRules() async throws -> RulesPayload { try await get("/rules") }
     func fetchProviders() async throws -> ProvidersPayload { try await get("/providers/proxies") }
+    func fetchRuleProviders() async throws -> RuleProvidersPayload { try await get("/providers/rules") }
 
     /// Force-update a subscription (proxy provider).
     ///
@@ -115,10 +140,7 @@ private struct SafeDecoder: @unchecked Sendable {
     /// 5xx 响应体。旧实现 `_ = try await session.data(for: req)` 把响应丢掉，于是
     /// “上游拉不到订阅”走成成功路径 —— 界面弹绿条、节点一个没变（P0-6 的另一半）。
     func updateProvider(_ name: String) async throws {
-        // 名称是单个 path segment；urlPathAllowed 会保留 /，把导入名称拆成路由。
-        let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/%?#"))
-        guard let enc = name.addingPercentEncoding(withAllowedCharacters: allowed),
-              var req = request("/providers/proxies/\(enc)", method: "PUT") else { throw MihomoError.badURL }
+        guard var req = request("/providers/proxies/\(Self.pathSegment(name))", method: "PUT") else { throw MihomoError.badURL }
         // 更新会等待远端订阅下载，不能沿用本地状态轮询的 6 秒超时。
         req.timeoutInterval = 60
         let (respData, resp) = try await session.data(for: req)
@@ -135,22 +157,57 @@ private struct SafeDecoder: @unchecked Sendable {
 
     /// Health-check a subscription (triggers delay test for all its nodes).
     func healthCheckProvider(_ name: String) async throws {
-        let enc = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? name
-        guard let req = request("/providers/proxies/\(enc)/healthcheck") else { throw MihomoError.badURL }
-        let (_, resp) = try await session.data(for: req)
+        guard let req = request("/providers/proxies/\(Self.pathSegment(name))/healthcheck") else { throw MihomoError.badURL }
+        let (data, resp) = try await session.data(for: req)
         // C3：401/404 等失败必须可分辨，不能把错误响应当「已触发」。
-        if let h = resp as? HTTPURLResponse, !(200..<300).contains(h.statusCode) {
-            throw MihomoError.http(h.statusCode)
-        }
+        try ensure2xx(resp, data: data)
     }
 
-    /// Resolve a name via the kernel's DNS (returns raw JSON).
-    func dnsQuery(name: String, type: String = "A") async throws -> [String: Any] {
-        let enc = name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? name
-        guard let req = request("/dns/query?name=\(enc)&type=\(type)") else { throw MihomoError.badURL }
-        let (data, _) = try await session.data(for: req)
-        return autoreleasepool {
-            (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+    /// Force-update one rule-provider (downloads its source).
+    func updateRuleProvider(_ name: String) async throws {
+        guard var req = request("/providers/rules/\(Self.pathSegment(name))", method: "PUT") else { throw MihomoError.badURL }
+        req.timeoutInterval = 60
+        let (data, resp) = try await session.data(for: req)
+        try ensure2xx(resp, data: data)
+    }
+
+    /// Resolve a name via the kernel's DNS. The outcome distinguishes auth
+    /// failure, timeout and a legitimate empty answer instead of collapsing
+    /// all three into an empty dictionary.
+    func dnsQuery(name: String, type: String = "A") async -> DNSQueryOutcome {
+        guard let req = request("/dns/query?name=\(Self.queryValue(name))&type=\(Self.queryValue(type))") else {
+            return .error("无效的 API 地址")
+        }
+        do {
+            let (data, resp) = try await session.data(for: req)
+            if let h = resp as? HTTPURLResponse {
+                if h.statusCode == 401 || h.statusCode == 403 { return .unauthorized }
+                if !(200..<300).contains(h.statusCode) {
+                    let message = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["message"] as? String
+                    return .error(message ?? "HTTP \(h.statusCode)")
+                }
+            }
+            let json = autoreleasepool {
+                (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+            }
+            if let answers = json["Answer"] as? [[String: Any]], !answers.isEmpty {
+                let parsed = answers.map { item in
+                    DNSQueryAnswer(
+                        name: "\(item["name"] ?? "")",
+                        type: "\(item["type"] ?? "")",
+                        ttl: item["TTL"].map { "\($0)" } ?? "",
+                        data: "\(item["data"] ?? "")")
+                }
+                return .success(parsed)
+            }
+            if let message = json["message"] as? String, !message.isEmpty {
+                return .error(message)
+            }
+            return .noRecords
+        } catch {
+            let ns = error as NSError
+            if ns.domain == NSURLErrorDomain, ns.code == NSURLErrorTimedOut { return .timeout }
+            return .error(error.localizedDescription)
         }
     }
 
@@ -170,20 +227,16 @@ private struct SafeDecoder: @unchecked Sendable {
 
     /// Switch a Selector group's active proxy.
     func selectProxy(group: String, name: String) async throws {
-        let enc = group.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? group
         let body = try JSONEncoder().encode(["name": name])
-        guard let req = request("/proxies/\(enc)", method: "PUT", body: body) else { throw MihomoError.badURL }
-        let (_, resp) = try await session.data(for: req)
+        guard let req = request("/proxies/\(Self.pathSegment(group))", method: "PUT", body: body) else { throw MihomoError.badURL }
+        let (data, resp) = try await session.data(for: req)
         // C3：mihomo 成功回 204；401/400（节点不存在）必须抛错而不是假成功。
-        if let h = resp as? HTTPURLResponse, !(200..<300).contains(h.statusCode) {
-            throw MihomoError.http(h.statusCode)
-        }
+        try ensure2xx(resp, data: data)
     }
 
     /// Latency test for a single proxy/node.
     func testDelay(name: String) async throws -> Int {
-        let enc = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? name
-        let path = "/proxies/\(enc)/delay?timeout=5000&url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204"
+        let path = "/proxies/\(Self.pathSegment(name))/delay?timeout=5000&url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204"
         let r: DelayResult = try await get(path)
         return r.delay
     }
@@ -224,19 +277,17 @@ private struct SafeDecoder: @unchecked Sendable {
     /// Close all active connections.
     func closeAllConnections() async throws {
         guard let req = request("/connections", method: "DELETE") else { throw MihomoError.badURL }
-        let (_, resp) = try await session.data(for: req)
+        let (data, resp) = try await session.data(for: req)
         // C3：401 也回错误 JSON 而不是连接错误——旧实现照弹「已断开所有连接」。
         // 抛错后调用方（AppModel.closeAllConnections）走 catch 弹失败 toast。
-        if let h = resp as? HTTPURLResponse, !(200..<300).contains(h.statusCode) {
-            throw MihomoError.http(h.statusCode)
-        }
+        try ensure2xx(resp, data: data)
     }
 
     /// Close a single connection by ID.
     func closeConnection(id: String) async throws {
-        let enc = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
-        guard let req = request("/connections/\(enc)", method: "DELETE") else { throw MihomoError.badURL }
-        _ = try await session.data(for: req)
+        guard let req = request("/connections/\(Self.pathSegment(id))", method: "DELETE") else { throw MihomoError.badURL }
+        let (data, resp) = try await session.data(for: req)
+        try ensure2xx(resp, data: data)
     }
 
     /// Fetch a single snapshot of active connections via HTTP GET.
@@ -245,9 +296,7 @@ private struct SafeDecoder: @unchecked Sendable {
         let (data, resp) = try await session.data(for: req)
         // C3：非 200（典型 401）的 body 是错误 JSON，解码它只会得到一条含糊的
         // DecodingError；先判状态码，让调用方能分辨「密钥不匹配」与「数据坏了」。
-        if let h = resp as? HTTPURLResponse, h.statusCode != 200 {
-            throw MihomoError.http(h.statusCode)
-        }
+        try ensure2xx(resp, data: data)
         // Largest and most frequent decode in the app (every 1.5 s, one object
         // per live connection). Pool it like the generic `get` path already does
         // so JSONDecoder's temporaries drain here instead of piling up in the
@@ -260,13 +309,15 @@ private struct SafeDecoder: @unchecked Sendable {
     /// Flush the kernel's DNS resolver cache.
     func flushDnsCache() async throws {
         guard let req = request("/cache/dns/flush", method: "POST") else { throw MihomoError.badURL }
-        _ = try await session.data(for: req)
+        let (data, resp) = try await session.data(for: req)
+        try ensure2xx(resp, data: data)
     }
 
     /// Flush the Fake-IP allocation cache.
     func flushFakeIpCache() async throws {
         guard let req = request("/cache/fakeip/flush", method: "POST") else { throw MihomoError.badURL }
-        _ = try await session.data(for: req)
+        let (data, resp) = try await session.data(for: req)
+        try ensure2xx(resp, data: data)
     }
 
     /// 最近一次探测失败的原因（超时 / 401 未授权 / 连接被拒…）。
@@ -315,6 +366,12 @@ private struct SafeDecoder: @unchecked Sendable {
                     return "HTTP \(code)（API 密钥不匹配 / 未授权）"
                 }
                 return "HTTP \(code)"
+            }
+            if case .httpMessage(let code, let message) = m {
+                if code == 401 || code == 403 {
+                    return "HTTP \(code)（API 密钥不匹配 / 未授权）：\(message)"
+                }
+                return "HTTP \(code)：\(message)"
             }
             return m.errorDescription ?? "未知错误"
         }

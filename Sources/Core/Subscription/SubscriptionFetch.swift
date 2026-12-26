@@ -101,9 +101,7 @@ public enum SubscriptionFetch {
     /// 订阅体积上限：正常机场订阅 < 1 MB；超过这个量级要么是配置带图，要么被打成了压缩包。
     public static let maxBytes = 4 * 1024 * 1024
 
-    public static let session: URLSession = makeSession()
-
-    private static func makeSession() -> URLSession {
+    private static func makeConfiguration() -> URLSessionConfiguration {
         let configuration = URLSessionConfiguration.ephemeral
         // 直连：不继承系统代理（理由见类型注释 1）
         configuration.connectionProxyDictionary = [:]
@@ -111,12 +109,110 @@ public enum SubscriptionFetch {
         configuration.timeoutIntervalForResource = 60
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.urlCache = nil
-        return URLSession(configuration: configuration)
+        return configuration
+    }
+
+    /// Streams the body through URLSessionDataDelegate. `data(for:)` reads the
+    /// whole response before the size check, so a 100 MB response could exhaust
+    /// memory before `.tooLarge` was ever returned. This loader checks both
+    /// Content-Length and every incoming chunk, cancelling immediately.
+    private final class StreamingLoader: NSObject, URLSessionDataDelegate {
+        typealias Completion = (Result<(Data, HTTPURLResponse), SubscriptionFetchFailure>) -> Void
+
+        private let maxBytes: Int
+        private let completion: Completion
+        private let queue: OperationQueue
+        private var session: URLSession?
+        private var data = Data()
+        private var response: HTTPURLResponse?
+        private var failure: SubscriptionFetchFailure?
+        private var finished = false
+
+        init(maxBytes: Int, completion: @escaping Completion) {
+            self.maxBytes = maxBytes
+            self.completion = completion
+            let q = OperationQueue()
+            q.maxConcurrentOperationCount = 1
+            self.queue = q
+        }
+
+        func start(request: URLRequest, configuration: URLSessionConfiguration) {
+            let session = URLSession(configuration: configuration, delegate: self, delegateQueue: queue)
+            self.session = session
+            session.dataTask(with: request).resume()
+        }
+
+        private func finish(_ result: Result<(Data, HTTPURLResponse), SubscriptionFetchFailure>) {
+            guard !finished else { return }
+            finished = true
+            session?.finishTasksAndInvalidate()
+            session = nil
+            completion(result)
+        }
+
+        private func fail(_ failure: SubscriptionFetchFailure) {
+            guard !finished, self.failure == nil else { return }
+            self.failure = failure
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
+                        didReceive response: URLResponse,
+                        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+            guard let http = response as? HTTPURLResponse else {
+                fail(.transport(.other))
+                completionHandler(.cancel)
+                return
+            }
+            self.response = http
+            guard (200..<300).contains(http.statusCode) else {
+                fail(.http(http.statusCode))
+                completionHandler(.cancel)
+                return
+            }
+            if response.expectedContentLength > Int64(maxBytes) {
+                fail(.tooLarge(Int(clamping: response.expectedContentLength)))
+                completionHandler(.cancel)
+                return
+            }
+            completionHandler(.allow)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            guard failure == nil, !finished else { return }
+            if self.data.count + data.count > maxBytes {
+                fail(.tooLarge(self.data.count + data.count))
+                dataTask.cancel()
+                return
+            }
+            self.data.append(data)
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            if let failure {
+                finish(.failure(failure))
+                return
+            }
+            if let error {
+                finish(.failure(SubscriptionFetch.transportFailure(error)))
+                return
+            }
+            guard let response else {
+                finish(.failure(.transport(.other)))
+                return
+            }
+            guard !data.isEmpty else {
+                finish(.failure(.emptyBody))
+                return
+            }
+            finish(.success((data, response)))
+        }
     }
 
     // MARK: - 下载
 
-    public static func fetch(_ urlString: String) async -> Result<RawPayload, SubscriptionFetchFailure> {
+    public static func fetch(_ urlString: String,
+                             configuration: URLSessionConfiguration? = nil,
+                             maxBytes: Int = maxBytes) async -> Result<RawPayload, SubscriptionFetchFailure> {
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: trimmed),
               let scheme = url.scheme?.lowercased(),
@@ -131,24 +227,23 @@ public enum SubscriptionFetch {
         request.setValue("*/*", forHTTPHeaderField: "Accept")
         request.timeoutInterval = 30
 
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: request)
-        } catch let error as URLError {
-            return .failure(.transport(map(error)))
-        } catch {
-            return .failure(.transport(.other))
+        let config = configuration ?? makeConfiguration()
+        let result: Result<(Data, HTTPURLResponse), SubscriptionFetchFailure> = await withCheckedContinuation { cont in
+            let loader = StreamingLoader(maxBytes: maxBytes) { result in
+                cont.resume(returning: result)
+            }
+            loader.start(request: request, configuration: config)
         }
 
-        guard let http = response as? HTTPURLResponse else {
-            return .failure(.transport(.other))
-        }
-        guard (200..<300).contains(http.statusCode) else {
-            return .failure(.http(http.statusCode))
+        let data: Data
+        let http: HTTPURLResponse
+        switch result {
+        case .success(let payload):
+            (data, http) = payload
+        case .failure(let failure):
+            return .failure(failure)
         }
         guard !data.isEmpty else { return .failure(.emptyBody) }
-        guard data.count <= maxBytes else { return .failure(.tooLarge(data.count)) }
         guard let decoded = decode(data),
               !decoded.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return .failure(.undecodable)
@@ -257,6 +352,16 @@ public enum SubscriptionFetch {
         default:
             return .other
         }
+    }
+
+    static func transportFailure(_ error: Error) -> SubscriptionFetchFailure {
+        if let urlError = error as? URLError { return .transport(map(urlError)) }
+        let ns = error as NSError
+        if ns.domain == NSURLErrorDomain {
+            let code = URLError.Code(rawValue: ns.code)
+            return .transport(map(URLError(code)))
+        }
+        return .transport(.other)
     }
 
     private typealias TransportKind = SubscriptionFetchFailure.Transport
