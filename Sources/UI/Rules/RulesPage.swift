@@ -342,6 +342,8 @@ struct RuleProviderSheet: View {
     @State private var providers: [RuleProviderEntry] = []
     @State private var loading = true
     @State private var busy: Set<String> = []
+    @State private var toggling: Set<String> = []
+    @State private var configText = ""
     @State private var error: String? = nil
 
     var body: some View {
@@ -384,13 +386,18 @@ struct RuleProviderSheet: View {
     }
 
     private func row(_ p: RuleProviderEntry) -> some View {
-        HStack(spacing: DS.Spacing.s) {
+        let stats = YamlRuleASTEngine.ruleSetRuleStats(name: p.name, in: configText)
+        let total = stats.enabled + stats.disabled
+        let enabled = stats.enabled > 0
+        return HStack(spacing: DS.Spacing.s) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(p.name).font(.dsBodySemibold).lineLimit(1)
                 HStack(spacing: DS.Spacing.s) {
                     Text(p.vehicleType).font(.dsCaption).foregroundColor(.secondary)
                     if let behavior = p.behavior { Text(behavior).font(.dsCaption).foregroundColor(.secondary) }
                     if let count = p.ruleCount { Text("\(count) 条").font(.dsCaption).foregroundColor(.secondary) }
+                    Text("启用 \(stats.enabled) / 停用 \(stats.disabled)")
+                        .font(.dsCaption).foregroundColor(.secondary)
                     if let updated = p.updatedAt, !updated.isEmpty {
                         Text(updated.prefix(19).replacingOccurrences(of: "T", with: " "))
                             .font(.dsCaption).foregroundColor(.secondary)
@@ -399,6 +406,13 @@ struct RuleProviderSheet: View {
             }
             Spacer(minLength: 0)
             if busy.contains(p.name) { ProgressView().controlSize(.mini) }
+            Button { toggleRuleSet(p.name, enabled: !enabled) } label: {
+                if toggling.contains(p.name) { ProgressView().controlSize(.mini) }
+                else { Label(enabled ? "停用" : "启用", systemImage: enabled ? "pause.circle" : "play.circle") }
+            }
+            .dsButton(enabled ? .secondary : .prominent)
+            .disabled(total == 0 || toggling.contains(p.name) || M.engine.isBusy)
+            .help(total == 0 ? "当前配置没有引用该规则集的 RULE-SET 规则" : (enabled ? "停用所有引用该规则集的 RULE-SET 规则" : "启用引用该规则集的 RULE-SET 规则"))
             Button { update(p) } label: { Label("更新", systemImage: "arrow.clockwise") }
                 .dsButton()
                 .disabled(busy.contains(p.name) || M.engine.isBusy)
@@ -411,6 +425,7 @@ struct RuleProviderSheet: View {
     private func reload() async {
         loading = true
         defer { loading = false }
+        configText = (try? String(contentsOfFile: M.engine.configFilePath, encoding: .utf8)) ?? ""
         guard M.reachable else { error = "内核未连接，无法读取 rule-providers 状态"; return }
         do {
             providers = Array(try await M.api.fetchRuleProviders().providers.values)
@@ -430,6 +445,32 @@ struct RuleProviderSheet: View {
                 await MainActor.run { M.showToast("规则集 \(p.name) 已更新", kind: .ok) }
             } catch {
                 await MainActor.run { M.showToast("规则集更新失败：\(error.localizedDescription)", kind: .error) }
+            }
+        }
+    }
+
+    private func toggleRuleSet(_ name: String, enabled: Bool) {
+        let path = M.engine.configFilePath
+        guard !path.isEmpty,
+              let original = try? String(contentsOfFile: path, encoding: .utf8),
+              let next = YamlRuleASTEngine.setRuleSetEnabled(name, enabled: enabled, in: original) else {
+            M.showToast("没有找到引用 \(name) 的 RULE-SET 规则", kind: .warn)
+            return
+        }
+        toggling.insert(name)
+        M.applyRuleEditorSave(save: {
+            do {
+                try next.write(toFile: path, atomically: true, encoding: .utf8)
+                try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
+                return true
+            } catch { return false }
+        }) { ok in
+            Task { @MainActor in
+                toggling.remove(name)
+                if ok {
+                    await reload()
+                    M.showToast(enabled ? "规则集 \(name) 已启用" : "规则集 \(name) 已停用", kind: .ok)
+                }
             }
         }
     }

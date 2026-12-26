@@ -2937,8 +2937,28 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
     /// - `onFinished(true)` after a successful disk write (even if only disk);
     ///   `false` if the write itself failed or reload rolled the disk back.
     func applyRuleEditorSave(save: @escaping () -> Bool, onFinished: ((Bool) -> Void)? = nil) {
+        applyConfigSave(save: save,
+                        successToast: "规则已保存并重载",
+                        saveFailureToast: "规则保存失败",
+                        diskOnlyToast: "规则已保存到磁盘（内核未运行，启动后生效）",
+                        reloadFailurePrefix: "规则重载",
+                        onFinished: onFinished)
+    }
+
+    /// Generic config-text transaction for editors outside the rule page (e.g.
+    /// proxy-chain editing). Same backup → reload → rollback chain as rules.
+    func applyConfigSave(save: @escaping () -> Bool,
+                         successToast: String,
+                         saveFailureToast: String,
+                         diskOnlyToast: String,
+                         reloadFailurePrefix: String,
+                         onFinished: ((Bool) -> Void)? = nil) {
         let started = withEngineBusy {
-            let ok = await self.applyRuleEditorSaveAsync(save: save)
+            let ok = await self.applyConfigSaveAsync(save: save,
+                                                     successToast: successToast,
+                                                     saveFailureToast: saveFailureToast,
+                                                     diskOnlyToast: diskOnlyToast,
+                                                     reloadFailurePrefix: reloadFailurePrefix)
             onFinished?(ok)
         }
         // P3-2：抢不到锁时 `withEngineBusy` 已经弹过“内核操作进行中”，但它不会执行
@@ -2949,16 +2969,29 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
 
     @discardableResult
     func applyRuleEditorSaveAsync(save: () -> Bool) async -> Bool {
+        await applyConfigSaveAsync(save: save,
+                                   successToast: "规则已保存并重载",
+                                   saveFailureToast: "规则保存失败",
+                                   diskOnlyToast: "规则已保存到磁盘（内核未运行，启动后生效）",
+                                   reloadFailurePrefix: "规则重载")
+    }
+
+    @discardableResult
+    func applyConfigSaveAsync(save: () -> Bool,
+                              successToast: String,
+                              saveFailureToast: String,
+                              diskOnlyToast: String,
+                              reloadFailurePrefix: String) async -> Bool {
         let path = engine.configFilePath
         let backup = (try? String(contentsOfFile: path, encoding: .utf8)) ?? ""
         guard save() else {
-            showToast("规则保存失败", kind: .error)
+            showToast(saveFailureToast, kind: .error)
             return false
         }
         noteConfigContentChanged()
 
         guard reachable else {
-            showToast("规则已保存到磁盘（内核未运行，启动后生效）", kind: .warn)
+            showToast(diskOnlyToast, kind: .warn)
             return true
         }
 
@@ -2976,7 +3009,7 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
                     logKernel("规则保存网关级联：网关配置未能重新应用（已按事务回滚），请检查「网络」页网关状态")
                 }
             }
-            showToast("规则已保存并重载", kind: .ok)
+            showToast(successToast, kind: .ok)
             return true
         } catch {
             if !backup.isEmpty {
@@ -2984,7 +3017,7 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
                 await restoreConfigSnapshot(backup, at: path, writer: "applyRuleEditorSaveAsync")
                 noteConfigContentChanged()
             }
-            showToast("规则重载失败，已回滚磁盘：\(error.localizedDescription)", kind: .error)
+            showToast("\(reloadFailurePrefix)失败，已回滚磁盘：\(error.localizedDescription)", kind: .error)
             return false
         }
     }

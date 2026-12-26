@@ -80,6 +80,18 @@ add_suite configoverlay-tests \
   "$ROOT/Sources/Core/YamlEditor/YamlScalar.swift" \
   "$ROOT/Tests/ConfigOverlay/main.swift"
 
+# 链式代理：块状 proxies 解析、dialer-proxy 增删改、循环拒绝、flow 拒绝。
+add_suite proxychain-tests \
+  "$ROOT/Sources/Model/ProxyChainConfig.swift" \
+  "$ROOT/Sources/Core/YamlEditor/YamlScalar.swift" \
+  "$ROOT/Tests/ProxyChain/main.swift"
+
+# 设置搜索与默认值：行/卡片/键匹配，布尔/字符串/数字默认值登记。
+add_suite settingssearch-tests \
+  "$ROOT/Sources/Model/KernelDefaults.swift" \
+  "$ROOT/Sources/UI/Settings/SettingsSearch.swift" \
+  "$ROOT/Tests/SettingsSearch/main.swift"
+
 # TUN 数据面探针：DNS 报文校验 + 滑动窗口失败状态机。半死 fd 是「多数失败、
 # 偶尔成功」，连续计数在这种形态下永远不触发。
 add_suite tundataplane-tests \

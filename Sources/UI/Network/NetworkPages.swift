@@ -299,6 +299,7 @@ struct NetworkPage: View {
                         }
                     }
                     EgressCheckCard()
+                    ChainProxyCard()
                     Card(title: "访问控制", icon: "lock.shield") {
                         VStack(spacing: 2) {
                             ToggleRow("允许局域网连接", key: "allow-lan", persistent: true)
@@ -383,6 +384,129 @@ struct EgressCheckCard: View {
             } catch {
                 await MainActor.run { self.error = "检测失败：\(error.localizedDescription)" }
             }
+        }
+    }
+}
+
+/// Chain-proxy editor: sets `dialer-proxy` on a block-style proxy entry. The
+/// write goes through the same backup → validate → reload → rollback chain as
+/// rule edits, and cycles are rejected before any file is touched.
+struct ChainProxyCard: View {
+    @EnvironmentObject var M: AppModel
+    @State private var entries: [ProxyChainEntry] = []
+    @State private var loadError: String? = nil
+    @State private var pending: PendingChain? = nil
+
+    struct PendingChain: Identifiable {
+        let id = UUID()
+        let target: String
+        let front: String
+    }
+
+    var body: some View {
+        Card(title: "链式代理", icon: "link") {
+            VStack(alignment: .leading, spacing: DS.Spacing.s) {
+                Text("为代理设置前置代理（dialer-proxy）。链式代理会增加一次拨号延迟并降低吞吐，仅在必要时启用；配置会经过备份、校验、重载与失败回滚。")
+                    .font(.dsBody).foregroundColor(.secondary)
+                if let loadError {
+                    Text(loadError).font(.dsBody).foregroundColor(DS.Palette.warnText)
+                } else if entries.isEmpty {
+                    Text("当前配置没有可编辑的块状 proxies。").font(.dsBody).foregroundColor(.secondary)
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: DS.Spacing.xs) {
+                            ForEach(entries, id: \.name) { entry in
+                                HStack(spacing: DS.Spacing.s) {
+                                    Text(entry.name).font(.dsMono).lineLimit(1)
+                                        .frame(minWidth: 100, alignment: .leading)
+                                    Image(systemName: "arrow.left").font(.dsCaption).foregroundColor(.secondary)
+                                    DSMenuPicker(selection: Binding(
+                                        get: { entry.dialerProxy ?? "" },
+                                        set: { value in select(target: entry.name, front: value) }
+                                    ), choices: chainChoices(for: entry))
+                                    .frame(maxWidth: 260)
+                                }
+                                .padding(.vertical, 2)
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 240)
+                }
+            }
+        }
+        .onAppear { reload() }
+        .onChange(of: M.engine.configFilePath) { _, _ in reload() }
+        .onChange(of: M.configContentEpoch) { _, _ in reload() }
+        .confirmationDialog("启用链式代理？", isPresented: Binding(
+            get: { pending != nil },
+            set: { if !$0 { pending = nil } }
+        ), titleVisibility: .visible) {
+            Button("启用链式代理") {
+                if let p = pending { apply(target: p.target, front: p.front) }
+                pending = nil
+            }
+            Button("取消", role: .cancel) { pending = nil }
+        } message: {
+            if let p = pending {
+                Text("流量会先经过「\(p.front)」，再经「\(p.target)」出网；会增加延迟并降低吞吐。")
+            }
+        }
+    }
+
+    private func chainChoices(for entry: ProxyChainEntry) -> [DSChoice<String>] {
+        let others = entries.map(\.name).filter { $0 != entry.name }.map { DSChoice($0, $0) }
+        return [DSChoice("无前置代理", "")] + others
+    }
+
+    private func select(target: String, front: String) {
+        let trimmed = front.trimmingCharacters(in: .whitespaces)
+        if trimmed.isEmpty {
+            apply(target: target, front: nil)
+        } else {
+            pending = PendingChain(target: target, front: trimmed)
+        }
+    }
+
+    private func reload() {
+        let path = M.engine.configFilePath
+        guard !path.isEmpty, let text = try? String(contentsOfFile: path, encoding: .utf8) else {
+            entries = []
+            loadError = "无法读取当前配置"
+            return
+        }
+        do {
+            entries = try ProxyChainConfig.parse(text)
+            loadError = nil
+        } catch {
+            entries = []
+            loadError = error.localizedDescription
+        }
+    }
+
+    private func apply(target: String, front: String?) {
+        let path = M.engine.configFilePath
+        guard !path.isEmpty, let original = try? String(contentsOfFile: path, encoding: .utf8) else {
+            M.showToast("无法读取当前配置", kind: .error)
+            return
+        }
+        let next: String
+        do {
+            next = try ProxyChainConfig.setDialerProxy(target: target, front: front, in: original)
+        } catch {
+            M.showToast(error.localizedDescription, kind: .error)
+            return
+        }
+        M.applyConfigSave(save: {
+            do {
+                try next.write(toFile: path, atomically: true, encoding: .utf8)
+                try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
+                return true
+            } catch { return false }
+        }, successToast: front == nil ? "已移除链式代理" : "已启用链式代理",
+           saveFailureToast: "链式代理保存失败",
+           diskOnlyToast: "链式代理已保存到磁盘（内核未运行，启动后生效）",
+           reloadFailurePrefix: "链式代理重载") { _ in
+            reload()
         }
     }
 }
@@ -713,15 +837,32 @@ struct NetworkHubPage: View {
 /// Number field bound to a top-level config key.
 struct NumRow: View {
     @EnvironmentObject var M: AppModel
+    @Environment(\.settingsSearchQuery) private var settingsQuery
+    @Environment(\.settingsSearchCardTitle) private var settingsCardTitle
     let label: String; let key: String; let persistent: Bool
     init(_ label: String, key: String, persistent: Bool = false) { self.label = label; self.key = key; self.persistent = persistent }
     @State private var text = ""
     @State private var hasChanges = false
     @FocusState private var isFocused: Bool
 
+    private var isVisible: Bool {
+        SettingsSearch.matches(query: settingsQuery, cardTitle: settingsCardTitle, label: label, key: key)
+    }
+    private var currentInt: Int? {
+        if let i = M.configs[key] as? Int { return i }
+        if let d = M.configs[key] as? Double { return Int(d) }
+        return nil
+    }
+    private var isModified: Bool {
+        guard let d = SettingsDefaults.int(for: key), let c = currentInt else { return false }
+        return c != d
+    }
+
     var body: some View {
+        if isVisible {
         HStack {
             Text(label).font(.dsBody)
+            SettingsModifiedIndicator(isModified: isModified) { resetToDefault() }
             Spacer()
             HStack(spacing: DS.Spacing.s) {
                 TextField("0", text: $text)
@@ -749,6 +890,7 @@ struct NumRow: View {
         .padding(.vertical, DS.Spacing.s)
         .onAppear { text = intStr(M.configs[key]) }
         .onChange(of: configValue) { _, _ in text = intStr(M.configs[key]); hasChanges = false }
+        }
     }
     private var configValue: String { intStr(M.configs[key]) }
     private func intStr(_ v: Any?) -> String { if let i = v as? Int { return "\(i)" }; if let d = v as? Double { return "\(Int(d))" }; return "0" }
@@ -765,6 +907,13 @@ struct NumRow: View {
             if !ok { text = configValue }
         }
     }
+    private func resetToDefault() {
+        guard let d = SettingsDefaults.int(for: key) else { return }
+        Task {
+            let ok = persistent ? await M.patchPersistent([key: d]) : await M.patch([key: d])
+            if ok { text = "\(d)"; hasChanges = false }
+        }
+    }
 }
 
 /// Toggle bound to a top-level boolean config key.
@@ -773,17 +922,29 @@ struct NumRow: View {
 /// （`KernelDefaults`，如 `ipv6` 缺省开）。
 struct ToggleRow: View {
     @EnvironmentObject var M: AppModel
+    @Environment(\.settingsSearchQuery) private var settingsQuery
+    @Environment(\.settingsSearchCardTitle) private var settingsCardTitle
     let label: String; let key: String; let persistent: Bool
     init(_ label: String, key: String, persistent: Bool = false) { self.label = label; self.key = key; self.persistent = persistent }
+    private var isVisible: Bool {
+        SettingsSearch.matches(query: settingsQuery, cardTitle: settingsCardTitle, label: label, key: key)
+    }
+    private var defaultValue: Bool? { SettingsDefaults.bool(for: key) }
+    private var current: Bool {
+        NestedBoolSetting.effectiveValue(in: M.configs, key: key, defaultValue: defaultValue ?? false)
+    }
+    private var isModified: Bool {
+        guard let d = defaultValue, let raw = M.configs[key] as? Bool else { return false }
+        return raw != d
+    }
     var body: some View {
+        if isVisible {
         HStack {
             Text(label).font(.dsBody)
+            SettingsModifiedIndicator(isModified: isModified) { resetToDefault() }
             Spacer()
             // 统一用紧凑开关（design.md §6.7）：系统 NSSwitch 在当前 macOS 上是
             // 54×24pt 固定尺寸，比这一行的 12pt 文字大得多。
-            let current = NestedBoolSetting.effectiveValue(in: M.configs,
-                                                           key: key,
-                                                           defaultValue: KernelDefaults.bool(parent: "", key: key))
             DSCompactSwitch(isOn: current,
                             isEnabled: !M.engine.isBusy,
                             accessibilityText: label) {
@@ -798,21 +959,40 @@ struct ToggleRow: View {
             .frame(width: DS.Layout.fieldTrailing, alignment: .trailing)
         }
         .padding(.vertical, DS.Spacing.s)
+        }
+    }
+    private func resetToDefault() {
+        guard let d = defaultValue else { return }
+        Task {
+            if persistent { _ = await M.patchPersistent([key: d]) } else { _ = await M.patch([key: d]) }
+        }
     }
 }
 
 /// Single-string field bound to a top-level config key.
 struct TextRow: View {
     @EnvironmentObject var M: AppModel
+    @Environment(\.settingsSearchQuery) private var settingsQuery
+    @Environment(\.settingsSearchCardTitle) private var settingsCardTitle
     let label: String; let key: String; let placeholder: String; let persistent: Bool
     init(_ label: String, key: String, placeholder: String = "", persistent: Bool = false) { self.label = label; self.key = key; self.placeholder = placeholder; self.persistent = persistent }
     @State private var text = ""
     @State private var hasChanges = false
     @FocusState private var isFocused: Bool
+    private var isVisible: Bool {
+        SettingsSearch.matches(query: settingsQuery, cardTitle: settingsCardTitle, label: label, key: key)
+    }
+    private var defaultValue: String? { SettingsDefaults.string(for: key) }
+    private var isModified: Bool {
+        guard let d = defaultValue, let raw = M.configs[key] as? String else { return false }
+        return raw != d
+    }
 
     var body: some View {
+        if isVisible {
         HStack {
             Text(label).font(.dsBody)
+            SettingsModifiedIndicator(isModified: isModified) { resetToDefault() }
             Spacer()
             HStack(spacing: DS.Spacing.s) {
                 TextField(placeholder, text: $text)
@@ -839,6 +1019,7 @@ struct TextRow: View {
         .padding(.vertical, DS.Spacing.s)
         .onAppear { text = (M.configs[key] as? String) ?? "" }
         .onChange(of: M.configs[key] as? String) { _, _ in text = (M.configs[key] as? String) ?? ""; hasChanges = false }
+        }
     }
     private func commit() {
         hasChanges = false
@@ -846,6 +1027,13 @@ struct TextRow: View {
             let ok = persistent ? await M.patchPersistent([key: text]) : await M.patch([key: text])
             // 失败回弹：输入框里的草稿不能比磁盘更“新”。
             if !ok { text = (M.configs[key] as? String) ?? "" }
+        }
+    }
+    private func resetToDefault() {
+        guard let d = defaultValue else { return }
+        Task {
+            let ok = persistent ? await M.patchPersistent([key: d]) : await M.patch([key: d])
+            if ok { text = d; hasChanges = false }
         }
     }
 }
@@ -905,11 +1093,23 @@ struct SecretRow: View {
 /// 的界面顺序是 always 在前，而内核缺省是 strict。
 struct PickerRow: View {
     @EnvironmentObject var M: AppModel
+    @Environment(\.settingsSearchQuery) private var settingsQuery
+    @Environment(\.settingsSearchCardTitle) private var settingsCardTitle
     let label: String; let key: String; let options: [(String, String)]; let persistent: Bool
     init(_ label: String, key: String, options: [(String, String)], persistent: Bool = false) { self.label = label; self.key = key; self.options = options; self.persistent = persistent }
+    private var isVisible: Bool {
+        SettingsSearch.matches(query: settingsQuery, cardTitle: settingsCardTitle, label: label, key: key)
+    }
+    private var defaultValue: String? { SettingsDefaults.string(for: key) }
+    private var isModified: Bool {
+        guard let d = defaultValue, let raw = M.configs[key] as? String else { return false }
+        return raw.lowercased() != d.lowercased()
+    }
     var body: some View {
+        if isVisible {
         HStack {
             Text(label).font(.dsBody)
+            SettingsModifiedIndicator(isModified: isModified) { resetToDefault() }
             Spacer()
             DSMenuPicker(selection: Binding<String>(
                 get: {
@@ -922,6 +1122,13 @@ struct PickerRow: View {
             .frame(width: DS.Layout.fieldTrailing, alignment: .trailing)
         }
         .padding(.vertical, DS.Spacing.s)
+        }
+    }
+    private func resetToDefault() {
+        guard let d = defaultValue else { return }
+        Task {
+            if persistent { _ = await M.patchPersistent([key: d]) } else { _ = await M.patch([key: d]) }
+        }
     }
 }
 
@@ -1002,12 +1209,27 @@ struct StringListRow: View {
 
 struct GeoURLRow: View {
     @EnvironmentObject var M: AppModel
+    @Environment(\.settingsSearchQuery) private var settingsQuery
+    @Environment(\.settingsSearchCardTitle) private var settingsCardTitle
     let label: String; let sub: String; let defaultURL: String
     init(_ label: String, sub: String, defaultURL: String) { self.label = label; self.sub = sub; self.defaultURL = defaultURL }
     @State private var text = ""
+    private var isVisible: Bool {
+        SettingsSearch.matches(query: settingsQuery, cardTitle: settingsCardTitle, label: label, key: "geox-url.\(sub)")
+    }
+    private var currentURL: String {
+        let geo = M.configs["geox-url"] as? [String: Any] ?? [:]
+        return (geo[sub] as? String) ?? defaultURL
+    }
+    private var isModified: Bool { currentURL != defaultURL }
     var body: some View {
+        if isVisible {
         HStack {
-            Text(label).font(.dsBody).frame(width: 70, alignment: .leading)
+            HStack(spacing: DS.Spacing.xs) {
+                Text(label).font(.dsBody)
+                SettingsModifiedIndicator(isModified: isModified) { resetToDefault() }
+            }
+            .frame(width: 120, alignment: .leading)
             TextField("https://…", text: $text)
                 .inputStyle()
                 .font(.dsMono)
@@ -1027,6 +1249,16 @@ struct GeoURLRow: View {
         .onAppear {
             let geo = M.configs["geox-url"] as? [String: Any] ?? [:]
             text = (geo[sub] as? String) ?? defaultURL
+        }
+        }
+    }
+    private func resetToDefault() {
+        let current = M.configs["geox-url"] as? [String: Any] ?? [:]
+        var next = current
+        next[sub] = defaultURL
+        Task {
+            let ok = await M.patchPersistent(["geox-url": next])
+            if ok { text = defaultURL }
         }
     }
 }

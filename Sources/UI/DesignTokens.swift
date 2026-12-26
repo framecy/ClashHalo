@@ -335,6 +335,33 @@ struct DSSegmentedControl<Value: Hashable>: View {
 ///
 /// 语义仍是「开关」：点击切换、开态填充 `onColor`、关态灰轨、禁用降透明。
 /// 状态由调用方持有（非乐观 UI：点完等真实状态回来才动），所以这里只要一个 action。
+/// A small inline "已修改" badge + per-row restore-default action.
+struct SettingsModifiedIndicator: View {
+    let isModified: Bool
+    let onReset: () -> Void
+
+    var body: some View {
+        if isModified {
+            HStack(spacing: DS.Spacing.xs) {
+                Text("已修改")
+                    .font(.dsCaption)
+                    .foregroundColor(DS.Palette.infoText)
+                    .padding(.horizontal, DS.Spacing.xs)
+                    .padding(.vertical, 1)
+                    .background(Capsule().fill(DS.Palette.info.opacity(0.12)))
+                Button(action: onReset) {
+                    Image(systemName: "arrow.counterclockwise")
+                        .font(.dsCaption)
+                }
+                .buttonStyle(.borderless)
+                .foregroundColor(DS.Palette.accent)
+                .help("恢复默认值")
+                .accessibilityLabel("恢复默认值")
+            }
+        }
+    }
+}
+
 struct DSCompactSwitch: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let isOn: Bool

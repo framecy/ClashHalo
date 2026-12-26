@@ -107,6 +107,35 @@ expect(RuleDiff.diff(before: [r1, r2, r3], after: moved).allSatisfy { $0.kind ==
 expect(RuleDiff.affectedRange(before: [r1, r2, r3], after: [r1, r2, r3]) == nil,
        "无变化不报告受影响区间")
 
+// MARK: - Rule-provider enable/disable
+
+let providerYAML = """
+rules:
+  - DOMAIN,keep.example,DIRECT
+  - RULE-SET,ads,REJECT
+  # 广告规则注释
+  - RULE-SET,ads,DIRECT,no-resolve
+  - RULE-SET,geo,PROXY
+"""
+let statsBefore = YamlRuleASTEngine.ruleSetRuleStats(name: "ads", in: providerYAML)
+expect(statsBefore.enabled == 2 && statsBefore.disabled == 0, "规则集启用/停用计数")
+let disabled = YamlRuleASTEngine.setRuleSetEnabled("ads", enabled: false, in: providerYAML)
+expect(disabled != nil, "停用规则集返回新配置")
+if let disabled {
+    let statsAfter = YamlRuleASTEngine.ruleSetRuleStats(name: "ads", in: disabled)
+    expect(statsAfter.enabled == 0 && statsAfter.disabled == 2, "两条 RULE-SET 规则均被禁用")
+    expect(disabled.contains("# - RULE-SET,ads,REJECT") && disabled.contains("# - RULE-SET,ads,DIRECT,no-resolve"),
+           "禁用规则以注释形式保留原文")
+    expect(disabled.contains("  - RULE-SET,geo,PROXY"), "其他规则集不受影响")
+    expect(disabled.contains("# 广告规则注释"), "规则间注释保留")
+    let enabledAgain = YamlRuleASTEngine.setRuleSetEnabled("ads", enabled: true, in: disabled)
+    let statsAgain = enabledAgain.map { YamlRuleASTEngine.ruleSetRuleStats(name: "ads", in: $0) }
+    expect(statsAgain?.enabled == 2 && statsAgain?.disabled == 0, "重新启用恢复两条规则")
+    expect(enabledAgain?.contains("  - RULE-SET,ads,REJECT") == true, "恢复后原规则可再次生效")
+}
+expect(YamlRuleASTEngine.setRuleSetEnabled("missing", enabled: false, in: providerYAML) == nil,
+       "没有匹配规则时返回 nil")
+
 print(failures == 0 ? "PASS \(assertions) 断言" : "FAIL \(failures)/\(assertions)")
 fflush(stdout)
 exit(failures == 0 ? 0 : 1)

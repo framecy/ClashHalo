@@ -305,6 +305,26 @@ public final class YamlRuleASTEngine {
         return out.joined(separator: "\n")
     }
 
+    /// Count enabled/disabled RULE-SET rules that reference a provider name.
+    public static func ruleSetRuleStats(name: String, in yaml: String) -> (enabled: Int, disabled: Int) {
+        let matching = extractRules(from: yaml).filter { $0.type == .ruleSet && $0.match == name }
+        return (matching.filter(\.isEnabled).count, matching.filter { !$0.isEnabled }.count)
+    }
+
+    /// Enable/disable every RULE-SET rule referencing `name`, leaving the
+    /// provider definition and all comments/opaque lines intact. Returns nil
+    /// when no matching rule exists (so the UI can disable the action).
+    public static func setRuleSetEnabled(_ name: String, enabled: Bool, in yaml: String) -> String? {
+        let nodes = extractRules(from: yaml)
+        let matchingIDs = Set(nodes.filter { $0.type == .ruleSet && $0.match == name }.map(\.id))
+        guard !matchingIDs.isEmpty else { return nil }
+        var edited = nodes
+        for i in edited.indices where matchingIDs.contains(edited[i].id) {
+            edited[i].isEnabled = enabled
+        }
+        return try? injectRulesPreservingComments(edited, into: yaml, loadedNodes: nodes)
+    }
+
     /// 按节点列表重写 `rules:` 块，**保留块内注释与空行**（注释跟随它原本描述的那条规则）。
     ///
     /// 这是 `injectRules` 的替代品，给规则页保存用。`injectRules` 把整个块按节点重建，

@@ -27,6 +27,7 @@
 		ANDL1AAAA0000000000000001 /* NodeDelay.swift in Sources */ = {isa = PBXBuildFile; fileRef = BNDL1AAAA0000000000000001 /* NodeDelay.swift */; };
 		ABAK1AAAA0000000000000001 /* BackupService.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBAK1AAAA0000000000000001 /* BackupService.swift */; };
 		AOVL1AAAA0000000000000001 /* ConfigOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = BOVL1AAAA0000000000000001 /* ConfigOverlay.swift */; };
+		APCH1AAAA0000000000000001 /* ProxyChainConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = BPCH1AAAA0000000000000001 /* ProxyChainConfig.swift */; };
 		5C790C4A1B3744679E83ADA0 /* DnsPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A173B69A3BD4DDA8F992A68 /* DnsPage.swift */; };
 		61523827C4D44A56AB8FA9E9 /* ConfigPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D2C04980A2D415390C45937 /* ConfigPage.swift */; };
 		71D6AA8BB9A64328A01B5364 /* MihomoModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3BB008E2BF84DF5A2895FBC /* MihomoModels.swift */; };
@@ -72,6 +73,7 @@
 		AABBCCDD0000000000000001 /* HelperProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = AABBCCDD0000000000000002 /* HelperProtocol.swift */; };
 		AABBCCDD0000000000000003 /* XPCManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = AABBCCDD0000000000000004 /* XPCManager.swift */; };
 		AE6635A9ACB74E5DB66892EA /* GeneralPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8CBAE68653724149A087BBEE /* GeneralPage.swift */; };
+		ASET1AAAA0000000000000001 /* SettingsSearch.swift in Sources */ = {isa = PBXBuildFile; fileRef = BSET1AAAA0000000000000001 /* SettingsSearch.swift */; };
 		FD83734160422E089693C6FF /* PrivilegedPrompt.swift in Sources */ = {isa = PBXBuildFile; fileRef = A15DB0EB9DCC4DF76EE089D8 /* PrivilegedPrompt.swift */; };
 		AMC1 /* AppModel+Connections.swift in Sources */ = {isa = PBXBuildFile; fileRef = AMC2 /* AppModel+Connections.swift */; };
 		AMG1 /* AppModel+Config.swift in Sources */ = {isa = PBXBuildFile; fileRef = AMG2 /* AppModel+Config.swift */; };
@@ -97,6 +99,7 @@
 		BNDL1AAAA0000000000000001 /* NodeDelay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Model/NodeDelay.swift; sourceTree = SOURCE_ROOT; };
 		BBAK1AAAA0000000000000001 /* BackupService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Model/BackupService.swift; sourceTree = SOURCE_ROOT; };
 		BOVL1AAAA0000000000000001 /* ConfigOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Model/ConfigOverlay.swift; sourceTree = SOURCE_ROOT; };
+		BPCH1AAAA0000000000000001 /* ProxyChainConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Model/ProxyChainConfig.swift; sourceTree = SOURCE_ROOT; };
 		2A173B69A3BD4DDA8F992A68 /* DnsPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/UI/DNS/DnsPage.swift; sourceTree = SOURCE_ROOT; };
 		3D2C04980A2D415390C45937 /* ConfigPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/UI/Config/ConfigPage.swift; sourceTree = SOURCE_ROOT; };
 		BGSC1 /* GettingStartedCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/UI/Config/GettingStartedCard.swift; sourceTree = SOURCE_ROOT; };
@@ -118,6 +121,7 @@
 		7DC2B59D23B0749A0B7CC125 /* RuleFormView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = RuleFormView.swift; path = Sources/UI/Rules/RuleFormView.swift; sourceTree = "<group>"; };
 		87F1015549B149CD80A68FBC /* SubscriptionsPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/UI/Subscriptions/SubscriptionsPage.swift; sourceTree = SOURCE_ROOT; };
 		8CBAE68653724149A087BBEE /* GeneralPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/UI/Settings/GeneralPage.swift; sourceTree = SOURCE_ROOT; };
+		BSET1AAAA0000000000000001 /* SettingsSearch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/UI/Settings/SettingsSearch.swift; sourceTree = SOURCE_ROOT; };
 		A15DB0EB9DCC4DF76EE089D8 /* PrivilegedPrompt.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/UI/Privileged/PrivilegedPrompt.swift; sourceTree = SOURCE_ROOT; };
 		932DCE667C4747EEB24EB3B1 /* LogsPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/UI/Logs/LogsPage.swift; sourceTree = SOURCE_ROOT; };
 		9641FF3F733D4D03A5FC9B70 /* ConfigStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Model/ConfigStore.swift; sourceTree = SOURCE_ROOT; };
@@ -246,6 +250,7 @@
 				BNDL1AAAA0000000000000001 /* NodeDelay.swift */,
 				BBAK1AAAA0000000000000001 /* BackupService.swift */,
 				BOVL1AAAA0000000000000001 /* ConfigOverlay.swift */,
+				BPCH1AAAA0000000000000001 /* ProxyChainConfig.swift */,
 			);
 			name = Model;
 			path = Model;
@@ -330,6 +335,7 @@
 				3D2C04980A2D415390C45937 /* ConfigPage.swift */,
 				BGSC1 /* GettingStartedCard.swift */,
 				8CBAE68653724149A087BBEE /* GeneralPage.swift */,
+				BSET1AAAA0000000000000001 /* SettingsSearch.swift */,
 				A15DB0EB9DCC4DF76EE089D8 /* PrivilegedPrompt.swift */,
 				A8B1C01AAFB044E986219D24 /* NetworkPages.swift */,
 			);
@@ -425,6 +431,7 @@
 				ANDL1AAAA0000000000000001 /* NodeDelay.swift in Sources */,
 				ABAK1AAAA0000000000000001 /* BackupService.swift in Sources */,
 				AOVL1AAAA0000000000000001 /* ConfigOverlay.swift in Sources */,
+				APCH1AAAA0000000000000001 /* ProxyChainConfig.swift in Sources */,
 				394E7B0C59764680BB4D9507 /* MihomoClient.swift in Sources */,
 				B1F3682AEF4F4C8AB5A97582 /* EngineControl.swift in Sources */,
 				DD035B63A0B144F2BE7205A4 /* KernelManager.swift in Sources */,
@@ -439,6 +446,7 @@
 				61523827C4D44A56AB8FA9E9 /* ConfigPage.swift in Sources */,
 				AGSC1 /* GettingStartedCard.swift in Sources */,
 				AE6635A9ACB74E5DB66892EA /* GeneralPage.swift in Sources */,
+				ASET1AAAA0000000000000001 /* SettingsSearch.swift in Sources */,
 				FD83734160422E089693C6FF /* PrivilegedPrompt.swift in Sources */,
 				BA90C1F3406546599706585F /* NetworkPages.swift in Sources */,
 				TRC1 /* TailnetRemnantCleaner.swift in Sources */,
@@ -516,7 +524,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = ClashHalo.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 160;
+				CURRENT_PROJECT_VERSION = 161;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Sources/Info.plist;
@@ -548,7 +556,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = ClashHalo.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 160;
+				CURRENT_PROJECT_VERSION = 161;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Sources/Info.plist;
