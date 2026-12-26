@@ -288,6 +288,13 @@ struct DSSegmentedControl<Value: Hashable>: View {
     private let capsuleInset: CGFloat = 2
 
     var body: some View {
+        Group {
+        if choices.isEmpty {
+            Text("暂无选项")
+                .font(.dsCaption)
+                .foregroundColor(.secondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
         HStack(spacing: 0) {
             ForEach(choices) { choice in
                 let selected = selection == choice.value
@@ -316,6 +323,8 @@ struct DSSegmentedControl<Value: Hashable>: View {
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 .accessibilityLabel(choice.title.isEmpty ? (choice.systemImage ?? "") : choice.title)
             }
+        }
+        }
         }
         .padding(capsuleInset)
         .frame(height: DS.Layout.controlHeight)

@@ -694,9 +694,7 @@ private struct SubscriptionSheet: View {
                         .dsButton(.plain)
                 }
                 if groups.count > 8 {
-                    TextField("搜索策略组", text: $search)
-                        .inputStyle()
-                        .font(.dsBody)
+                    DSSearchField("搜索策略组", text: $search, maxWidth: nil)
                 }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
