@@ -44,6 +44,7 @@ def strip_swift(src):
         'catch', 'repeat', 'defer', 'yield', 'consume', 'copy', 'borrow',
         'each', 'is', 'as', 'some', 'any',
     }
+    operator_chars = set('/=+-!*%<>&|^~?')
 
     def blank(a, b):
         for k in range(a, b):
@@ -109,91 +110,164 @@ def strip_swift(src):
             j += 1
         return None
 
-    def consume_code_token(i, prev):
+    def new_state():
+        return {
+            'expr_expected': True,
+            'prev_kind': 'start',
+            'prev_was_op': False,
+            'op_run_text': '',
+            'op_run_expr_before': True,
+            'op_run_adjacent': False,
+        }
+
+    def state_ws(st, newline=False):
+        st['prev_kind'] = 'ws'
+        st['prev_was_op'] = False
+        st['op_run_text'] = ''
+        if newline:
+            st['expr_expected'] = True
+
+    def state_punct(st):
+        st['prev_kind'] = 'punct'
+        st['prev_was_op'] = False
+        st['op_run_text'] = ''
+        st['expr_expected'] = True
+
+    def state_operand(st, expects_expr=False):
+        st['prev_kind'] = 'operand'
+        st['prev_was_op'] = False
+        st['op_run_text'] = ''
+        st['expr_expected'] = expects_expr
+
+    def state_operator(st, ch):
+        if st['prev_was_op']:
+            st['op_run_text'] += ch
+        else:
+            st['op_run_expr_before'] = st['expr_expected']
+            st['op_run_adjacent'] = (not st['expr_expected']) and st['prev_kind'] == 'operand'
+            st['op_run_text'] = ch
+            st['prev_was_op'] = True
+        st['prev_kind'] = 'operator'
+        if ch not in ('!', '?'):
+            st['expr_expected'] = True
+
+    def can_start_bare_regex(st):
+        if st['prev_was_op']:
+            if st['op_run_adjacent']:
+                return False
+            if st['op_run_text'] == '=':
+                return False
+            if st['op_run_text'] == '?' and not st['op_run_expr_before']:
+                return False
+            return True
+        if st['prev_kind'] in ('start', 'ws', 'punct'):
+            return True
+        return st['expr_expected']
+
+    def consume_code_token(i, st):
         ch = src[i]
+        if ch in ' \t\r':
+            state_ws(st, False)
+            return i + 1
+        if ch == '\n':
+            state_ws(st, True)
+            return i + 1
         if ch == '`':
             j = i + 1
             while j < n and src[j] != '`' and src[j] != '\n':
                 j += 1
             if j < n and src[j] == '`':
                 j += 1
-            return j, False
+            state_operand(st, False)
+            return j
         if ch == '$':
             j = i + 1
             while j < n and (src[j].isalnum() or src[j] == '_'):
                 j += 1
             if j > i + 1:
-                return j, False
-            return i + 1, True
+                state_operand(st, False)
+                return j
+            state_punct(st)
+            return i + 1
         if ch.isdigit():
             j = i + 1
             while j < n and (src[j].isalnum() or src[j] in '_.'):
                 j += 1
-            return j, False
+            state_operand(st, False)
+            return j
         if ch.isalpha() or ch == '_':
             j = i + 1
             while j < n and (src[j].isalnum() or src[j] == '_'):
                 j += 1
-            return j, src[i:j] in expr_keywords
+            state_operand(st, src[i:j] in expr_keywords)
+            return j
         if ch in ')]}':
-            return i + 1, False
-        if ch == '!':
-            return i + 1, prev
-        if ch == '?':
-            return i + 1, True
-        return i + 1, True
+            state_operand(st, False)
+            return i + 1
+        if ch in operator_chars:
+            state_operator(st, ch)
+            return i + 1
+        if ch in '([{,;:':
+            state_punct(st)
+            return i + 1
+        state_punct(st)
+        return i + 1
 
     def strip_interpolation(j):
         depth = 1
-        prev = True
+        st = new_state()
         while j < n and depth > 0:
             if src.startswith('//', j):
                 j = skip_line_comment(j)
+                state_ws(st, False)
             elif src.startswith('/*', j):
+                start = j
                 j = skip_block_comment(j)
+                state_ws(st, '\n' in src[start:j])
             elif src[j] == '"':
                 j = skip_string(j)
-                prev = False
+                state_operand(st, False)
             elif src[j] == '#':
                 k = j
                 while k < n and src[k] == '#':
                     k += 1
                 if k < n and src[k] == '"':
                     j = skip_string(j)
-                    prev = False
+                    state_operand(st, False)
                 elif k < n and src[k] == '/':
                     end = skip_extended_regex(j, k - j)
                     if end is not None:
                         j = end
-                        prev = False
+                        state_operand(st, False)
                     else:
                         j += 1
-                        prev = True
+                        state_punct(st)
                 else:
                     j += 1
-                    prev = True
-            elif src[j] == '/' and prev:
-                end = find_bare_regex_end(j)
-                if end is not None:
-                    blank(j, end)
-                    j = end
-                    prev = False
-                else:
-                    j += 1
-                    prev = True
+                    state_punct(st)
+            elif src[j] == '/':
+                if can_start_bare_regex(st):
+                    end = find_bare_regex_end(j)
+                    if end is not None:
+                        blank(j, end)
+                        j = end
+                        state_operand(st, False)
+                        continue
+                state_operator(st, '/')
+                j += 1
             elif src[j] == '(':
                 depth += 1
                 j += 1
-                prev = True
+                state_punct(st)
             elif src[j] == ')':
                 depth -= 1
                 if depth == 0:
                     out[j] = ' '
                     return j + 1
                 j += 1
-                prev = False
+                state_operand(st, False)
             else:
-                j, prev = consume_code_token(j, prev)
+                j = consume_code_token(j, st)
         return j
 
     def skip_string(i):
@@ -255,44 +329,48 @@ def strip_swift(src):
         return n
 
     i = 0
-    prev = True
+    st = new_state()
     while i < n:
         if src.startswith('//', i):
             i = skip_line_comment(i)
+            state_ws(st, False)
         elif src.startswith('/*', i):
+            start = i
             i = skip_block_comment(i)
+            state_ws(st, '\n' in src[start:i])
         elif src[i] == '"':
             i = skip_string(i)
-            prev = False
+            state_operand(st, False)
         elif src[i] == '#':
             k = i
             while k < n and src[k] == '#':
                 k += 1
             if k < n and src[k] == '"':
                 i = skip_string(i)
-                prev = False
+                state_operand(st, False)
             elif k < n and src[k] == '/':
                 end = skip_extended_regex(i, k - i)
                 if end is not None:
                     i = end
-                    prev = False
+                    state_operand(st, False)
                 else:
                     i += 1
-                    prev = True
+                    state_punct(st)
             else:
                 i += 1
-                prev = True
-        elif src[i] == '/' and prev:
-            end = find_bare_regex_end(i)
-            if end is not None:
-                blank(i, end)
-                i = end
-                prev = False
-            else:
-                i += 1
-                prev = True
+                state_punct(st)
+        elif src[i] == '/':
+            if can_start_bare_regex(st):
+                end = find_bare_regex_end(i)
+                if end is not None:
+                    blank(i, end)
+                    i = end
+                    state_operand(st, False)
+                    continue
+            state_operator(st, '/')
+            i += 1
         else:
-            i, prev = consume_code_token(i, prev)
+            i = consume_code_token(i, st)
     return ''.join(out)
 
 
