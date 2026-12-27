@@ -65,7 +65,7 @@ struct SubscriptionsPage: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            PageToolbar {
+            PageToolbar(title: "订阅") {
                 DSMenuPicker(selection: $autoRefreshMinutes, choices: [
                     DSChoice("自动刷新：关闭", 0),
                     DSChoice("每 30 分钟", 30),
@@ -120,8 +120,8 @@ struct SubscriptionsPage: View {
                         ForEach(displayed, id: \.name) { p in card(p) }
                     }
                     .padding(.horizontal, DS.Layout.pageContentInset)
-                    .padding(.top, DS.Spacing.l)
-                    .padding(.bottom, DS.Spacing.xxl)
+                    .padding(.top, DS.Layout.contentTopInset)
+                    .padding(.bottom, DS.Layout.contentBottomInset)
                 }
             }
         }
@@ -671,7 +671,7 @@ private struct SubscriptionSheet: View {
             }
             .padding(DS.Spacing.m)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(DS.Shape.control().fill(DS.Palette.controlBg))
+            .background(DS.Shape.control().fill(DS.Palette.insetBg))
             .overlay(DS.Shape.control().stroke(DS.Palette.border, lineWidth: 1))
         } else {
             VStack(alignment: .leading, spacing: DS.Spacing.s) {
@@ -723,7 +723,7 @@ private struct SubscriptionSheet: View {
                     .padding(.vertical, DS.Spacing.xs)
                 }
                 .frame(maxHeight: 200)
-                .background(DS.Shape.control().fill(DS.Palette.controlBg))
+                .background(DS.Shape.control().fill(DS.Palette.insetBg))
                 .overlay(DS.Shape.control().stroke(DS.Palette.border, lineWidth: 1))
                 if includeAllGroups.isEmpty {
                     // 固定占位：提示出现/消失不改变弹窗高度。
@@ -778,7 +778,8 @@ struct QRShareSheet: View {
                     .resizable()
                     .frame(width: 220, height: 220)
                     .padding(DS.Spacing.s)
-                    .background(Color.white)
+                    .background(Color.white, in: RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous).stroke(DS.Palette.border))
                     .clipShape(RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous))
             } else {
                 ContentUnavailable("无法生成二维码", "qrcode")

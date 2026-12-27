@@ -86,7 +86,7 @@ struct ContentView: View {
             Divider().overlay(DS.Palette.separator)
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: DS.Layout.navRowSpacing) {
                     sidebarSection("监控", tabs: monitorTabs, first: true)
                     sidebarSection("代理", tabs: proxyTabs)
                     sidebarSection("配置", tabs: configTabs)
@@ -124,8 +124,8 @@ struct ContentView: View {
     }
 
     /// 导航行：与 statusToggle 同结构（lg 图标槽 + s 间距 + bodyMedium 文案）。
-    /// 选中语言与 DSSegmentedControl 同源（design.md §6.1 / §6.8）：
-    /// accent 胶囊 + 白字/白 outline 图标；未选透明 + primary。
+    /// 侧栏选中采用中性暖灰底 + primary 加粗字（Claude / Cursor 式克制导航），
+    /// 品牌紫只留给主按钮、焦点环与数据强调。
     private func sidebarNavRow(_ t: Tab) -> some View {
         let selected = M.route == t.id
         return Button {
@@ -133,10 +133,10 @@ struct ContentView: View {
         } label: {
             HStack(spacing: DS.Spacing.s) {
                 sidebarIcon(t.icon)
-                    .foregroundStyle(selected ? Color.white : Color.primary)
+                    .foregroundStyle(selected ? Color.primary : Color.primary.opacity(0.78))
                 Text(t.label)
-                    .font(.dsBodyMedium)
-                    .foregroundStyle(selected ? Color.white : Color.primary)
+                    .font(selected ? .dsBodySemibold : .dsBodyMedium)
+                    .foregroundStyle(selected ? Color.primary : Color.primary.opacity(0.78))
                     .lineLimit(1)
                 Spacer(minLength: 0)
             }
@@ -145,7 +145,7 @@ struct ContentView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous)
-                    .fill(selected ? DS.Palette.accent : Color.clear)
+                    .fill(selected ? DS.Palette.segSelected : Color.clear)
             )
             .contentShape(RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous))
         }
@@ -193,34 +193,27 @@ struct ContentView: View {
     }
 
     private var statusFooter: some View {
-        // 与导航 ScrollView 共用 pageContentInset；行内再 +s，与选中胶囊内图标同起点
-        VStack(alignment: .leading, spacing: DS.Spacing.s) {
-            // Attention badge: helper installed but below the expected version.
-            // Tapping routes to 设置 → 权限 where the one-tap upgrade lives.
+        // 单一行渲染器 SidebarStatusRow：保证任何页面、任何引擎状态
+        // （busy / helperNeedsUpdate / 未连接）下行高、图标槽与文字左缘严格一致。
+        VStack(alignment: .leading, spacing: DS.Layout.navRowSpacing) {
             if M.engine.helperNeedsUpdate {
                 Button { M.route = "general" } label: {
-                    HStack(spacing: DS.Spacing.s) {
-                        // P3：侧栏图标一律 outline + monochrome（design.md §6.1），
-                        // footer 状态图标同规，不再混用 .fill。
-                        Image(systemName: "exclamationmark.shield")
-                            .font(DS.Icon.font(DS.Icon.md, weight: .medium))
-                            .symbolRenderingMode(.monochrome)
-                            .foregroundStyle(DS.Palette.warn)
-                            .frame(width: DS.Icon.lg, height: DS.Icon.lg)
-                        Text("特权服务待更新")
-                            .font(.dsBodyMedium)
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                        Spacer(minLength: 0)
+                    SidebarStatusRow(
+                        icon: "exclamationmark.shield",
+                        iconTint: DS.Palette.warn,
+                        title: "特权服务待更新",
+                        titleTint: Color.primary
+                    ) {
                         Image(systemName: "chevron.right").font(.dsCaption).foregroundStyle(.secondary)
                     }
-                    .padding(.vertical, DS.Spacing.xs)
-                    .padding(.horizontal, DS.Spacing.s)
-                    .background(RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous)
-                        .fill(DS.Palette.warn.opacity(0.12)))
-                    .contentShape(Rectangle())
+                    .background(
+                        RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous)
+                            .fill(DS.Palette.warn.opacity(0.12))
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous))
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("特权服务待更新，点击前往权限设置")
             }
 
             statusToggle(
@@ -229,7 +222,6 @@ struct ContentView: View {
                 isOn: Binding(
                     get: { M.systemProxyOn },
                     set: { newValue in
-                        // Ignore no-op / SwiftUI re-entrant sets; only act on edge.
                         guard newValue != M.systemProxyOn else { return }
                         M.toggleSystemProxy()
                     }
@@ -249,69 +241,42 @@ struct ContentView: View {
                 onColor: DS.Palette.accent
             )
 
-            // Kernel status: tri-state dot + full version. "连接中" (amber) during
-            // a busy start/restart is more honest than a bare red "disconnected".
-            HStack(spacing: DS.Spacing.s) {
-                let connecting = M.engine.isBusy && !M.reachable
-                Circle()
-                    .fill(M.reachable ? DS.Palette.ok : (connecting ? DS.Palette.warn : DS.Palette.error))
-                    .frame(width: 6, height: 6)
-                    .frame(width: DS.Icon.lg, height: DS.Icon.lg, alignment: .center)
-                Text("内核")
-                    .font(.dsBodyMedium)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                Spacer(minLength: 0)
+            SidebarStatusRow(
+                dotColor: M.reachable ? DS.Palette.ok : (M.engine.isBusy ? DS.Palette.warn : DS.Palette.error),
+                title: "内核",
+                titleTint: .secondary
+            ) {
                 Text(M.reachable ? (M.version.isEmpty || M.version == "?" ? "—" : M.version)
-                                 : (connecting ? "连接中…" : "未连接"))
+                                 : (M.engine.isBusy ? "连接中…" : "未连接"))
                     .font(M.reachable ? .dsMono : .dsBody)
                     .foregroundStyle(M.reachable ? .primary : .secondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
             }
-            .padding(.vertical, DS.Spacing.xs / 2)
-            .padding(.horizontal, DS.Spacing.s)
         }
         .padding(.horizontal, DS.Layout.pageContentInset)
         .padding(.top, DS.Spacing.m)
-        .padding(.bottom, DS.Spacing.l)
+        .padding(.bottom, DS.Layout.contentBottomInset)
         .layoutPriority(1)
         .background(DS.Palette.sidebarBg)
     }
 
     private func statusToggle(_ label: String, icon: String, isOn: Binding<Bool>, onColor: Color) -> some View {
         let busy = M.engine.isBusy
-        return HStack(spacing: DS.Spacing.s) {
-            // 与导航行共用 md 字号 + monochrome + lg 槽
-            Image(systemName: icon)
-                .font(DS.Icon.font(DS.Icon.md, weight: .medium))
-                .symbolRenderingMode(.monochrome)
-                .foregroundStyle(isOn.wrappedValue ? onColor : .secondary)
-                .frame(width: DS.Icon.lg, height: DS.Icon.lg, alignment: .center)
-            Text(label)
-                .font(.dsBodyMedium)
-                .foregroundStyle(busy ? .secondary : (isOn.wrappedValue ? .primary : .secondary))
-                .lineLimit(1)
-            Spacer(minLength: 0)
+        return SidebarStatusRow(
+            icon: icon,
+            iconTint: isOn.wrappedValue ? onColor : .secondary,
+            title: label,
+            titleTint: busy ? .secondary : (isOn.wrappedValue ? .primary : .secondary)
+        ) {
             if busy {
                 ProgressView().dsMiniProgress()
             }
-            // 开关是状态控件，不与标准 32pt 按钮/tab 共用尺寸（design.md §6.7）
-            // busy 时禁用，避免连点只靠 toast 解释（design.md §10.1）
-            //
-            // 用自绘紧凑开关而不是系统 `Toggle(.switch)`：后者在当前 macOS 上是
-            // 固定 54×24pt（实测 NSSwitch intrinsic 就是 54×24，且 controlSize
-            // 对它无效），在 236pt 侧栏里比 12pt 正文大得离谱。
-            // 32×18 是 8pt 网格内的折中尺寸，见 `DSCompactSwitch`。
-            DSCompactSwitch(isOn: isOn.wrappedValue,
-                            onColor: onColor,
-                            isEnabled: !busy,
-                            accessibilityText: label) {
+            DSCompactSwitch(isOn: isOn.wrappedValue, onColor: onColor,
+                            isEnabled: !busy, accessibilityText: label) {
                 isOn.wrappedValue.toggle()
             }
         }
-        .padding(.vertical, DS.Spacing.xs / 2)
-        .padding(.horizontal, DS.Spacing.s)
     }
 
     // MARK: Detail
@@ -441,23 +406,84 @@ struct PageToolbar<Leading: View, Actions: View>: View {
                 if let title, !title.isEmpty {
                     Text(title)
                         .font(.dsPageTitle)
-                        .foregroundColor(.primary)
+                        .foregroundStyle(.primary)
                         .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 leading()
                 Spacer(minLength: 0)
                 HStack(spacing: DS.Spacing.s) {
                     actions()
                 }
+                .fixedSize(horizontal: true, vertical: false)
             }
             .padding(.horizontal, DS.Layout.pageContentInset)
-            .padding(.vertical, DS.Spacing.m)
             .frame(height: DS.Layout.chromeHeight, alignment: .center)
             .frame(maxWidth: .infinity)
+            .clipped()
             .background(DS.Palette.chromeBg)
 
             Divider().overlay(DS.Palette.separator)
         }
+    }
+}
+
+/// Unified sidebar footer status row (Proxy / TUN / Kernel / Helper banner).
+/// Single source for height (36pt), horizontal inset (`s` inside `pageContentInset`),
+/// icon slot (`lg` = 20pt) and label font (`dsBodyMedium`) so every page renders an
+/// identical sidebar bottom status bar.
+struct SidebarStatusRow<Trailing: View>: View {
+    var icon: String? = nil
+    var dotColor: Color? = nil
+    var iconTint: Color = .secondary
+    let title: String
+    var titleTint: Color = .secondary
+    @ViewBuilder var trailing: () -> Trailing
+
+    init(icon: String, iconTint: Color = .secondary, title: String, titleTint: Color = .secondary,
+         @ViewBuilder trailing: @escaping () -> Trailing) {
+        self.icon = icon
+        self.dotColor = nil
+        self.iconTint = iconTint
+        self.title = title
+        self.titleTint = titleTint
+        self.trailing = trailing
+    }
+
+    init(dotColor: Color, title: String, titleTint: Color = .secondary,
+         @ViewBuilder trailing: @escaping () -> Trailing) {
+        self.icon = nil
+        self.dotColor = dotColor
+        self.iconTint = .secondary
+        self.title = title
+        self.titleTint = titleTint
+        self.trailing = trailing
+    }
+
+    var body: some View {
+        HStack(spacing: DS.Spacing.s) {
+            if let icon {
+                Image(systemName: icon)
+                    .font(DS.Icon.font(DS.Icon.md, weight: .medium))
+                    .symbolRenderingMode(.monochrome)
+                    .foregroundStyle(iconTint)
+                    .frame(width: DS.Icon.lg, height: DS.Icon.lg, alignment: .center)
+            } else if let dotColor {
+                Circle()
+                    .fill(dotColor)
+                    .frame(width: 6, height: 6)
+                    .frame(width: DS.Icon.lg, height: DS.Icon.lg, alignment: .center)
+            }
+            Text(title)
+                .font(.dsBodyMedium)
+                .foregroundStyle(titleTint)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+            Spacer(minLength: DS.Spacing.s)
+            trailing()
+        }
+        .frame(height: DS.Layout.sidebarStatusRowHeight)
+        .padding(.horizontal, DS.Spacing.s)
     }
 }
 
@@ -500,7 +526,7 @@ struct Card<Content: View, Actions: View>: View {
                                 .font(.dsBody)
                                 .foregroundColor(.secondary)
                         }
-                        Text(title).font(.dsBodyBold).foregroundColor(.secondary)
+                        Text(title).font(.dsCardLabel).foregroundColor(.primary)
                     }
                     Spacer(minLength: 0)
                     actions()
@@ -634,7 +660,7 @@ struct CommandPaletteView: View {
         }
         .padding(DS.Spacing.l)
         .frame(width: 560, height: 420)
-        .background(DS.Palette.cardBg)
+        .background(DS.Palette.overlayBg)
         .onAppear { searchFocused = true }
     }
 }

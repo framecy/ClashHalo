@@ -333,7 +333,8 @@ struct NetworkPage: View {
                         GatewayDevicesView()
                     }
                     Spacer(minLength: 0)
-                }.padding(DS.Spacing.xl)
+                }
+                .dsPageScrollInsets()
             }
         }
     }
@@ -616,6 +617,7 @@ struct TunPage: View {
                                 ProgressView().dsMiniProgress()
                             }
                             DSCompactSwitch(isOn: M.tunOn,
+                                            onColor: DS.Palette.accent,
                                             isEnabled: !M.engine.isBusy,
                                             accessibilityText: "TUN 模式") {
                                 M.toggleTUN()
@@ -638,7 +640,8 @@ struct TunPage: View {
                 }
                 directExclusionCard
                 Spacer(minLength: 0)
-            }.padding(DS.Spacing.xl)
+            }
+            .dsPageScrollInsets()
         }
     }
 }
@@ -768,7 +771,8 @@ struct SnifferPage: View {
                 }
                 }
                 Spacer(minLength: 0)
-            }.padding(DS.Spacing.xl)
+            }
+            .dsPageScrollInsets()
         }
     }
 }
@@ -798,25 +802,20 @@ struct NetworkHubPage: View {
     var body: some View {
         VStack(spacing: 0) {
             // 顶栏交给共享 PageToolbar（P2-3）：与设置页/日志页/规则页同一条契约
-            PageToolbar(leading: {
+            PageToolbar(title: "网络", leading: {
                 DSSegmentedControl(selection: $tab, choices: tabs.map {
                     DSChoice($0.0, $0.1, systemImage: $0.2)
                 })
-            }, actions: { EmptyView() })
-
-            // Tab 下方的上下文操作行：仅当当前 tab 提供页面级操作时显示
-            // 放在分割线下方，避免顶栏高度因 DNS 动作行抖动、与侧栏分割线错位
-            if tab == "dns" {
-                HStack(spacing: DS.Spacing.s) {
-                    Spacer(minLength: 0)
+                .frame(width: 440)
+            }, actions: {
+                // DNS 的上下文动作收进顶栏 actions，不再单独占一行 56pt 横条导致切 tab 高度跳动。
+                if tab == "dns" {
                     Button { M.flushDnsCache() } label: { Label("刷新缓存", systemImage: "arrow.clockwise") }
                         .dsButton()
                     Button { M.clearAllCache() } label: { Label("清空", systemImage: "trash") }
                         .dsButton()
                 }
-                .padding(.horizontal, DS.Layout.pageContentInset)
-                .padding(.vertical, DS.Spacing.m)
-            }
+            })
             Group {
                 switch tab {
                 case "tun": TunPage()
@@ -1526,7 +1525,8 @@ struct KernelMgmtPage: View {
                     }
                 }
                 Spacer(minLength: 0)
-            }.padding(DS.Spacing.xl)
+            }
+            .dsPageScrollInsets()
         }
     }
 }
@@ -1622,7 +1622,7 @@ struct KernelCard: View {
                             Task { await km.check() }
                         }
                             .dsButton()
-                            .disabled(km.checking || km.downloading)
+                            .disabled(km.checking || km.downloading || km.switching)
                         // C9：下载+校验+暂存不持锁，内核继续服务流量。
                         // 保持两步交互：下载成功后由下方「启用」显式切换。
                         if !km.assetURL.isEmpty || !km.customDownloadURL.isEmpty {
@@ -1648,7 +1648,7 @@ struct KernelCard: View {
                                 }
                             }
                             .dsButton(.prominent)
-                            .disabled(km.downloading || km.checking)
+                            .disabled(km.downloading || km.checking || km.switching)
                         }
                     }
                     .frame(width: DS.Layout.fieldTrailing, alignment: .trailing)
@@ -1665,7 +1665,7 @@ struct KernelCard: View {
                     Spacer()
                     Button("从文件导入内核") { showFileImporter = true }
                         .dsButton(.secondary)
-                        .disabled(km.downloading || km.checking)
+                        .disabled(km.downloading || km.checking || km.switching)
                         .help("选择本地 .gz 或 mihomo 二进制，校验后暂存，完全绕开网络")
                 }
                 Divider()
@@ -1796,7 +1796,7 @@ struct KernelCard: View {
                     }
                 }
                     .dsButton(showReactivate ? .prominent : .secondary)
-                    .disabled(M.engine.isBusy)
+                    .disabled(M.engine.isBusy || km.switching)
                     .frame(width: DS.Layout.fieldTrailing, alignment: .trailing)
             }
         }

@@ -199,9 +199,7 @@ struct DashboardPage: View {
             // 标题进了 chrome 顶栏后，内容与标题必须共用一个左缘：仪表盘原先用
             // Spacing.l 比其它页的 pageContentInset 窄一档，标题一上来就会看到
             // 4pt 的错位。顶距补 Spacing.l，与配置页/网络拓扑页的节奏一致。
-            .padding(.horizontal, DS.Layout.pageContentInset)
-            .padding(.top, DS.Spacing.l)
-            .padding(.bottom, DS.Spacing.xl)
+            .dsPageScrollInsets()
             }
         }
     }
@@ -664,7 +662,7 @@ struct TrafficSparkline: View, Equatable {
                     .font(.dsCaption)
                     .padding(.horizontal, DS.Spacing.s)
                     .padding(.vertical, DS.Spacing.xs)
-                    .background(RoundedRectangle(cornerRadius: DS.Radius.chip, style: .continuous).fill(DS.Palette.cardBg))
+                    .background(RoundedRectangle(cornerRadius: DS.Radius.chip, style: .continuous).fill(DS.Palette.overlayBg))
                     .overlay(RoundedRectangle(cornerRadius: DS.Radius.chip, style: .continuous).stroke(DS.Palette.border, lineWidth: 1))
                     .offset(x: min(max(0, hoverX - 62), max(0, geo.size.width - 130)), y: 4)
                     .allowsHitTesting(false)

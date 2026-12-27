@@ -2,7 +2,7 @@
 
 本文件给后续 AI 编码代理使用。进入本仓库后，先读本文件，再按需读 `README.md`、`CHANGELOG.md` 和相关源码。
 
-当前主干：`main`，产品版本 **v1.6.2**（`MARKETING_VERSION`，与 `Sources/Info.plist` 的 `CFBundleShortVersionString` 同源），Helper **1.0.35**（`kSharedHelperVersion`，`Helper-Info.plist` 的 `CFBundleVersion` 同值）。当前构建号 **160**（`CURRENT_PROJECT_VERSION`，`make.sh` 每次打包自增）。
+当前主干：`main`，产品版本 **v1.7.0**（`MARKETING_VERSION`，与 `Sources/Info.plist` 的 `CFBundleShortVersionString` 同源），Helper **1.0.36**（`kSharedHelperVersion`，`Helper-Info.plist` 的 `CFBundleVersion` 同值）。当前构建号 **169**（`CURRENT_PROJECT_VERSION`，`make.sh` 每次打包自增）。
 
 ## 项目概览
 
@@ -28,7 +28,7 @@
   - `Coexistence.swift`：utun 共存。分层取证检测 VPN 对端（守护进程 + IP 段，未知厂商退化为通用 peer）、`route-exclude-address` 归属追踪（自动条目可撤回，用户手写条目不动）、指纹门控。**`PATCH /configs` 对嵌套对象是整块替换不是深合并**，改 `tun` 任何字段都必须走 `tunPatchBody()` 重述完整块，否则 `enable` 会被打回 false；DNS 层无法安全 PATCH，只经 `dnsAdvice` 写日志。
     **路由采集必须过滤**（`routesByInterface`）：对端的接口作用域路由（`I` 标志）全局不承载流量，把它重装成非作用域静态路由等于凭空制造劫持；链路专用前缀与本机直连网段一律不得指向隧道。判据在 `PeerRouteGuard`（`HelperProtocol.swift`，GUI 与 Helper 共用），Helper 侧二次拦截并回收孤儿路由
   - `ConfigStore.swift`：订阅 manifest；URL 存 Keychain
-  - `TunnelDNSLedger.swift`：系统 DNS 重定向的唯一记账属主（纯逻辑、无 MainActor、零 impure 依赖）。`.tun` / `.proxy` 双属主各持独立 service pin + 快照，pending→committed 两段式，恢复失败保留账本；生产适配器 `EngineControlDNSDriver` 在 `EngineControl.swift` 末尾，回归套件 `Tests/DNSLedger`（dnsledger-tests）钉住 5 条不变量；排查用 `grep '\[DNSLedger\]' ~/Library/Logs/ClashHalo/app.log`
+  - `TunnelDNSLedger.swift`：系统 DNS 重定向的唯一记账属主（纯逻辑、无 MainActor、零 impure 依赖；**跨 await 的 redirect/restore/restoreAll 事务由内部 `txnLock`（AsyncLock）严格串行，`store`/`driver` 与四键快照读写由 `stateLock`（NSLock）原子保护**，禁止绕过互斥直接并发调用底层 apply 逻辑）。`.tun` / `.proxy` 双属主各持独立 service pin + 快照，pending→committed 两段式，恢复失败保留账本；生产适配器 `EngineControlDNSDriver` 在 `EngineControl.swift` 末尾，回归套件 `Tests/DNSLedger`（dnsledger-tests）钉住 5 条不变量；排查用 `grep '\[DNSLedger\]' ~/Library/Logs/ClashHalo/app.log`
 - `Sources/XPC/`：
   - `HelperProtocol.swift`：XPC 协议 + 共享常量 `kSharedHelperVersion` / `kProxyBypassDomains`
   - `EngineControl.swift`：内核与配置热补丁、Helper 升级（`runAdmin(prompt:)` 预授权说明）、系统代理/DNS
@@ -62,7 +62,7 @@ bash make.sh
 ### 回归测试
 
 ```bash
-bash Scripts/run-tests.sh                # 全部套件（当前 39 套）
+bash Scripts/run-tests.sh                # 全部套件（当前 56 套，含 kernel-defaults 预检）
 bash Scripts/run-tests.sh --only tun     # 只跑名字含 tun 的
 bash Scripts/tun-exclusion-test.sh       # L1：排除表多源合并 + 归属记录（--apply 会真实 PATCH 一轮并还原）
 bash Scripts/audit.sh                    # 独立审查：隐私（全历史身份/敏感值/凭据形态）+ 全量回归；--no-tests 秒级只查隐私
@@ -208,11 +208,11 @@ bash Scripts/audit.sh                    # 独立审查：隐私（全历史身�
 
 - 颜色/间距/圆角/图标一律走 `DS.Palette`、`DS.Spacing`、`DS.Radius`、`DS.Icon`、`Font.ds*`
 - 品牌 accent：PANTONE Medium Purple U（`#65428A`）；数据可视化用 `upload`/`download`/`info`/`error`，**不要**把图表系列绑到 brand accent
-- 表面层级：`windowBg` / `sidebarBg` / `cardBg` / `controlBg` / `chromeBg`；卡片用 `dsCardChrome()`（Light 细阴影，Dark 靠抬升色）
+- 表面层级唯一主名（Quiet Precision，详见 `Docs/design.md` §2）：抬升面用 `surfaceBg`（**业务代码禁用旧名 `cardBg`**，仅保留兼容别名，`design-audit.sh` 对 `Sources/**` 零豁免硬拦 `Palette.cardBg`）；画布 `windowBg` 与顶栏 `chromeBg` 同色；侧栏 `sidebarBg` 恒比画布暗半档；卡内嵌套/只读分组用 `insetBg` / `dsInsetChrome()`；浮层用 `overlayBg` / `dsOverlayChrome()`；输入井 `controlBg` 只给真实输入面；主 CTA `.dsButton(.prominent)` 与通用开关默认用墨色 `ink`；表格用 `.dsTableSurface()`、滚动页用 `.dsPageScrollInsets()`
 - 主题跟随系统 Appearance，完整 Light/Dark；禁止页面级 `preferredColorScheme`
 - 侧栏：自绘导航（不用 `List(.sidebar)`）；图标一律 outline + `monochrome` + 固定 `lg` 槽；导航与 footer 共用 `pageContentInset` + 同结构图标列
 - 网络拓扑角色色用 `rolePhysical` / `roleTailscale` / `roleZerotier` / `roleOray` / `roleOther`（`proxyTun` 用 `accent`）
-- 复用 `PageToolbar`（全站唯一顶栏实现）、`Card`、form rows；工具型密度，避免营销式 hero
+- 复用 `PageToolbar`（全站唯一一级顶栏实现，固定 56+1=57pt，**10 个一级页全部带 `title`**；**严禁在顶栏下方常驻第二条筛选 chrome 横条**——高频筛选放 `leading` 下拉，高级筛选放 `actions` 的「筛选 N / 视图 N」Popover；表格统一 `.dsTableSurface()`，滚动页统一 `.dsPageScrollInsets()`，底部留白统一 `contentBottomInset`(20)、首行顶距 `contentTopInset`(16)）；侧栏底部状态栏统一 `SidebarStatusRow`（行高 `sidebarStatusRowHeight`=36、行距 `navRowSpacing`=2）
 - **带初值的表单弹窗必须用 `.sheet(item:)`**：`RuleFormView` 之类把 `@State` 初值写在 `init` 里，而 SwiftUI 只在**视图身份首次出现**时采用初值；用 `.sheet(isPresented:)` 复用同一身份时，第一次若开的是「添加」（空值），之后每次「编辑」都会沿用那次空值——这正是 2026-10-20 规则页「编辑弹窗没带入原匹配内容」的根因。结构体既是弹窗目标就顺手带上 `Identifiable`（每次展示生成新 `UUID()`）。弹窗若要传「打开那一刻的快照」（如 `knownTargets`），放这个目标结构里，别在 content 闭包里现算
 - **`Table` 的单元格与表格本体都要拆出去**：列构造器是一个巨型表达式，连接表加到第 8 列时编译器直接报 `unable to type-check this expression in reasonable time`。做法是每格一个 `@ViewBuilder` 方法、整表一个 `private var connTable: some View`；改表格结构时保持这个形状，别把单元格写回 `TableColumn` 闭包里
 - **可切换的 `Table` 列在这个工程里做不到**：`TableColumnBuilder` 的条件分支（`if`）要 **macOS 14.4+**（`buildIf`），部署目标是 14.0；`TableColumnCustomization` 虽可用，但会在表头右键多出一条控制路径，与自绘开关不同步。要加列就直接加（压窄列宽），不要让「可选列」变成第二份列定义

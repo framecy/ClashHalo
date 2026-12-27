@@ -36,6 +36,8 @@ struct RulesPage: View {
     @State private var onlyEnabled = false
     @AppStorage("rules.groupByType") private var groupByType = false
     @State private var showRuleProviders = false
+    @State private var showViewOptions = false
+    private var activeViewBadge: Int { (onlyEnabled ? 1 : 0) + (groupByType ? 1 : 0) }
 
     private func matches(_ r: RuleNode) -> Bool {
         let pg = r.proxyGroup ?? ""
@@ -49,24 +51,31 @@ struct RulesPage: View {
         let rows = model.nodes.filter(matches)
 
         VStack(spacing: 0) {
-            // P2-3：手搓顶栏改为共享 PageToolbar（左侧搜索，右侧批量操作/刷新/添加）
-            PageToolbar(leading: {
-                DSSearchField("搜索规则类型 / 内容 / 策略", text: $q, maxWidth: 320)
+            // 单一 57pt 顶栏：与代理节点页同为「标题 + 搜索 + 筛选下拉 + 动作」，不再有二级常驻横条。
+            PageToolbar(title: "规则", leading: {
+                DSSearchField("搜索规则类型 / 内容 / 策略", text: $q, maxWidth: 220)
+                DSMenuPicker(selection: $typeFilter, choices: [DSChoice("全部类型", "ALL")] + MihomoRuleType.allCases.map {
+                    DSChoice($0.rawValue, $0.rawValue)
+                })
+                .frame(width: 136)
+
+                DSMenuPicker(selection: $actionFilter, choices: [DSChoice("全部动作", "ALL")] + RuleAction.allCases.map {
+                    DSChoice($0.rawValue, $0.rawValue)
+                })
+                .frame(width: 132)
             }, actions: {
                 if !selection.isEmpty {
-                    Text("已选 \(selection.count) 项")
+                    Text("已选 \(selection.count)")
                         .font(.dsBody)
                         .foregroundColor(.secondary)
+                        .frame(height: DS.Layout.controlHeight)
 
-                    // UI-9：内核 busy 时所有写操作禁用——保存事务本身抢不到锁
-                    // 只会弹 toast，按钮看起来能点却必然失败，不如直接禁用。
                     Button("启用") {
                         model.toggleNodes(ids: selection, isEnabled: true)
                         saveAndReloadKernel()
                     }
                     .dsButton()
                     .disabled(M.engine.isBusy)
-
 
                     Button("禁用") {
                         model.toggleNodes(ids: selection, isEnabled: false)
@@ -75,38 +84,59 @@ struct RulesPage: View {
                     .dsButton()
                     .disabled(M.engine.isBusy)
 
-
                     Button("删除") {
                         pendingDeleteIDs = selection
                         showDeleteConfirm = true
                     }
-                    .dsButton(.destructive)
+                    .dsButton(.secondary)
                     .disabled(M.engine.isBusy)
-
                 }
 
-                Button { reloadModel() } label: { Label("刷新", systemImage: "arrow.clockwise") }
-                    .dsButton()
-                    .disabled(M.engine.isBusy)
-
-                Button { showRuleProviders = true } label: { Label("规则集", systemImage: "square.stack.3d.up") }
-                    .dsButton()
-
-
-                Button(action: {
-                    editTarget = RuleEditTarget(node: nil, knownTargets: M.ruleTargetNames,
-                                                nodeNames: Set(M.nodes.keys))
-                }) {
-                    Label("添加规则", systemImage: "plus")
+                Button {
+                    showViewOptions.toggle()
+                } label: {
+                    Label(activeViewBadge > 0 ? "视图 \(activeViewBadge)" : "视图", systemImage: "slider.horizontal.3")
                 }
-                .dsButton(.prominent)
-                .disabled(M.engine.isBusy)
+                .dsButton()
+                .popover(isPresented: $showViewOptions, arrowEdge: .bottom) {
+                    VStack(alignment: .leading, spacing: DS.Spacing.m) {
+                        Text("规则显示选项").font(.dsCardLabel)
+                        Toggle("仅显示已启用", isOn: $onlyEnabled).font(.dsBody)
+                        Toggle("按类型分组", isOn: $groupByType).font(.dsBody)
+                        Divider()
+                        Text("共 \(model.nodes.filter(matches).count) / \(model.nodes.count) 条")
+                            .font(.dsCaption).foregroundColor(.secondary)
+                    }
+                    .padding(DS.Spacing.l)
+                    .frame(width: 220)
+                }
+
+                if selection.isEmpty {
+                    Button { reloadModel() } label: { Image(systemName: "arrow.clockwise") }
+                        .dsButton()
+                        .help("重新加载规则")
+                        .accessibilityLabel("重新加载规则")
+                        .disabled(M.engine.isBusy)
+
+                    Button { showRuleProviders = true } label: { Label("规则集", systemImage: "square.stack.3d.up") }
+                        .dsButton()
+
+                    Button(action: {
+                        editTarget = RuleEditTarget(node: nil, knownTargets: M.ruleTargetNames,
+                                                    nodeNames: Set(M.nodes.keys))
+                    }) {
+                        Label("添加规则", systemImage: "plus")
+                    }
+                    .dsButton(.prominent)
+                    .disabled(M.engine.isBusy)
+                }
             })
 
-            ruleFilterBar
-            if model.hasPendingChanges, q.isEmpty, typeFilter == "ALL", actionFilter == "ALL" {
+            if showPendingBanner {
                 pendingChangesBanner
             }
+
+
 
             if let err = model.errorMessage {
                 ContentUnavailable("加载出错: \(err)", "exclamationmark.triangle")
@@ -122,6 +152,7 @@ struct RulesPage: View {
                         }
                     }
                     .listStyle(.inset(alternatesRowBackgrounds: true))
+                    .dsTableSurface()
                 } else {
                     List(selection: $selection) {
                         ForEach(rows) { r in
@@ -134,6 +165,7 @@ struct RulesPage: View {
                         }
                     }
                     .listStyle(.inset(alternatesRowBackgrounds: true))
+                    .dsTableSurface()
                 }
             }
         }
@@ -251,32 +283,8 @@ struct RulesPage: View {
         }
     }
 
-    private var ruleFilterBar: some View {
-        HStack(spacing: DS.Spacing.s) {
-            DSMenuPicker(selection: $typeFilter, choices: [DSChoice("类型：全部", "ALL")] + MihomoRuleType.allCases.map {
-                DSChoice($0.rawValue, $0.rawValue)
-            }).frame(width: 150)
-
-            DSMenuPicker(selection: $actionFilter, choices: [DSChoice("动作：全部", "ALL")] + RuleAction.allCases.map {
-                DSChoice($0.rawValue, $0.rawValue)
-            }).frame(width: 150)
-
-            Toggle("仅启用", isOn: $onlyEnabled)
-                .toggleStyle(.checkbox)
-                .font(.dsBody)
-
-            Toggle("按类型分组", isOn: $groupByType)
-                .toggleStyle(.checkbox)
-                .font(.dsBody)
-
-            Spacer(minLength: 0)
-            Text("\(model.nodes.filter(matches).count)/\(model.nodes.count) 条")
-                .font(.dsBody).foregroundColor(.secondary)
-        }
-        .padding(.horizontal, DS.Layout.pageContentInset)
-        .padding(.vertical, DS.Spacing.s)
-        .background(DS.Palette.windowBg)
-        .overlay(alignment: .bottom) { Divider().overlay(DS.Palette.separator) }
+    private var showPendingBanner: Bool {
+        model.hasPendingChanges && q.isEmpty && typeFilter == "ALL" && actionFilter == "ALL"
     }
 
     private var pendingChangesBanner: some View {
@@ -290,10 +298,16 @@ struct RulesPage: View {
                 .dsButton(.prominent)
                 .disabled(M.engine.isBusy)
         }
+        .padding(.horizontal, DS.Spacing.l)
+        .frame(height: DS.Layout.controlHeight + DS.Spacing.m)
+        .frame(maxWidth: .infinity)
+        .background(DS.Palette.info.opacity(0.08), in: RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous)
+                .stroke(DS.Palette.info.opacity(0.25), lineWidth: 1)
+        )
         .padding(.horizontal, DS.Layout.pageContentInset)
-        .padding(.vertical, DS.Spacing.s)
-        .background(DS.Palette.info.opacity(0.08))
-        .overlay(alignment: .bottom) { Divider().overlay(DS.Palette.separator) }
+        .padding(.top, DS.Spacing.l)
     }
 
     private func ruleGroups(_ rows: [RuleNode]) -> [RuleTypeGroup] {

@@ -44,6 +44,32 @@ final class MockDNSDriver: SystemDNSDriving {
     func defaultService() async -> String? { defaultSvc }
 }
 
+final class ConcurrencyTrackingDriver: SystemDNSDriving, @unchecked Sendable {
+    private let lock = NSLock()
+    private var inFlight = 0
+    private(set) var maxInFlight = 0
+
+    private func enter() {
+        lock.lock(); inFlight += 1; maxInFlight = max(maxInFlight, inFlight); lock.unlock()
+    }
+    private func leave() {
+        lock.lock(); inFlight -= 1; lock.unlock()
+    }
+    func currentDNS(service: String?) async -> [String]? {
+        enter()
+        try? await Task.sleep(nanoseconds: 20_000_000)
+        leave()
+        return ["192.168.1.1"]
+    }
+    func applyDNS(_ servers: [String], service: String?) async -> Bool {
+        enter()
+        try? await Task.sleep(nanoseconds: 20_000_000)
+        leave()
+        return true
+    }
+    func defaultService() async -> String? { "Wi-Fi" }
+}
+
 var total = 0
 var failed = 0
 
@@ -242,6 +268,54 @@ Task {
           "有来源证据时无论共存状态一律清理")
 
     print("")
+    print("── 7. 并发事务互斥（跨 await 串行，防 .tun/.proxy 交错撕账）──")
+    do {
+        let cStore = InMemoryLedgerStore()
+        let cDriver = ConcurrencyTrackingDriver()
+        TunnelDNSLedger.store = cStore
+        TunnelDNSLedger.driver = cDriver
+        TunnelDNSLedger.logSink = { _ in }
+
+        await withTaskGroup(of: Void.self) { group in
+            for i in 0..<8 {
+                group.addTask {
+                    _ = await TunnelDNSLedger.redirect(owner: i % 2 == 0 ? .tun : .proxy, servers: i % 2 == 0 ? ["198.18.0.2"] : ["127.0.0.1"], service: "Wi-Fi")
+                }
+            }
+            for i in 0..<4 {
+                group.addTask {
+                    try? await Task.sleep(nanoseconds: 15_000_000 * UInt64(i + 1))
+                    _ = await TunnelDNSLedger.restore(owner: i % 2 == 0 ? .proxy : .tun)
+                }
+            }
+            group.addTask {
+                _ = await TunnelDNSLedger.restoreAll()
+            }
+        }
+        check(cDriver.maxInFlight == 1, "★ 并发 redirect/restore/restoreAll 的驱动调用严格串行（maxInFlight=\(cDriver.maxInFlight) == 1）")
+
+        let raceLock = NSLock()
+        var inconsistentReads = 0
+        await withTaskGroup(of: Void.self) { group in
+            for i in 0..<4 {
+                group.addTask {
+                    _ = await TunnelDNSLedger.redirect(owner: i % 2 == 0 ? .tun : .proxy, servers: ["198.18.0.2"], service: "Wi-Fi")
+                }
+            }
+            group.addTask {
+                for _ in 0..<400 {
+                    if let rec = TunnelDNSLedger.record(for: .tun) {
+                        if rec.committed && (rec.snapshot.isEmpty || rec.service.isEmpty) {
+                            raceLock.lock(); inconsistentReads += 1; raceLock.unlock()
+                        }
+                    }
+                }
+            }
+        }
+        check(inconsistentReads == 0, "并发读写时账本四键快照原子读取，无半写撕裂")
+        _ = await TunnelDNSLedger.restoreAll()
+    }
+
     if failed == 0 {
         print("全部通过（\(total) 项）")
         exit(0)

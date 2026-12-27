@@ -7,314 +7,454 @@ import UniformTypeIdentifiers
 struct GeneralPage: View {
     @EnvironmentObject var M: AppModel
     @ObservedObject private var engine = EngineControl.shared
-    @State private var selectedTab = "general" // "general", "advanced", "privilege", "about"
+    @State private var selectedTab = "general"
     @State private var helperBusy = false
+    @State private var confirmUninstallHelper = false
     @State private var settingsQuery = ""
 
     private func cardVisible(title: String, rows: [(label: String, key: String)]) -> Bool {
         SettingsSearch.isCardVisible(query: settingsQuery, cardTitle: title, rows: rows)
     }
 
-    private static let generalCards: [(title: String, rows: [(label: String, key: String)])] = [
-        ("菜单栏", [("显示策略组选择", "menuBarGroups")]),
-        ("GEO 数据库", [("DAT 模式", "geodata-mode"), ("加载器", "geodata-loader"),
-                      ("自动更新", "geo-auto-update"), ("更新间隔 (小时)", "geo-update-interval")]),
-        ("外部面板", [("Zashboard URL", "zashboardURL")]),
-        ("备份与恢复", [("导出备份", "backup.export"), ("导入并预览", "backup.import"),
-                      ("自动本地备份", "backup.auto"), ("WebDAV", "backup.webdav"), ("导出诊断包", "diagnostic")])
+    private struct SectionItem: Identifiable {
+        let id: String
+        let title: String
+        let icon: String
+    }
+
+    private static let sections: [SectionItem] = [
+        .init(id: "general",   title: "通用与外观",   icon: "paintbrush"),
+        .init(id: "engine",    title: "内核与路由",   icon: "cpu"),
+        .init(id: "backup",    title: "备份与同步",   icon: "externaldrive.badge.icloud"),
+        .init(id: "advanced",  title: "高级与诊断",   icon: "slider.horizontal.3"),
+        .init(id: "privilege", title: "权限与 Helper", icon: "shield"),
+        .init(id: "about",     title: "关于 ClashHalo", icon: "info.circle")
     ]
 
-    private static let advancedCards: [(title: String, rows: [(label: String, key: String)])] = [
+    private static let generalSectionCards: [(title: String, rows: [(label: String, key: String)])] = [
+        ("菜单栏", [("显示策略组选择", "menuBarGroups")]),
+        ("外部面板", [("Zashboard URL", "zashboardURL")])
+    ]
+
+    private static let engineSectionCards: [(title: String, rows: [(label: String, key: String)])] = [
         ("路由与连接", [("日志级别", "log-level"), ("TCP 并发连接", "tcp-concurrent"),
                       ("统一延迟测速", "unified-delay"), ("绑定网卡", "interface-name"),
                       ("进程匹配", "find-process-mode"), ("Keep-Alive 间隔 (秒)", "keep-alive-interval"),
                       ("Keep-Alive 空闲 (秒)", "keep-alive-idle"), ("禁用 Keep-Alive", "disable-keep-alive")]),
+        ("GEO 数据库", [("DAT 模式", "geodata-mode"), ("加载器", "geodata-loader"),
+                      ("自动更新", "geo-auto-update"), ("更新间隔 (小时)", "geo-update-interval")]),
         ("GEO 下载源", [("GeoIP", "geox-url.geoip"), ("GeoSite", "geox-url.geosite"),
                       ("MMDB", "geox-url.mmdb"), ("ASN", "geox-url.asn")])
     ]
 
-    private var hasSettingsMatch: Bool {
-        hasSettingsMatch(in: selectedTab)
-    }
+    private static let backupSectionCards: [(title: String, rows: [(label: String, key: String)])] = [
+        ("备份与恢复", [("导出备份", "backup.export"), ("导入并预览", "backup.import"),
+                      ("自动本地备份", "backup.auto"), ("WebDAV", "backup.webdav"), ("导出诊断包", "diagnostic")])
+    ]
 
-    private func hasSettingsMatch(in tab: String) -> Bool {
-        switch tab {
-        case "general":
-            return Self.generalCards.contains { cardVisible(title: $0.title, rows: $0.rows) }
-        case "advanced":
-            return Self.advancedCards.contains { cardVisible(title: $0.title, rows: $0.rows) }
-        case "privilege":
-            return cardVisible(title: "系统权限", rows: [("特权辅助程序", "helper"), ("版本", "helper.version")])
-        case "about":
-            return cardVisible(title: "关于", rows: [("版本", "version"), ("检查更新", "update")])
-        default: return true
+    private static let advancedSectionCards: [(title: String, rows: [(label: String, key: String)])] = [
+        ("入站与控制接口", [("TCP 多路径 (MPTCP)", "inbound-mptcp"), ("API 监听地址", "external-controller")]),
+        ("YAML 配置直编", [("配置文件", "config.yaml"), ("规则与节点", "rules proxies")])
+    ]
+
+    private static let privilegeSectionCards: [(title: String, rows: [(label: String, key: String)])] = [
+        ("系统权限", [("特权辅助程序", "helper"), ("版本", "helper.version")])
+    ]
+
+    private static let aboutSectionCards: [(title: String, rows: [(label: String, key: String)])] = [
+        ("关于", [("版本", "version"), ("检查更新", "update")])
+    ]
+
+    private func cardsForSection(_ id: String) -> [(title: String, rows: [(label: String, key: String)])] {
+        switch id {
+        case "engine": return Self.engineSectionCards
+        case "backup": return Self.backupSectionCards
+        case "advanced": return Self.advancedSectionCards
+        case "privilege": return Self.privilegeSectionCards
+        case "about": return Self.aboutSectionCards
+        default: return Self.generalSectionCards
         }
     }
 
-    /// Tabs (other than the current one) that have matching settings for the
-    /// current query. Prevents a false "没有匹配的设置" when the hit lives on
-    /// another tab.
-    private var otherMatchingTabs: [String] {
-        let query = settingsQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return [] }
-        let labels: [(String, String)] = [("general", "通用"), ("advanced", "高级设置"),
-                                         ("privilege", "权限"), ("about", "关于")]
-        return labels.compactMap { id, label in
-            id != selectedTab && hasSettingsMatch(in: id) ? label : nil
-        }
+    private func matchCount(in sectionID: String) -> Int {
+        let q = settingsQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return 0 }
+        return cardsForSection(sectionID).filter { cardVisible(title: $0.title, rows: $0.rows) }.count
     }
 
-    var body: some View {
-        VStack(spacing: 0) {
-            // 顶栏交给共享 PageToolbar（P2-3）：高度 m+32+m、通栏分割线、
-            // 水平内距与侧栏 appHeader 同源，不再每页手搓一份。
-            PageToolbar(leading: {
-                DSSegmentedControl(selection: $selectedTab, choices: [
-                    DSChoice("通用", "general", systemImage: "gearshape"),
-                    DSChoice("高级设置", "advanced", systemImage: "slider.horizontal.3"),
-                    DSChoice("权限", "privilege", systemImage: "shield"),
-                    DSChoice("关于", "about", systemImage: "info.circle")
-                ])
-                .frame(minWidth: 320, maxWidth: 420)
-            }, actions: {
-                DSSearchField("搜索设置", text: $settingsQuery, maxWidth: 180)
-            })
+    private func hasSettingsMatch(in sectionID: String) -> Bool {
+        cardsForSection(sectionID).contains { cardVisible(title: $0.title, rows: $0.rows) }
+    }
 
-            ScrollView {
-                VStack(spacing: DS.Spacing.m) {
-                    if selectedTab == "general" {
-                        // 菜单栏
-                        if cardVisible(title: "菜单栏", rows: Self.generalCards[0].rows) {
-                        Card(title: "菜单栏", icon: "menubar.rectangle") {
-                            HStack {
-                                HStack(spacing: DS.Spacing.s) {
-                                    Text("显示策略组选择").font(.dsBody).lineLimit(1)
-                                    SettingsModifiedIndicator(label: "显示策略组选择", isEnabled: !M.engine.isBusy, isModified: !M.menuBarGroups) {
-                                        M.menuBarGroups = true
-                                    }
-                                }
-                                Spacer(minLength: DS.Spacing.s)
-                                DSCompactSwitch(isOn: M.menuBarGroups,
-                                                accessibilityText: "显示策略组选择") {
-                                    M.menuBarGroups.toggle()
-                                }
-                                .frame(width: DS.Layout.fieldTrailing, alignment: .trailing)
-                            }
-                            Text("开启后菜单栏面板内可逐组切换节点；策略组较多时可关闭以保持面板紧凑，节点切换仍可在「策略」页操作。")
-                                .font(.dsBody).foregroundColor(.secondary).padding(.top, DS.Spacing.s)
-                        }
-                        .environment(\.settingsSearchCardTitle, "菜单栏")
-                        }
+    private var hasSettingsMatch: Bool { hasSettingsMatch(in: selectedTab) }
 
-                        // GEO 数据库
-                        if cardVisible(title: "GEO 数据库", rows: Self.generalCards[1].rows) {
-                        Card(title: "GEO 数据库", icon: "globe.asia.australia") {
-                            VStack(spacing: 2) {
-                                ToggleRow("DAT 模式", key: "geodata-mode", persistent: true)
-                                PickerRow("加载器", key: "geodata-loader", options: [("memconservative","内存优先"),("standard","标准")], persistent: true)
-                                ToggleRow("自动更新", key: "geo-auto-update", persistent: true)
-                                NumRow("更新间隔 (小时)", key: "geo-update-interval", persistent: true)
-                            }
-                            Text("DAT 模式使用 v2ray (.dat) 替代 MaxMind (.mmdb) 进行 GeoIP 匹配，文件更小；推荐“内存优先”加载器以降低后台占用。")
-                                .font(.dsBody).foregroundColor(.secondary).padding(.top, DS.Spacing.s)
-                        }
-                        .environment(\.settingsSearchCardTitle, "GEO 数据库")
-                        }
-
-                        // 外部面板
-                        if cardVisible(title: "外部面板", rows: Self.generalCards[2].rows) {
-                        Card(title: "外部面板", icon: "macwindow.on.rectangle") {
-                            VStack(spacing: DS.Spacing.m) {
-                                VStack(alignment: .leading, spacing: DS.Spacing.xs) {
-                                    HStack(spacing: DS.Spacing.s) {
-                                        Text("Zashboard URL").font(.dsBody).foregroundColor(.secondary)
-                                        SettingsModifiedIndicator(isModified: M.zashboardURL != "https://board.zash.run.place/") {
-                                            M.zashboardURL = "https://board.zash.run.place/"
-                                        }
-                                    }
-                                    TextField("https://board.zash.run.place/", text: $M.zashboardURL)
-                                        .inputStyle()
-                                        .font(.dsMono)
-                                }
-                            }
-                        }
-                        .environment(\.settingsSearchCardTitle, "外部面板")
-                        }
-                        if cardVisible(title: "备份与恢复", rows: Self.generalCards[3].rows) {
-                            BackupCard()
-                                .environment(\.settingsSearchCardTitle, "备份与恢复")
-                        }
-                    } else if selectedTab == "advanced" {
-                        // 路由与连接
-                        if cardVisible(title: "路由与连接", rows: Self.advancedCards[0].rows) {
-                        Card(title: "路由与连接", icon: "arrow.triangle.branch") {
-                            VStack(spacing: 2) {
-                                // P1-8：与日志页同源（AppModel.logLevelOptions），
-                                // 不再各写一份选项集合。
-                                PickerRow("日志级别", key: "log-level",
-                                          options: AppModel.logLevelOptions.map { ($0.value, $0.label) },
-                                          persistent: true)
-                                ToggleRow("TCP 并发连接", key: "tcp-concurrent", persistent: true)
-                                ToggleRow("统一延迟测速", key: "unified-delay", persistent: true)
-                                TextRow("绑定网卡", key: "interface-name", placeholder: "自动", persistent: true)
-                                PickerRow("进程匹配", key: "find-process-mode", options: [("always","总是"),("strict","严格"),("off","关闭")], persistent: true)
-                                NumRow("Keep-Alive 间隔 (秒)", key: "keep-alive-interval", persistent: true)
-                                NumRow("Keep-Alive 空闲 (秒)", key: "keep-alive-idle", persistent: true)
-                                ToggleRow("禁用 Keep-Alive", key: "disable-keep-alive", persistent: true)
-                            }
-                            Text("TCP 并发能极大加快多节点测速；统一延迟将握手时间计入以反映真实体感延迟；进程匹配使 macOS 能按 App 名分流。")
-                                .font(.dsBody).foregroundColor(.secondary).padding(.top, DS.Spacing.s)
-                        }
-                        .environment(\.settingsSearchCardTitle, "路由与连接")
-                        }
-
-                        // GEO 下载源
-                        let geoRows = Self.advancedCards[1].rows
-                        if cardVisible(title: "GEO 下载源", rows: geoRows) {
-                        Card(title: "GEO 下载源", icon: "arrow.down.circle") {
-                            VStack(spacing: 2) {
-                                GeoURLRow("GeoIP", sub: "geoip", defaultURL: "https://cdn.jsdelivr.net/gh/Loyalsoldier/v2ray-rules-dat@release/geoip.dat")
-                                GeoURLRow("GeoSite", sub: "geosite", defaultURL: "https://cdn.jsdelivr.net/gh/Loyalsoldier/v2ray-rules-dat@release/geosite.dat")
-                                GeoURLRow("MMDB", sub: "mmdb", defaultURL: "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.metadb")
-                                GeoURLRow("ASN", sub: "asn", defaultURL: "https://github.com/P3TERX/GeoLite.mmdb/raw/download/GeoLite2-ASN.mmdb")
-                            }
-                            Text("修改下载源 URL 后会在下次更新时生效。")
-                                .font(.dsBody).foregroundColor(.secondary).padding(.top, DS.Spacing.s)
-                        }
-                        .environment(\.settingsSearchCardTitle, "GEO 下载源")
-                        }
-                        // 内核管理已移至「网络 → 内核」,此处不再重复。
-                    } else if selectedTab == "privilege" {
-                        if cardVisible(title: "系统权限", rows: [("特权辅助程序", "helper"), ("版本", "helper.version")]) {
-                        Card(title: "系统权限", icon: "shield") {
-                            VStack(alignment: .leading, spacing: DS.Spacing.l) {
-                                HStack(spacing: DS.Spacing.m) {
-                                    Image(systemName: engine.isRoot ? "shield.checkmark.fill" : "shield.fill")
-                                        .font(DS.Icon.font(DS.Icon.lg))
-                                        .foregroundColor(engine.isRoot ? DS.Palette.ok : .secondary)
-
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text("特权辅助程序")
-                                            .font(.dsCardLabel)
-                                            .foregroundColor(engine.isRoot ? DS.Palette.ok : .primary)
-                                        Text(engine.isRoot ? "已启用特权服务，日常操作免密" : "未安装或未启用特权服务")
-                                            .font(.dsBody)
-                                            .foregroundColor(.secondary)
-                                    }
-
-                                    Spacer()
-
-                                    Button(action: { Task { await toggleHelper() } }) {
-                                        if helperBusy {
-                                            ProgressView().controlSize(.small)
-                                        } else if helperNeedsUpdate {
-                                            Text("更新")
-                                        } else {
-                                            Text(engine.isRoot ? "卸载" : "安装")
-                                        }
-                                    }
-                                    .dsButton(helperNeedsUpdate ? .warning : (engine.isRoot ? .destructive : .prominent))
-                                    .disabled(helperBusy || uninstallBlocked)
-                                    .help(uninstallBlocked ? "TUN 或网关正在运行，请先关闭后再卸载特权服务" : "")
-                                }
-
-                                Divider()
-
-                                HStack {
-                                    Text("版本")
-                                        .font(.dsBody)
-                                    Spacer()
-                                    if helperNeedsUpdate {
-                                        Text("\(engine.helperVersion) → \(EngineControl.kExpectedHelperVersion)")
-                                            .font(.dsMono)
-                                            .foregroundColor(DS.Palette.warnText)
-                                        Image(systemName: "exclamationmark.triangle.fill")
-                                            .foregroundColor(DS.Palette.warn)
-                                            .font(.dsBody)
-                                    } else {
-                                        Text(engine.helperVersion)
-                                            .font(.dsMono)
-                                            .foregroundColor(.secondary)
-                                    }
-                                    Button("检查") {
-                                        Task {
-                                            // UI-8：等真实探测结果回来再弹 toast。旧实现
-                                            // fire-and-forget，toast 读的是刷新前的状态。
-                                            let v = await engine.fetchHelperVersion()
-                                            if let v {
-                                                engine.helperVersion = v
-                                                // 握手成功 = 已安装且可达（pollStatus 同语义）；
-                                                // busy 期间 isRoot 归操作流所有，不越权写。
-                                                if !engine.isBusy { engine.isRoot = true }
-                                                M.showToast("Helper 连通正常 · v\(v)", kind: .ok)
-                                            } else {
-                                                // 超时不等于没安装：isRoot 交给 pollStatus 对账，
-                                                // 这里只如实报告本次探测失败。
-                                                M.showToast("Helper 未连通", kind: .error)
-                                            }
-                                        }
-                                    }
-                                    .dsButton()
-
-                                }
-                            }
-                            .padding(.vertical, DS.Spacing.xs)
-                        }
-                        .environment(\.settingsSearchCardTitle, "系统权限")
-                        Text("ClashHalo 需要“特权辅助程序”才能安全地为您接管系统网络路由及代理设置。")
-                            .font(.dsBody).foregroundColor(.secondary)
-                        }
-                    } else if selectedTab == "about" {
-                        if cardVisible(title: "关于", rows: [("版本", "version"), ("检查更新", "update")]) {
-                        aboutView
-                            .environment(\.settingsSearchCardTitle, "关于")
-                        }
-                    }
-                    if !settingsQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !hasSettingsMatch {
-                        if otherMatchingTabs.isEmpty {
-                            ContentUnavailable("没有匹配的设置", "magnifyingglass")
-                                .frame(maxWidth: .infinity, minHeight: 220)
-                        } else {
-                            Card(title: "其它分类中有匹配结果", icon: "magnifyingglass") {
-                                HStack(spacing: DS.Spacing.s) {
-                                    Text("在当前「\(selectedTabLabel)」中没有匹配；结果位于：")
-                                        .font(.dsBody).foregroundColor(.secondary)
-                                    ForEach(otherMatchingTabs, id: \.self) { tabLabel in
-                                        Button(tabLabel) {
-                                            selectedTab = Self.tabID(forLabel: tabLabel)
-                                        }
-                                        .dsButton(.prominent)
-                                    }
-                                    Spacer(minLength: 0)
-                                }
-                            }
-                        }
-                    } else if !otherMatchingTabs.isEmpty {
-                        Text("其它分类（\(otherMatchingTabs.joined(separator: "、"))）也有匹配结果")
-                            .font(.dsCaption).foregroundColor(DS.Palette.infoText)
-                    }
-                }
-                .padding(DS.Spacing.xl)
-                .environment(\.settingsSearchQuery, settingsQuery)
-            }
+    private var otherMatchingSections: [(id: String, title: String, count: Int)] {
+        let q = settingsQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return [] }
+        return Self.sections.compactMap { sec -> (id: String, title: String, count: Int)? in
+            guard sec.id != selectedTab else { return nil }
+            let c = matchCount(in: sec.id)
+            return c > 0 ? (sec.id, sec.title, c) : nil
         }
     }
 
     private var selectedTabLabel: String {
-        switch selectedTab {
-        case "advanced": return "高级设置"
-        case "privilege": return "权限"
-        case "about": return "关于"
-        default: return "通用"
+        Self.sections.first { $0.id == selectedTab }?.title ?? "通用与外观"
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            PageToolbar(title: "设置") {
+                DSSearchField("搜索设置项…", text: $settingsQuery, maxWidth: 240)
+            }
+
+            HStack(alignment: .top, spacing: 0) {
+                VStack(alignment: .leading, spacing: DS.Layout.navRowSpacing) {
+                    ForEach(Self.sections) { sec in
+                        let active = selectedTab == sec.id
+                        Button {
+                            selectedTab = sec.id
+                        } label: {
+                            HStack(spacing: DS.Spacing.s) {
+                                Image(systemName: sec.icon)
+                                    .font(DS.Icon.font(DS.Icon.md, weight: .medium))
+                                    .symbolRenderingMode(.monochrome)
+                                    .foregroundStyle(active ? DS.Palette.accent : Color.secondary)
+                                    .frame(width: DS.Icon.lg, height: DS.Icon.lg, alignment: .center)
+                                Text(sec.title)
+                                    .font(active ? .dsBodySemibold : .dsBodyMedium)
+                                    .foregroundColor(active ? .primary : .secondary)
+                                    .lineLimit(1)
+                                Spacer(minLength: DS.Spacing.xs)
+                                if matchCount(in: sec.id) > 0 {
+                                    Text("\(matchCount(in: sec.id))")
+                                        .font(.dsCaption)
+                                        .foregroundColor(DS.Palette.accentStrong)
+                                        .padding(.horizontal, DS.Spacing.xs)
+                                        .padding(.vertical, 1)
+                                        .background(Capsule().fill(DS.Palette.accentSoft))
+                                }
+                            }
+                            .padding(.horizontal, DS.Spacing.s)
+                            .padding(.vertical, DS.Spacing.s)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(
+                                RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous)
+                                    .fill(active ? DS.Palette.segSelected : Color.clear)
+                            )
+                            .contentShape(RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(active ? .isSelected : [])
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, DS.Spacing.m)
+                .padding(.top, DS.Layout.contentTopInset)
+                .padding(.bottom, DS.Layout.contentBottomInset)
+                .frame(width: 208)
+                .frame(maxHeight: .infinity, alignment: .topLeading)
+                .background(DS.Palette.sidebarBg)
+
+                Divider().overlay(DS.Palette.separator)
+
+                ScrollView {
+                    VStack(spacing: DS.Spacing.l) {
+                        HStack(alignment: .firstTextBaseline) {
+                            Text(selectedTabLabel)
+                                .font(.dsCardLabel)
+                            Text(sectionSubtitle(selectedTab))
+                                .font(.dsCaption)
+                                .foregroundColor(.secondary)
+                            Spacer(minLength: 0)
+                        }
+
+                        if !settingsQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !hasSettingsMatch {
+                            VStack(alignment: .leading, spacing: DS.Spacing.m) {
+                                if otherMatchingSections.isEmpty {
+                                    ContentUnavailable("没有匹配的设置", "magnifyingglass")
+                                        .frame(minHeight: 200)
+                                } else {
+                                    Label("当前「\(selectedTabLabel)」没有匹配项，其它分区有匹配结果", systemImage: "magnifyingglass")
+                                        .font(.dsBody)
+                                        .foregroundColor(.secondary)
+                                    HStack(spacing: DS.Spacing.s) {
+                                        ForEach(otherMatchingSections, id: \.id) { hit in
+                                            Button("\(hit.title)（\(hit.count)）") {
+                                                selectedTab = hit.id
+                                            }
+                                            .dsButton(.secondary)
+                                        }
+                                        Spacer(minLength: 0)
+                                    }
+                                }
+                            }
+                            .padding(DS.Spacing.l)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .dsInsetChrome()
+                        } else {
+                            sectionContent
+                        }
+
+                        if !otherMatchingSections.isEmpty && hasSettingsMatch {
+                            HStack(spacing: DS.Spacing.xs) {
+                                Text("其它分区也有匹配：")
+                                    .font(.dsCaption).foregroundColor(.secondary)
+                                ForEach(otherMatchingSections, id: \.id) { hit in
+                                    Button(hit.title) { selectedTab = hit.id }
+                                        .dsButton(.plain)
+                                }
+                                Spacer(minLength: 0)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, DS.Layout.pageContentInset)
+                    .padding(.top, DS.Layout.contentTopInset)
+                    .padding(.bottom, DS.Layout.contentBottomInset)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .environment(\.settingsSearchQuery, settingsQuery)
+                }
+            }
         }
     }
 
-    private static func tabID(forLabel label: String) -> String {
-        switch label {
-        case "高级设置": return "advanced"
-        case "权限": return "privilege"
-        case "关于": return "about"
-        default: return "general"
+    private func sectionSubtitle(_ id: String) -> String {
+        switch id {
+        case "engine": return "连接参数、日志级别与地理数据库"
+        case "backup": return "配置清单导出、WebDAV 与诊断包"
+        case "advanced": return "底层入站协议与控制接口参数"
+        case "privilege": return "特权服务安装、版本检查与维护"
+        case "about": return "版本信息、更新与开源项目链接"
+        default: return "外观偏好、菜单栏行为与外部面板"
+        }
+    }
+
+    @ViewBuilder
+    private var sectionContent: some View {
+        switch selectedTab {
+        case "general":
+            if cardVisible(title: "菜单栏", rows: Self.generalSectionCards[0].rows) {
+                menuBarCard.environment(\.settingsSearchCardTitle, "菜单栏")
+            }
+            if cardVisible(title: "外部面板", rows: Self.generalSectionCards[1].rows) {
+                externalPanelCard.environment(\.settingsSearchCardTitle, "外部面板")
+            }
+        case "engine":
+            if cardVisible(title: "路由与连接", rows: Self.engineSectionCards[0].rows) {
+                routingCard.environment(\.settingsSearchCardTitle, "路由与连接")
+            }
+            if cardVisible(title: "GEO 数据库", rows: Self.engineSectionCards[1].rows) {
+                geoDatabaseCard.environment(\.settingsSearchCardTitle, "GEO 数据库")
+            }
+            if cardVisible(title: "GEO 下载源", rows: Self.engineSectionCards[2].rows) {
+                geoURLCard.environment(\.settingsSearchCardTitle, "GEO 下载源")
+            }
+        case "backup":
+            if cardVisible(title: "备份与恢复", rows: Self.backupSectionCards[0].rows) {
+                BackupCard().environment(\.settingsSearchCardTitle, "备份与恢复")
+            }
+        case "advanced":
+            if cardVisible(title: "入站与控制接口", rows: Self.advancedSectionCards[0].rows) {
+                Card(title: "入站与控制接口", icon: "network") {
+                    VStack(spacing: 2) {
+                        ToggleRow("TCP 多路径 (MPTCP)", key: "inbound-mptcp", persistent: true)
+                        TextRow("API 监听地址", key: "external-controller", placeholder: "127.0.0.1:9092", persistent: true)
+                    }
+                    Text("API 监听地址默认应保持在 127.0.0.1 回环；改成 0.0.0.0 会让局域网访问控制面。")
+                        .font(.dsBody).foregroundColor(.secondary).padding(.top, DS.Spacing.s)
+                }
+                .environment(\.settingsSearchCardTitle, "入站与控制接口")
+            }
+            if cardVisible(title: "YAML 配置直编", rows: Self.advancedSectionCards[1].rows) {
+                Card(title: "YAML 配置直编", icon: "doc.text.magnifyingglass") {
+                    Text("需要直接编辑 rules、proxy-groups 或底层 YAML 键时，请前往「配置」页使用带行号诊断与备份回滚的配置编辑器。")
+                        .font(.dsBody).foregroundColor(.secondary)
+                    HStack {
+                        Button("前往配置编辑器") { M.route = "config" }
+                            .dsButton(.secondary)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.top, DS.Spacing.s)
+                }
+                .environment(\.settingsSearchCardTitle, "YAML 配置直编")
+            }
+        case "privilege":
+            privilegeCards
+        case "about":
+            if cardVisible(title: "关于", rows: Self.aboutSectionCards[0].rows) {
+                aboutView.environment(\.settingsSearchCardTitle, "关于")
+            }
+        default:
+            EmptyView()
+        }
+    }
+
+    private var menuBarCard: some View {
+        Card(title: "菜单栏", icon: "menubar.rectangle") {
+            HStack {
+                HStack(spacing: DS.Spacing.s) {
+                    Text("显示策略组选择").font(.dsBody).lineLimit(1)
+                    SettingsModifiedIndicator(label: "显示策略组选择", isEnabled: !M.engine.isBusy, isModified: !M.menuBarGroups) {
+                        M.menuBarGroups = true
+                    }
+                }
+                Spacer(minLength: DS.Spacing.s)
+                DSCompactSwitch(isOn: M.menuBarGroups, accessibilityText: "显示策略组选择") {
+                    M.menuBarGroups.toggle()
+                }
+                .frame(width: DS.Layout.fieldTrailing, alignment: .trailing)
+            }
+            Text("开启后菜单栏面板内可逐组切换节点；策略组较多时可关闭以保持面板紧凑，节点切换仍可在「策略」页操作。")
+                .font(.dsBody).foregroundColor(.secondary).padding(.top, DS.Spacing.s)
+        }
+    }
+
+    private var externalPanelCard: some View {
+        Card(title: "外部面板", icon: "macwindow.on.rectangle") {
+            VStack(alignment: .leading, spacing: DS.Spacing.xs) {
+                HStack(spacing: DS.Spacing.s) {
+                    Text("Zashboard URL").font(.dsBody).foregroundColor(.secondary)
+                    SettingsModifiedIndicator(isModified: M.zashboardURL != "https://board.zash.run.place/") {
+                        M.zashboardURL = "https://board.zash.run.place/"
+                    }
+                }
+                TextField("https://board.zash.run.place/", text: $M.zashboardURL)
+                    .inputStyle()
+                    .font(.dsMono)
+            }
+        }
+    }
+
+    private var routingCard: some View {
+        Card(title: "路由与连接", icon: "arrow.triangle.branch") {
+            VStack(spacing: 2) {
+                PickerRow("日志级别", key: "log-level", options: AppModel.logLevelOptions.map { ($0.value, $0.label) }, persistent: true)
+                ToggleRow("TCP 并发连接", key: "tcp-concurrent", persistent: true)
+                ToggleRow("统一延迟测速", key: "unified-delay", persistent: true)
+                TextRow("绑定网卡", key: "interface-name", placeholder: "自动", persistent: true)
+                PickerRow("进程匹配", key: "find-process-mode", options: [("always","总是"),("strict","严格"),("off","关闭")], persistent: true)
+                NumRow("Keep-Alive 间隔 (秒)", key: "keep-alive-interval", persistent: true)
+                NumRow("Keep-Alive 空闲 (秒)", key: "keep-alive-idle", persistent: true)
+                ToggleRow("禁用 Keep-Alive", key: "disable-keep-alive", persistent: true)
+            }
+            Text("TCP 并发能极大加快多节点测速；统一延迟将握手时间计入以反映真实体感延迟；进程匹配使 macOS 能按 App 名分流。")
+                .font(.dsBody).foregroundColor(.secondary).padding(.top, DS.Spacing.s)
+        }
+    }
+
+    private var geoDatabaseCard: some View {
+        Card(title: "GEO 数据库", icon: "globe.asia.australia") {
+            VStack(spacing: 2) {
+                ToggleRow("DAT 模式", key: "geodata-mode", persistent: true)
+                PickerRow("加载器", key: "geodata-loader", options: [("memconservative","内存优先"),("standard","标准")], persistent: true)
+                ToggleRow("自动更新", key: "geo-auto-update", persistent: true)
+                NumRow("更新间隔 (小时)", key: "geo-update-interval", persistent: true)
+            }
+            Text("DAT 模式使用 v2ray (.dat) 替代 MaxMind (.mmdb) 进行 GeoIP 匹配，文件更小；推荐“内存优先”加载器以降低后台占用。")
+                .font(.dsBody).foregroundColor(.secondary).padding(.top, DS.Spacing.s)
+        }
+    }
+
+    private var geoURLCard: some View {
+        Card(title: "GEO 下载源", icon: "arrow.down.circle") {
+            VStack(spacing: 2) {
+                GeoURLRow("GeoIP", sub: "geoip", defaultURL: "https://cdn.jsdelivr.net/gh/Loyalsoldier/v2ray-rules-dat@release/geoip.dat")
+                GeoURLRow("GeoSite", sub: "geosite", defaultURL: "https://cdn.jsdelivr.net/gh/Loyalsoldier/v2ray-rules-dat@release/geosite.dat")
+                GeoURLRow("MMDB", sub: "mmdb", defaultURL: "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.metadb")
+                GeoURLRow("ASN", sub: "asn", defaultURL: "https://github.com/P3TERX/GeoLite.mmdb/raw/download/GeoLite2-ASN.mmdb")
+            }
+            Text("修改下载源 URL 后会在下次更新时生效。")
+                .font(.dsBody).foregroundColor(.secondary).padding(.top, DS.Spacing.s)
+        }
+    }
+
+    private var privilegeCards: some View {
+        VStack(alignment: .leading, spacing: DS.Spacing.s) {
+            if cardVisible(title: "系统权限", rows: Self.privilegeSectionCards[0].rows) {
+                Card(title: "系统权限", icon: "shield") {
+                    VStack(alignment: .leading, spacing: DS.Spacing.l) {
+                        HStack(spacing: DS.Spacing.m) {
+                            Image(systemName: engine.isRoot ? "shield.checkmark.fill" : "shield.fill")
+                                .font(DS.Icon.font(DS.Icon.lg))
+                                .foregroundColor(engine.isRoot ? DS.Palette.ok : .secondary)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("特权辅助程序")
+                                    .font(.dsCardLabel)
+                                    .foregroundColor(engine.isRoot ? DS.Palette.ok : .primary)
+                                Text(engine.isRoot ? "已启用特权服务，日常操作免密" : "未安装或未启用特权服务")
+                                    .font(.dsBody)
+                                    .foregroundColor(.secondary)
+                            }
+
+                            Spacer()
+
+                            Button(action: {
+                                if engine.isRoot && !helperNeedsUpdate {
+                                    confirmUninstallHelper = true
+                                } else {
+                                    Task { await toggleHelper() }
+                                }
+                            }) {
+                                if helperBusy {
+                                    ProgressView().controlSize(.small)
+                                } else if helperNeedsUpdate {
+                                    Text("更新")
+                                } else {
+                                    Text(engine.isRoot ? "卸载" : "安装")
+                                }
+                            }
+                            .dsButton(helperNeedsUpdate ? .warning : (engine.isRoot ? .secondary : .prominent))
+                            .disabled(helperBusy || uninstallBlocked)
+                            .help(uninstallBlocked ? "TUN 或网关正在运行，请先关闭后再卸载特权服务" : "")
+                        }
+
+                        Divider()
+
+                        HStack {
+                            Text("版本").font(.dsBody)
+                            Spacer()
+                            if helperNeedsUpdate {
+                                Text("\(engine.helperVersion) → \(EngineControl.kExpectedHelperVersion)")
+                                    .font(.dsMono)
+                                    .foregroundColor(DS.Palette.warnText)
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundColor(DS.Palette.warn)
+                                    .font(.dsBody)
+                            } else {
+                                Text(engine.helperVersion)
+                                    .font(.dsMono)
+                                    .foregroundColor(.secondary)
+                            }
+                            Button("检查") {
+                                Task {
+                                    let v = await engine.fetchHelperVersion()
+                                    if let v {
+                                        engine.helperVersion = v
+                                        if !engine.isBusy { engine.isRoot = true }
+                                        M.showToast("Helper 连通正常 · v\(v)", kind: .ok)
+                                    } else {
+                                        M.showToast("Helper 未连通", kind: .error)
+                                    }
+                                }
+                            }
+                            .dsButton()
+                        }
+                    }
+                    .padding(.vertical, DS.Spacing.xs)
+                }
+                .environment(\.settingsSearchCardTitle, "系统权限")
+                .confirmationDialog("卸载特权辅助程序？",
+                                    isPresented: $confirmUninstallHelper,
+                                    titleVisibility: .visible) {
+                    Button("卸载", role: .destructive) { Task { await toggleHelper() } }
+                    Button("取消", role: .cancel) { }
+                } message: {
+                    Text("卸载后将停止特权后台服务；依赖 root 的 TUN 与部分路由修复需重新安装后才能使用。系统代理的常规开关不受影响。")
+                }
+            }
+            Text("ClashHalo 需要“特权辅助程序”才能安全地为您接管系统网络路由及代理设置。")
+                .font(.dsBody).foregroundColor(.secondary)
         }
     }
 
@@ -811,7 +951,7 @@ struct MenuBarPanel: View {
                 if h > 0 { contentHeight = h }
             }
 
-            Divider().padding(.vertical, DS.Spacing.xs)
+            Divider().overlay(DS.Palette.separator)
             // Action row — open the external Zashboard panel / quit
             HStack {
                 Button { M.openZashboard() } label: {
@@ -828,7 +968,9 @@ struct MenuBarPanel: View {
                 Button { NSApplication.shared.terminate(nil) } label: {
                     Image(systemName: "power").font(DS.Icon.font(DS.Icon.sm)).foregroundColor(.secondary)
                 }.buttonStyle(.plain).help("退出 ClashHalo")
-            }.padding(.horizontal, DS.Spacing.xs)
+            }
+            .padding(.horizontal, DS.Spacing.xs)
+            .frame(height: DS.Layout.controlHeight)
         }
         .padding(DS.Spacing.m)
         .frame(width: 300)
@@ -946,7 +1088,7 @@ struct MenuBarPanel: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, DS.Spacing.s)
             .dsControlChrome()
-            .foregroundColor(.secondary)
+            .foregroundColor(.primary)
         }.buttonStyle(.plain)
     }
 }

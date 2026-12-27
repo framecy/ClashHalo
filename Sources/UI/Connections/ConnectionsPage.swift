@@ -7,6 +7,10 @@ struct ConnectionsPage: View {
     @StateObject private var VM = ConnectionsViewModel()
     @State private var q = ""
     @State private var showConfirmDisconnect = false
+    @State private var showFilters = false
+    private var activeFilterCount: Int {
+        (protocolFilter != "ALL" ? 1 : 0) + (originFilter != "ALL" ? 1 : 0) + (categoryFilter != "ALL" ? 1 : 0) + (groupFilter != "ALL" ? 1 : 0) + (processFilter != "ALL" ? 1 : 0)
+    }
     @State private var selectedTab = 0
     @State private var protocolFilter = "ALL"
     @State private var originFilter = "ALL"
@@ -94,40 +98,87 @@ struct ConnectionsPage: View {
         // 这里算一次，顶栏计数与聚合视图共用，避免 body 每拍重复聚合两遍。
         let aggGroups = selectedTab == 2 ? aggregateGroups() : []
         return VStack(spacing: 0) {
-            // P2-3：文档列了 5 页手搓顶栏，这里是第 6 处（同一契约的复制品）。
-            // 不一起收进来，“顶栏只有一处实现”就仍然不成立。
-            PageToolbar(leading: {
+            // 单一 57pt 顶栏：协议下拉进 leading，高级筛选收进「筛选」Popover，不再常驻第二横条。
+            PageToolbar(title: "连接", leading: {
                 DSSegmentedControl(selection: $selectedTab, choices: [
                     DSChoice("连接中", 0),
                     DSChoice("已关闭", 1),
                     DSChoice("聚合", 2)
                 ])
-                .frame(width: 232)
+                .frame(width: 216)
 
-                DSSearchField("搜索域名 / IP / 端口 / 进程 / 规则", text: $q, maxWidth: 280)
+                DSSearchField("搜索域名 / IP / 进程 / 规则", text: $q, maxWidth: 220)
 
-                // Capability boundary: in system-proxy mode the stats below
-                // only cover traffic that actually entered mihomo. Apps that
-                // ignore proxy settings, UDP/QUIC and bypass-list hosts stay
-                // direct and invisible here — say so exactly when that mode
-                // is active, instead of letting a "smaller than expected"
-                // number read as a broken counter.
-                if M.systemProxyOn && !M.tunOn {
-                    Text("仅统计进入 mihomo 的连接")
-                        .font(.dsCaption).foregroundColor(.secondary)
-                        .help("系统代理模式下，不遵守代理设置的应用、UDP/QUIC 与绕过列表流量不经过内核，不计入本页统计。开启 TUN 可获得更完整的接管与统计。")
-                }
+                DSMenuPicker(selection: $protocolFilter, choices: [
+                    DSChoice("全部协议", "ALL"), DSChoice("TCP", "TCP"), DSChoice("UDP", "UDP")
+                ])
+                .frame(width: 118)
             }, actions: {
-                Text(selectedTab == 2 ? "\(aggGroups.count) 匹配" : "\(filteredRows.count) 匹配")
-                    .font(.dsBody).foregroundColor(.secondary)
+                Text("\(filteredRows.count)")
+                    .font(.dsBody)
+                    .foregroundColor(.secondary)
+                    .frame(height: DS.Layout.controlHeight)
 
-                Button(role: .destructive) { showConfirmDisconnect = true } label: {
-                    Label("全部断开", systemImage: "xmark.circle")
+                Button { paused.toggle(); if !paused { recomputeFilteredRowsIfNeeded() } } label: {
+                    Label(paused ? "继续" : "暂停", systemImage: paused ? "play.fill" : "pause.fill")
                 }
-                .dsButton(.destructive)
-            })
+                .dsButton()
 
-            filterBar
+                Button { showFilters.toggle() } label: {
+                    Label(activeFilterCount > 0 ? "筛选 \(activeFilterCount)" : "筛选", systemImage: "line.3.horizontal.decrease.circle")
+                }
+                .dsButton()
+                .popover(isPresented: $showFilters, arrowEdge: .bottom) {
+                    VStack(alignment: .leading, spacing: DS.Spacing.m) {
+                        HStack {
+                            Text("连接筛选").font(.dsCardLabel)
+                            Spacer(minLength: 0)
+                            Button("重置") {
+                                protocolFilter = "ALL"; originFilter = "ALL"; categoryFilter = "ALL"
+                                groupFilter = "ALL"; processFilter = "ALL"
+                            }
+                            .dsButton(.plain)
+                            .disabled(activeFilterCount == 0)
+                        }
+                        HStack {
+                            Text("来源").font(.dsBody).frame(width: 64, alignment: .leading)
+                            DSMenuPicker(selection: $originFilter, choices: [
+                                DSChoice("全部", "ALL"), DSChoice("本机", "local"),
+                                DSChoice("局域网", "lan"), DSChoice("外部", "external"), DSChoice("未知", "unknown")
+                            ])
+                        }
+                        HStack {
+                            Text("类别").font(.dsBody).frame(width: 64, alignment: .leading)
+                            DSMenuPicker(selection: $categoryFilter, choices: [
+                                DSChoice("全部", "ALL"), DSChoice("直连", "direct"),
+                                DSChoice("代理", "proxy"), DSChoice("拦截", "reject")
+                            ])
+                        }
+                        HStack {
+                            Text("策略组").font(.dsBody).frame(width: 64, alignment: .leading)
+                            DSMenuPicker(selection: $groupFilter, choices: [DSChoice("全部", "ALL")] + M.groups.map { DSChoice($0.name, $0.name) })
+                        }
+                        HStack {
+                            Text("进程").font(.dsBody).frame(width: 64, alignment: .leading)
+                            let procs = Array(Set(VM.conns.map(\.process).filter { $0 != "—" })).sorted()
+                            DSMenuPicker(selection: $processFilter, choices: [DSChoice("全部", "ALL")] + procs.map { DSChoice($0, $0) })
+                        }
+                        if selectedTab == 2 {
+                            HStack {
+                                Text("聚合维度").font(.dsBody).frame(width: 64, alignment: .leading)
+                                DSMenuPicker(selection: $aggregateBy, choices: AggregateDimension.allCases.map { DSChoice($0.label, $0) })
+                            }
+                        }
+                    }
+                    .padding(DS.Spacing.l)
+                    .frame(width: 320)
+                }
+
+                if !M.systemProxyOn || M.tunOn {
+                    Button { showConfirmDisconnect = true } label: { Label("断开全部", systemImage: "xmark.circle") }
+                        .dsButton(.secondary)
+                }
+            })
 
             if selectedTab == 2 {
                 ConnAggregateView(
@@ -260,48 +311,6 @@ struct ConnectionsPage: View {
     /// 「来源」列是常驻列，不做显隐切换：条件列（`if`）在 `TableColumnBuilder` 里
     /// 需要 macOS 14.4+，本工程部署目标 14.0；用 `TableColumnCustomization` 隐藏
     /// 会多出一条「表头右键」的控制路径，与自绘开关不同步。列宽压到 88pt 即可。
-    private var filterBar: some View {
-        let processes = Array(Set(VM.conns.map(\.process).filter { $0 != "—" })).sorted()
-        let groups = M.groups.map(\.name)
-        return HStack(spacing: DS.Spacing.s) {
-            DSMenuPicker(selection: $protocolFilter, choices: [
-                DSChoice("协议：全部", "ALL"), DSChoice("TCP", "TCP"), DSChoice("UDP", "UDP")
-            ]).frame(width: 112)
-
-            DSMenuPicker(selection: $originFilter, choices: [
-                DSChoice("来源：全部", "ALL"), DSChoice("本机", "local"),
-                DSChoice("局域网", "lan"), DSChoice("外部", "external"), DSChoice("未知", "unknown")
-            ]).frame(width: 120)
-
-            DSMenuPicker(selection: $categoryFilter, choices: [
-                DSChoice("类别：全部", "ALL"), DSChoice("直连", "direct"),
-                DSChoice("代理", "proxy"), DSChoice("拦截", "reject")
-            ]).frame(width: 112)
-
-            DSMenuPicker(selection: $groupFilter, choices: [DSChoice("策略组：全部", "ALL")] + groups.map { DSChoice($0, $0) })
-                .frame(width: 140)
-
-            DSMenuPicker(selection: $processFilter, choices: [DSChoice("进程：全部", "ALL")] + processes.map { DSChoice($0, $0) })
-                .frame(width: 140)
-
-            Spacer(minLength: 0)
-
-            if selectedTab == 2 {
-                DSMenuPicker(selection: $aggregateBy, choices: AggregateDimension.allCases.map { DSChoice($0.label, $0) })
-                    .frame(width: 112)
-            }
-
-            Button { paused.toggle(); if !paused { recomputeFilteredRowsIfNeeded() } } label: {
-                Label(paused ? "继续刷新" : "暂停刷新", systemImage: paused ? "play.fill" : "pause.fill")
-            }
-            .dsButton()
-        }
-        .padding(.horizontal, DS.Layout.pageContentInset)
-        .padding(.vertical, DS.Spacing.s)
-        .background(DS.Palette.windowBg)
-        .overlay(alignment: .bottom) { Divider().overlay(DS.Palette.separator) }
-    }
-
     private var connTable: some View {
         Table(filteredRows, selection: $selection, sortOrder: $sortOrder) {
             TableColumn("目标", value: \.host) { c in
@@ -329,8 +338,7 @@ struct ConnectionsPage: View {
                 actionCell(c)
             }.width(36)
         }
-        // Lock table content inset to the same token as the toolbar strip.
-        .contentMargins(.horizontal, DS.Layout.pageContentInset, for: .scrollContent)
+        .dsTableSurface()
         .contextMenu(forSelectionType: Conn.ID.self) { ids in
             if let id = ids.first, let c = filteredRows.first(where: { $0.id == id }) {
                 Button("复制整行") {
@@ -739,7 +747,7 @@ struct ConnectionsPage: View {
 //
 // UI-5：按 design.md §6.9 的分组折叠行契约重写，与 SdwanPage 的
 // SdwanAggregateRow 同形——头与展开体裹在同一层嵌套控件表面
-// （NestedControlSurface：cardBg + 角色色描边，无 ambient 阴影）、
+// （NestedControlSurface：insetBg + 角色色描边，无 ambient 阴影）、
 // 头部整行命中、计数走 14% 着色胶囊（不是实心徽章）、角色由描边承载。
 struct ConnAggregateView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -777,7 +785,8 @@ struct ConnAggregateView: View {
                     }
                 }
                 .padding(.horizontal, DS.Layout.pageContentInset)
-                .padding(.vertical, DS.Spacing.s)
+                .padding(.top, DS.Layout.contentTopInset)
+                .padding(.bottom, DS.Layout.contentBottomInset)
             }
         }
     }

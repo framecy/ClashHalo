@@ -98,7 +98,7 @@ struct SdwanTopologyView: View {
                     Text("本机 (Host)").font(.dsBodyBold)
                 }
                 .frame(width: 80, height: 48)
-                .background(RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous).fill(DS.Palette.cardBg))
+                .background(RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous).fill(DS.Palette.surfaceBg))
                 .overlay(RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous).stroke(DS.Palette.accent, lineWidth: 1.2))
                 .position(hostPt)
 
@@ -119,7 +119,7 @@ struct SdwanTopologyView: View {
                     }
                     .padding(.horizontal, DS.Spacing.m - 2).padding(.vertical, DS.Spacing.s - 2)
                     .frame(width: 144, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous).fill(DS.Palette.cardBg))
+                    .background(RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous).fill(DS.Palette.surfaceBg))
                     .overlay(RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous).stroke(color.opacity(0.7), lineWidth: 1.0))
                     .position(pt)
                 }
@@ -134,7 +134,7 @@ struct SdwanTopologyView: View {
                     }
                     .padding(.horizontal, DS.Spacing.m - 2).padding(.vertical, DS.Spacing.s - 2)
                     .frame(width: 110, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous).fill(DS.Palette.cardBg))
+                    .background(RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous).fill(DS.Palette.surfaceBg))
                     .overlay(RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous).stroke(DS.Palette.border, lineWidth: 1.0))
                     .position(pt)
                 }
@@ -153,7 +153,7 @@ struct SdwanTopologyView: View {
                     .foregroundColor(.secondary)
                     .padding(.horizontal, DS.Spacing.s)
                     .padding(.vertical, DS.Spacing.xs)
-                    .background(Capsule().fill(DS.Palette.cardBg))
+                    .background(Capsule().fill(DS.Palette.overlayBg))
                     .padding(DS.Spacing.m)
             }
         }
@@ -220,7 +220,7 @@ struct SdwanPage: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            PageToolbar {
+            PageToolbar(title: "网络拓扑") {
                 Button { rescan() } label: { Label("重新扫描", systemImage: "arrow.clockwise") }
                     .dsButton()
             }
@@ -606,8 +606,8 @@ struct SdwanPage: View {
                 }
                 // 顶距与配置页一致，避免内容贴死 chrome 分割线
                 .padding(.horizontal, DS.Layout.pageContentInset)
-                .padding(.top, DS.Spacing.l)
-                .padding(.bottom, DS.Spacing.xxl)
+                .padding(.top, DS.Layout.contentTopInset)
+                .padding(.bottom, DS.Layout.contentBottomInset)
             }
         }
         .onAppear { rescan() }
@@ -914,12 +914,12 @@ struct NestedControlSurface: ViewModifier {
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous)
         return content
-            .background(shape.fill(DS.Palette.cardBg))
+            .background(shape.fill(DS.Palette.insetBg))
             .overlay(
                 shape.stroke(
-                    tint.opacity(0.7),
+                    tint.opacity(dashed ? 0.28 : 0.35),
                     style: StrokeStyle(
-                        lineWidth: 1.2,
+                        lineWidth: 1,
                         dash: dashed ? [4, 3] : []
                     )
                 )

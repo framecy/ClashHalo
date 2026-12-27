@@ -350,6 +350,7 @@ struct MainWindowCloseGuard: NSViewRepresentable {
         // `makeNSView` 时视图还没进入窗口层级，取 window 要等下一轮 runloop。
         DispatchQueue.main.async {
             guard let window = probe.window else { return }
+            window.titleVisibility = .hidden
             if window.delegate is MainWindowCloseKeepsRunning { return }
             let proxy = MainWindowCloseKeepsRunning()
             proxy.forward = window.delegate
@@ -388,7 +389,9 @@ struct ClashHaloApp: App {
                 .onAppear { model.start() }
         }
         .defaultSize(width: 1180, height: 780)
-        .windowStyle(.titleBar)
+        // Hidden title bar removes the redundant "ClashHalo" title band above
+        // our custom PageToolbar while keeping native traffic-light controls.
+        .windowStyle(.hiddenTitleBar)
 
         MenuBarExtra {
             MenuBarPanel()

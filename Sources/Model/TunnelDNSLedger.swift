@@ -198,54 +198,100 @@ protocol SystemDNSDriving {
 /// **不要再直接读写 `kDNS*Key`** —— 共用账本正是高-1/高-2 的成因。
 enum TunnelDNSLedger {
 
-    /// 可注入的存储（测试用内存实现替换）。
-    static var store: DNSLedgerStore = UserDefaults.standard
+    /// Synchronous lock protecting injected dependencies AND multi-key UserDefaults
+    /// snapshots. Never held across `await` (cross-await mutual exclusion uses `txnLock`).
+    private static let stateLock = NSLock()
+
+    private static var _store: DNSLedgerStore = UserDefaults.standard
+    private static var _driver: SystemDNSDriving = EngineControlDNSDriver()
+    private static var _logSink: (String) -> Void = { NSLog("[ClashHalo DNSLedger] %@", $0) }
+
+    /// Cross-await transaction lock serializing redirect / restore / restoreAll so
+    /// two owners (.tun / .proxy) or MainActor vs background cleanup cannot interleave
+    /// between "read ledger -> inherit snapshot -> await applyDNS -> commit/clear".
+    private static let txnLock = AsyncLock()
+
+    /// 可注入的存储（测试用内存实现替换）。读写受 `stateLock` 保护。
+    static var store: DNSLedgerStore {
+        get { stateLock.lock(); defer { stateLock.unlock() }; return _store }
+        set { stateLock.lock(); defer { stateLock.unlock() }; _store = newValue }
+    }
     /// 可注入的系统 DNS 驱动（测试用假实现替换）。
-    static var driver: SystemDNSDriving = EngineControlDNSDriver()
-    /// 兜底日志汇。生产调用方通过 `log:` 参数传入 `logKernel`，让记账链落进
-    /// app.log；未传时走 NSLog，保证任何路径都不会静默。
-    static var logSink: (String) -> Void = { NSLog("[ClashHalo DNSLedger] %@", $0) }
+    static var driver: SystemDNSDriving {
+        get { stateLock.lock(); defer { stateLock.unlock() }; return _driver }
+        set { stateLock.lock(); defer { stateLock.unlock() }; _driver = newValue }
+    }
+    /// 兜底日志汇。
+    static var logSink: (String) -> Void {
+        get { stateLock.lock(); defer { stateLock.unlock() }; return _logSink }
+        set { stateLock.lock(); defer { stateLock.unlock() }; _logSink = newValue }
+    }
+
+    private static var currentStore: DNSLedgerStore {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return _store
+    }
+    private static var currentDriver: SystemDNSDriving {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return _driver
+    }
 
     private static func emit(_ msg: String, _ log: ((String) -> Void)?) {
         let line = msg.hasPrefix("[DNSLedger]") ? msg : "[DNSLedger] " + msg
-        (log ?? logSink)(line)
+        if let log { log(line); return }
+        let sink: (String) -> Void
+        stateLock.lock()
+        sink = _logSink
+        stateLock.unlock()
+        sink(line)
     }
 
     // MARK: 读
 
     /// 某属主当前在账的记录（含 pending）。nil = 该属主没有写过重定向。
     static func record(for owner: DNSRedirectOwner) -> DNSLedgerRecord? {
-        let committed = store.bool(forKey: owner.overriddenKey)
-        let pending = store.bool(forKey: owner.pendingKey)
+        let st = currentStore
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        let committed = st.bool(forKey: owner.overriddenKey)
+        let pending = st.bool(forKey: owner.pendingKey)
         guard committed || pending else { return nil }
         return DNSLedgerRecord(owner: owner,
-                               service: store.string(forKey: owner.serviceKey) ?? "",
-                               snapshot: store.string(forKey: owner.savedKey) ?? "",
+                               service: st.string(forKey: owner.serviceKey) ?? "",
+                               snapshot: st.string(forKey: owner.savedKey) ?? "",
                                committed: committed)
     }
 
     /// 该属主是否持有已确认的重定向。等价于历史上直接读 `kDNSOverriddenKey`。
     static func isActive(_ owner: DNSRedirectOwner) -> Bool {
-        store.bool(forKey: owner.overriddenKey)
+        let st = currentStore
+        stateLock.lock(); defer { stateLock.unlock() }
+        return st.bool(forKey: owner.overriddenKey)
     }
 
     /// 任一属主是否有在账记录（含 pending）。
-    ///
-    /// reconcile 用它替代裸读 `kDNSOverriddenKey`：只看 TUN 的 flag 会漏掉代理
-    /// 属主的记录，而系统 DNS 是**一份全局状态**，两个属主任何一个在账都意味着
-    /// 「当前系统 DNS 不是用户自己的」。
     static func isAnyActive() -> Bool {
-        DNSRedirectOwner.allCases.contains { record(for: $0) != nil }
+        stateLock.lock(); defer { stateLock.unlock() }
+        let st = _store
+        return DNSRedirectOwner.allCases.contains {
+            st.bool(forKey: $0.overriddenKey) || st.bool(forKey: $0.pendingKey)
+        }
     }
 
     /// 当前在账的属主列表（诊断/日志用）。
     static func activeOwners() -> [DNSRedirectOwner] {
-        DNSRedirectOwner.allCases.filter { record(for: $0) != nil }
+        stateLock.lock(); defer { stateLock.unlock() }
+        let st = _store
+        return DNSRedirectOwner.allCases.filter {
+            st.bool(forKey: $0.overriddenKey) || st.bool(forKey: $0.pendingKey)
+        }
     }
 
     /// 某属主 pin 的服务名（`""` = 未 pin）。sweep 用它决定扫哪些服务。
     static func pinnedService(for owner: DNSRedirectOwner) -> String {
-        store.string(forKey: owner.serviceKey) ?? ""
+        let st = currentStore
+        stateLock.lock(); defer { stateLock.unlock() }
+        return st.string(forKey: owner.serviceKey) ?? ""
     }
 
     // MARK: 写
@@ -270,12 +316,21 @@ enum TunnelDNSLedger {
                          servers: [String],
                          service: String? = nil,
                          log: ((String) -> Void)? = nil) async -> Bool {
+        await txnLock.acquire()
+        defer { txnLock.release() }
+        return await redirectLocked(owner: owner, servers: servers, service: service, log: log)
+    }
+
+    private static func redirectLocked(owner: DNSRedirectOwner,
+                                       servers: [String],
+                                       service: String? = nil,
+                                       log: ((String) -> Void)? = nil) async -> Bool {
         // `??` 右侧不能直接 await（autoclosure 不支持并发），显式分支。
         let target: String?
         if let service, !service.isEmpty {
             target = service
         } else {
-            target = await driver.defaultService()
+            target = await currentDriver.defaultService()
         }
         let targetName = target ?? "默认"
 
@@ -286,7 +341,7 @@ enum TunnelDNSLedger {
            let target,
            existing.service != target {
             emit("\(owner.label)：默认服务已从 \(existing.service) 漂移到 \(target)，先还原旧服务再重定向新服务", log)
-            let restoredOld = await driver.applyDNS(DNSLedgerCodec.decode(existing.snapshot),
+            let restoredOld = await currentDriver.applyDNS(DNSLedgerCodec.decode(existing.snapshot),
                                                     service: existing.service)
             if restoredOld {
                 emit("\(owner.label)：旧服务 \(existing.service) 已按快照还原", log)
@@ -329,7 +384,7 @@ enum TunnelDNSLedger {
         } else if let inherited {
             snapshot = inherited
         } else {
-            guard let original = await driver.currentDNS(service: target) else {
+            guard let original = await currentDriver.currentDNS(service: target) else {
                 // 不变量 2：读取失败 ≠ 没有 DNS。把 nil 当 [] 存成 "Empty"，
                 // 恢复时就会把用户真实配置（可能是公司内网 DNS）洗成 DHCP。
                 emit("\(owner.label)：读取服务 \(targetName) 的原 DNS 失败，放弃本轮重定向（快照缺失则将来无法还原，宁可不写）", log)
@@ -358,7 +413,7 @@ enum TunnelDNSLedger {
                                      service: target ?? "",
                                      snapshot: snapshot,
                                      committed: false))
-        let ok = await driver.applyDNS(servers, service: target)
+        let ok = await currentDriver.applyDNS(servers, service: target)
         guard ok else {
             // 回滚：没有写入就不留记录。留着会让后续 restore「还原」一次从未
             // 发生过的重定向，健康巡检也会误判重定向仍在生效。
@@ -388,12 +443,20 @@ enum TunnelDNSLedger {
     @discardableResult
     static func restore(owner: DNSRedirectOwner,
                         log: ((String) -> Void)? = nil) async -> Bool {
+        await txnLock.acquire()
+        defer { txnLock.release() }
+        return await restoreLocked(owner: owner, log: log)
+    }
+
+    private static func restoreLocked(owner: DNSRedirectOwner,
+                                      log: ((String) -> Void)? = nil) async -> Bool {
         guard let rec = record(for: owner) else { return true }
+        let drv = currentDriver
         let servers = DNSLedgerCodec.decode(rec.snapshot)
-        var ok = await driver.applyDNS(servers, service: rec.service.isEmpty ? nil : rec.service)
+        var ok = await drv.applyDNS(servers, service: rec.service.isEmpty ? nil : rec.service)
         if !ok, !rec.service.isEmpty {
             emit("\(owner.label)：原服务 \(rec.service) 不可用，回退当前默认服务", log)
-            ok = await driver.applyDNS(servers, service: nil)
+            ok = await drv.applyDNS(servers, service: nil)
         }
         guard ok else {
             emit("\(owner.label)：恢复写入失败，**保留账本待重试**（\(rec.summary)）", log)
@@ -405,15 +468,14 @@ enum TunnelDNSLedger {
     }
 
     /// 还原所有在账属主（退出清理、TUN+代理同时关闭时用）。
-    ///
-    /// 不短路：一个属主还原失败不影响另一个继续尝试。返回值是「是否全部无需
-    /// 再还原」，调用方据此决定是否还需要下一拍重试。
     @discardableResult
     static func restoreAll(log: ((String) -> Void)? = nil) async -> Bool {
+        await txnLock.acquire()
+        defer { txnLock.release() }
         var allOK = true
         for owner in DNSRedirectOwner.allCases {
             guard record(for: owner) != nil else { continue }
-            let ok = await restore(owner: owner, log: log)
+            let ok = await restoreLocked(owner: owner, log: log)
             allOK = allOK && ok
         }
         return allOK
@@ -424,28 +486,76 @@ enum TunnelDNSLedger {
     /// 供 sweep 使用：它按**观测到的系统状态**清理残留，清完某服务后账本已经
     /// 不再描述现实，此时应当清账（但只在整轮 sweep 没有残留/没有写失败时）。
     static func clear(owner: DNSRedirectOwner) {
-        store.setBool(false, forKey: owner.overriddenKey)
-        store.setBool(false, forKey: owner.pendingKey)
-        store.setString(nil, forKey: owner.savedKey)
-        store.setString(nil, forKey: owner.serviceKey)
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        let st = _store
+        st.setBool(false, forKey: owner.overriddenKey)
+        st.setBool(false, forKey: owner.pendingKey)
+        st.setString(nil, forKey: owner.savedKey)
+        st.setString(nil, forKey: owner.serviceKey)
     }
 
     /// 清空所有属主账本（仅诊断/测试用；生产路径请走 `restore`）。
     static func clearAll() {
-        DNSRedirectOwner.allCases.forEach { clear(owner: $0) }
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        let st = _store
+        for owner in DNSRedirectOwner.allCases {
+            st.setBool(false, forKey: owner.overriddenKey)
+            st.setBool(false, forKey: owner.pendingKey)
+            st.setString(nil, forKey: owner.savedKey)
+            st.setString(nil, forKey: owner.serviceKey)
+        }
     }
 
     // MARK: 内部
 
     private static func writePending(_ rec: DNSLedgerRecord) {
-        store.setString(rec.snapshot, forKey: rec.owner.savedKey)
-        store.setString(rec.service, forKey: rec.owner.serviceKey)
-        store.setBool(true, forKey: rec.owner.pendingKey)
-        store.setBool(false, forKey: rec.owner.overriddenKey)
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        let st = _store
+        st.setString(rec.snapshot, forKey: rec.owner.savedKey)
+        st.setString(rec.service, forKey: rec.owner.serviceKey)
+        st.setBool(true, forKey: rec.owner.pendingKey)
+        st.setBool(false, forKey: rec.owner.overriddenKey)
     }
 
     private static func commit(owner: DNSRedirectOwner) {
-        store.setBool(true, forKey: owner.overriddenKey)
-        store.setBool(false, forKey: owner.pendingKey)
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        let st = _store
+        st.setBool(true, forKey: owner.overriddenKey)
+        st.setBool(false, forKey: owner.pendingKey)
+    }
+}
+
+/// Minimal async mutual-exclusion lock (FIFO continuation queue, non-reentrant).
+/// Unlike NSLock, safe to hold across suspension points; unlike NSRecursiveLock,
+/// supports async waiters without blocking cooperative threads.
+final class AsyncLock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isLocked = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func acquire() async {
+        await withCheckedContinuation { cont in
+            lock.lock()
+            if !isLocked {
+                isLocked = true
+                lock.unlock()
+                cont.resume()
+            } else {
+                waiters.append(cont)
+                lock.unlock()
+            }
+        }
+    }
+
+    func release() {
+        lock.lock()
+        let next = waiters.isEmpty ? nil : waiters.removeFirst()
+        if next == nil { isLocked = false }
+        lock.unlock()
+        next?.resume()
     }
 }

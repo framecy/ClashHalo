@@ -54,13 +54,13 @@ struct ProxiesPage: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            PageToolbar {
-                DSSearchField("搜索节点或策略组", text: $query, maxWidth: 180)
+            PageToolbar(title: "代理节点") {
+                DSSearchField("搜索节点或策略组", text: $query, maxWidth: 150)
 
                 DSMenuPicker(selection: $filter, choices: ProxyFilter.allCases.map {
                     DSChoice($0.label, $0)
                 })
-                .frame(width: 86)
+                .frame(width: 80)
 
                 DSMenuPicker(selection: $sort, choices: ProxySort.allCases.map {
                     DSChoice($0.label, $0)
@@ -76,16 +76,14 @@ struct ProxiesPage: View {
                 if displayMode == "list" {
                     Button {
                         collapsed = collapsed.count == M.groups.count ? [] : Set(M.groups.map(\.id))
-                    } label: { Label(collapsed.count == M.groups.count ? "全部展开" : "全部折叠", systemImage: "rectangle.expand.vertical") }
+                    } label: { Label(collapsed.count == M.groups.count ? "展开" : "折叠", systemImage: "rectangle.expand.vertical") }
                     .dsButton()
 
                 }
 
                 Button {
                     M.closeOnSwitch.toggle()
-                } label: {
-                    Label("切换断连", systemImage: "bolt.horizontal.circle")
-                }
+                    } label: { Label("断连", systemImage: "bolt.horizontal.circle") }
                 .dsButton(M.closeOnSwitch ? .prominent : .secondary)
                 .help("切换节点时自动断开所有现有连接，使流量立即走新节点")
 
@@ -140,15 +138,15 @@ struct ProxiesPage: View {
                             ForEach(filteredGroups) { g in gridGroupCard(g) }
                         }
                         .padding(.horizontal, DS.Layout.pageContentInset)
-                        .padding(.top, DS.Spacing.l)
-                        .padding(.bottom, DS.Spacing.xxl)
+                        .padding(.top, DS.Layout.contentTopInset)
+                        .padding(.bottom, DS.Layout.contentBottomInset)
                     } else {
                         LazyVStack(spacing: DS.Spacing.m) {
                             ForEach(filteredGroups) { g in groupCard(g) }
                         }
                         .padding(.horizontal, DS.Layout.pageContentInset)
-                        .padding(.top, DS.Spacing.l)
-                        .padding(.bottom, DS.Spacing.xxl)
+                        .padding(.top, DS.Layout.contentTopInset)
+                        .padding(.bottom, DS.Layout.contentBottomInset)
                     }
                 }
             }

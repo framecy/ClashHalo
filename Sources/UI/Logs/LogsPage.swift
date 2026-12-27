@@ -24,18 +24,15 @@ struct LogsPage: View {
         VStack(spacing: 0) {
             // P2-3：手搓顶栏改为共享 PageToolbar —— 左侧级别分段器 + 搜索，
             // 右侧暂停/导出/行数，高度与分割线与其它页同一条契约。
-            PageToolbar(leading: {
-                // Client-side filter. Changing this must not write kernel
-                // `log-level` or resubscribe; the kernel level is an advanced
-                // setting with a much larger blast radius.
+            PageToolbar(title: "日志", leading: {
                 DSSegmentedControl(selection: $levelFilter,
                                    choices: [DSChoice("全部", "ALL")] + AppModel.logLevelOptions
                                     .filter { $0.value != "silent" }
                                     .map { DSChoice($0.label, $0.value) })
-                .frame(width: 280)
+                .frame(width: 260)
                 .help("仅过滤当前页面显示，不修改内核 log-level。")
 
-                DSSearchField("过滤日志内容…", text: $q, maxWidth: 160)
+                DSSearchField("过滤日志内容…", text: $q, maxWidth: 170)
             }, actions: {
                 Button { paused.toggle(); if paused { frozen = VM.logs } } label: {
                     Label(paused ? "继续" : "暂停", systemImage: paused ? "play.fill" : "pause.fill")
@@ -43,30 +40,38 @@ struct LogsPage: View {
                 .dsButton()
 
                 Button { autoScroll.toggle() } label: {
-                    Label(autoScroll ? "自动滚动" : "手动定位", systemImage: autoScroll ? "arrow.down.to.line" : "hand.raised")
+                    Label(autoScroll ? "自动" : "定位", systemImage: autoScroll ? "arrow.down.to.line" : "hand.raised")
                 }
                 .dsButton(autoScroll ? .secondary : .prominent)
+                .help(autoScroll ? "当前自动滚动到底部；点击切换为手动定位" : "手动定位当前视图")
 
                 Button { wrapLines.toggle() } label: {
-                    Label(wrapLines ? "不换行" : "换行", systemImage: wrapLines ? "arrow.right.to.line" : "arrow.turn.down.right")
+                    Image(systemName: wrapLines ? "arrow.right.to.line" : "arrow.turn.down.right")
                 }
                 .dsButton()
+                .help(wrapLines ? "当前已换行，点击切换为不换行" : "当前不换行，点击切换为自动换行")
+                .accessibilityLabel(wrapLines ? "换行" : "不换行")
 
                 Button { copyLogs(rows) } label: { Label("复制", systemImage: "doc.on.doc") }
                     .dsButton()
 
-                Button { VM.clear(); frozen = [] } label: { Label("清空", systemImage: "trash") }
-                    .dsButton()
+                Button { VM.clear(); frozen = [] } label: {
+                    Image(systemName: "trash")
+                }
+                .dsButton()
+                .help("清空日志列表")
+                .accessibilityLabel("清空日志")
 
                 Button { exportLogs(rows) } label: { Label("导出", systemImage: "square.and.arrow.up") }
                     .dsButton()
 
-                HStack(spacing: DS.Spacing.s - 2) {
-                    Circle().fill(paused ? Color.secondary : DS.Palette.accent).frame(width: 6, height: 6)
-                    Text(VM.droppedCount > 0 ? "\(rows.count) 行 · 丢弃 \(VM.droppedCount)" : "\(rows.count) 行")
-                        .font(.dsMono).foregroundColor(.secondary)
-                }
+                Text("\(rows.count)")
+                    .font(.dsMono)
+                    .foregroundColor(.secondary)
+                    .frame(height: DS.Layout.controlHeight)
+                    .help(paused ? "已暂停" : "当前匹配行数")
             })
+
             // UI-6：不可达 ≠ 空态。内核没连上时给「重试」而不是让用户对着
             // 「等待日志流…」干等；loading（已订阅、日志还没到）与真空态分开。
             if !M.reachable {
@@ -106,8 +111,11 @@ struct LogsPage: View {
                                     }
                                 }
                             }
-                        }.padding(.vertical, DS.Spacing.xs)
+                        }
+                        .padding(.top, DS.Spacing.s)
+                        .padding(.bottom, DS.Layout.contentBottomInset)
                     }
+                    .padding(.horizontal, DS.Layout.pageContentInset - DS.Spacing.m)
                     .onChange(of: VM.logs.count) {
                         // Newest-first: keep the latest line pinned to the top.
                         if !paused, autoScroll, let newest = rows.last {

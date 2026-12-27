@@ -65,9 +65,9 @@ struct ConfigPage: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            PageToolbar {
+            PageToolbar(title: "配置") {
                 Button { showWipeConfirm = true } label: { Label("清空全部", systemImage: "trash") }
-                    .dsButton(.destructive)
+                    .dsButton(.secondary)
                     .disabled(M.store.profiles.isEmpty || M.engine.isBusy)
                 Button { importSheet = ImportSheetTarget(source: .remote) } label: { Label("导入订阅", systemImage: "icloud.and.arrow.down") }
                     .dsButton()
@@ -84,8 +84,8 @@ struct ConfigPage: View {
                     GettingStartedCard()
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, DS.Layout.pageContentInset)
-                        .padding(.top, DS.Spacing.l)
-                        .padding(.bottom, DS.Spacing.xxl)
+                        .padding(.top, DS.Layout.contentTopInset)
+                        .padding(.bottom, DS.Layout.contentBottomInset)
                 }
             } else {
                 ScrollView {
@@ -106,8 +106,8 @@ struct ConfigPage: View {
                     }
                     // 顶距与 pageContentInset 节奏一致，避免卡片贴死 chrome 分割线
                     .padding(.horizontal, DS.Layout.pageContentInset)
-                    .padding(.top, DS.Spacing.l)
-                    .padding(.bottom, DS.Spacing.xxl)
+                    .padding(.top, DS.Layout.contentTopInset)
+                    .padding(.bottom, DS.Layout.contentBottomInset)
                 }
                 .task(id: M.configContentEpoch) { drift = M.configDriftAgainstActiveProfile() }
             }
@@ -161,7 +161,7 @@ struct ConfigPage: View {
             HStack(spacing: DS.Spacing.s) {
                 Image(systemName: p.source == "remote" ? "icloud.fill" : "doc.fill")
                     .font(.dsLabel)
-                    .foregroundColor(active ? DS.Palette.accent : .secondary)
+                    .foregroundColor(active ? Color.primary : Color.secondary)
                     .frame(width: DS.Icon.md, alignment: .center)
                 Text(p.name)
                     .font(.dsLabelBold)
@@ -303,7 +303,7 @@ struct ConfigOverlayCard: View {
                     .padding(DS.Spacing.xs)
                     .background(DS.Palette.controlBg)
                     .clipShape(RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous).stroke(DS.Palette.border, lineWidth: 1))
+                    .overlay(RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous).stroke(DS.Palette.controlBorder, lineWidth: 1))
                 HStack(spacing: DS.Spacing.s) {
                     Button("应用覆盖") { apply() }
                         .dsButton(.prominent)
@@ -810,7 +810,8 @@ struct ImportDiagnosisSheet: View {
                         .textSelection(.enabled)
                         .padding(DS.Spacing.s)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(DS.Palette.controlBg, in: RoundedRectangle(cornerRadius: DS.Radius.control))
+                        .background(DS.Palette.insetBg, in: RoundedRectangle(cornerRadius: DS.Radius.control))
+                        .overlay(RoundedRectangle(cornerRadius: DS.Radius.control).stroke(DS.Palette.border))
                 }
             }
             if let detail = diagnosis.detail, !detail.isEmpty {
@@ -833,7 +834,8 @@ struct ImportDiagnosisSheet: View {
                 }
                 .frame(maxHeight: 120)
                 .padding(DS.Spacing.s)
-                .background(DS.Palette.controlBg, in: RoundedRectangle(cornerRadius: DS.Radius.control))
+                .background(DS.Palette.insetBg, in: RoundedRectangle(cornerRadius: DS.Radius.control))
+                        .overlay(RoundedRectangle(cornerRadius: DS.Radius.control).stroke(DS.Palette.border))
             }
             HStack {
                 Button("复制诊断") {

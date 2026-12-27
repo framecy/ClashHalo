@@ -1,0 +1,2475 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ClashHalo Quiet Precision · 设计系统与全页面原型</title>
+<style>
+/* Quiet Precision v3 — Claude warmth + Cursor precision (mirrors DesignTokens.swift) */
+:root {
+  --accent: #65428A;
+  --accent-strong: #4A2F6B;
+  --accent-soft: rgba(101, 66, 138, 0.09);
+  --accent-soft-hover: rgba(101, 66, 138, 0.14);
+  --accent-border: rgba(101, 66, 138, 0.32);
+
+  --sidebar: #EAE9E4;
+  --window: #F4F3F0;
+  --chrome: #F4F3F0;
+  --surface: #FFFFFF;
+  --inset: #F6F5F2;
+  --control: #EEEDE8;
+  --control-hover: #E6E5DF;
+  --overlay: rgba(255, 255, 255, 0.96);
+  --material: rgba(255, 255, 253, 0.90);
+
+  --ink: #1F1F1D;
+  --on-ink: #FFFFFF;
+  --seg-selected: #FFFFFF;
+
+  --text: #23221F;
+  --text-2: rgba(35, 34, 31, 0.64);
+  --text-3: rgba(35, 34, 31, 0.42);
+  --sep: rgba(35, 30, 20, 0.08);
+  --border: rgba(35, 30, 20, 0.075);
+  --control-border: rgba(35, 30, 20, 0.14);
+  --fill-faint: rgba(35, 30, 20, 0.028);
+  --fill-hover: rgba(35, 30, 20, 0.045);
+  --track: rgba(35, 30, 20, 0.075);
+
+  --ok: #2BA84A;
+  --ok-text: #1B6E30;
+  --ok-soft: rgba(43, 168, 74, 0.11);
+  --warn: #D99200;
+  --warn-text: #875900;
+  --warn-soft: rgba(217, 146, 0, 0.12);
+  --error: #D93B2B;
+  --error-text: #B42318;
+  --error-soft: rgba(217, 59, 43, 0.09);
+  --info: #2A6FDB;
+  --info-text: #1B5BBF;
+  --info-soft: rgba(42, 111, 219, 0.10);
+  --download: #2BA84A;
+  --download-text: #1B6E30;
+  --upload: #C96A4B;
+  --upload-text: #A54E30;
+  --other: #8E8E93;
+
+  --role-physical: #2A6FDB;
+  --role-tailscale: #0F8F7A;
+  --role-zerotier: #D97B00;
+  --role-oray: #9650C8;
+
+  --shadow-card: 0 1px 2px rgba(35, 28, 16, 0.035), 0 3px 12px rgba(35, 28, 16, 0.035);
+  --shadow-overlay: 0 4px 12px rgba(0, 0, 0, 0.07), 0 20px 48px rgba(0, 0, 0, 0.13);
+  --shadow-sheet: 0 24px 70px rgba(25, 20, 12, 0.22), 0 4px 18px rgba(25, 20, 12, 0.10);
+
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --font-rounded: var(--font-sans);
+  --r-control: 7px;
+  --r-card: 12px;
+  --r-panel: 14px;
+}
+
+[data-theme="dark"] {
+  --accent: #C4AEF0;
+  --accent-strong: #D4C2F5;
+  --accent-soft: rgba(196, 174, 240, 0.14);
+  --accent-soft-hover: rgba(196, 174, 240, 0.20);
+  --accent-border: rgba(196, 174, 240, 0.34);
+
+  --sidebar: #131313;
+  --window: #191919;
+  --chrome: #191919;
+  --surface: #212121;
+  --inset: #1B1B1B;
+  --control: #2D2D2B;
+  --control-hover: #353533;
+  --overlay: rgba(42, 42, 40, 0.96);
+  --material: rgba(34, 34, 32, 0.90);
+
+  --ink: #F2F1EC;
+  --on-ink: #1F1F1D;
+  --seg-selected: #3A3936;
+
+  --text: #EFECE6;
+  --text-2: rgba(239, 236, 230, 0.62);
+  --text-3: rgba(239, 236, 230, 0.38);
+  --sep: rgba(255, 255, 255, 0.075);
+  --border: rgba(255, 255, 255, 0.085);
+  --control-border: rgba(255, 255, 255, 0.14);
+  --fill-faint: rgba(255, 255, 255, 0.03);
+  --fill-hover: rgba(255, 255, 255, 0.055);
+  --track: rgba(255, 255, 255, 0.08);
+
+  --ok: #4ADE80;
+  --ok-text: #5BE08B;
+  --ok-soft: rgba(74, 222, 128, 0.13);
+  --warn: #F5B82E;
+  --warn-text: #FFD60A;
+  --warn-soft: rgba(245, 184, 46, 0.13);
+  --error: #FF6B5E;
+  --error-text: #FF7D70;
+  --error-soft: rgba(255, 107, 94, 0.13);
+  --info: #64A8FF;
+  --info-text: #7AB5FF;
+  --info-soft: rgba(100, 168, 255, 0.13);
+  --download: #4ADE80;
+  --download-text: #5BE08B;
+  --upload: #E88B70;
+  --upload-text: #F0987E;
+  --other: #98989D;
+  --role-physical: #64A8FF;
+  --role-tailscale: #2DD4BF;
+  --role-zerotier: #FF9F0A;
+  --role-oray: #BF5AF2;
+
+  --shadow-card: none;
+  --shadow-overlay: 0 20px 48px rgba(0, 0, 0, 0.45);
+  --shadow-sheet: 0 28px 80px rgba(0, 0, 0, 0.62);
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body {
+  font-family: var(--font-sans);
+  font-size: 12px;
+  color: var(--text);
+  background: #DDDDE4;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+[data-theme="dark"] body { background: #101012; }
+button, input, select, textarea { font-family: inherit; font-size: inherit; color: inherit; }
+button { cursor: pointer; }
+button:disabled { cursor: not-allowed; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.num { font-variant-numeric: tabular-nums; }
+.mono { font-family: var(--font-mono); font-size: 11.5px; }
+.muted { color: var(--text-2); }
+.tert { color: var(--text-3); }
+
+.proto-bar {
+  position: sticky; top: 0; z-index: 300;
+  min-height: 42px; padding: 6px 14px;
+  background: rgba(250, 250, 253, 0.95);
+  backdrop-filter: blur(14px);
+  border-bottom: 1px solid rgba(0, 0, 0, 0.09);
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  font-size: 11.5px; color: #33333A;
+}
+.proto-bar .pb-badge {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-weight: 700; color: #65428A; letter-spacing: 0.2px;
+}
+.proto-bar .pb-dot { width: 7px; height: 7px; border-radius: 50%; background: #E6A000; }
+.proto-bar .pb-group { display: inline-flex; align-items: center; gap: 6px; }
+.proto-bar label { color: #666672; font-size: 11px; }
+.proto-bar select {
+  height: 26px; border-radius: 5px; border: 1px solid rgba(0, 0, 0, 0.14);
+  background: #fff; padding: 0 8px; font-size: 11.5px; color: #1D1D1F;
+}
+.proto-bar .pb-btn {
+  height: 26px; padding: 0 9px; border-radius: 5px;
+  border: 1px solid rgba(0, 0, 0, 0.13); background: #fff; color: #1D1D1F; font-size: 11.5px;
+}
+.proto-bar .pb-btn:hover { background: #F0F0F5; }
+.proto-bar .pb-sep { width: 1px; height: 18px; background: rgba(0,0,0,0.12); }
+.proto-bar .pb-hint { margin-left: auto; color: #666672; font-size: 11px; }
+
+.stage { padding: 16px; display: flex; justify-content: center; }
+.app-window {
+  width: 100%; max-width: 1440px; min-height: 860px;
+  background: var(--window); color: var(--text);
+  border-radius: 12px; overflow: hidden;
+  box-shadow: 0 0 0 1px rgba(0,0,0,0.10), 0 24px 60px rgba(0,0,0,0.16);
+  display: flex; flex-direction: column;
+}
+.titlebar {
+  height: 28px; flex-shrink: 0;
+  background: #F6F6F8;
+  border-bottom: 1px solid rgba(0,0,0,0.08);
+  display: flex; align-items: center; padding: 0 14px; position: relative;
+}
+[data-theme="dark"] .titlebar { background: #232325; border-bottom-color: rgba(255,255,255,0.07); }
+.traffic-lights { display: flex; gap: 8px; }
+.tl { width: 12px; height: 12px; border-radius: 50%; box-shadow: inset 0 0 0 0.5px rgba(0,0,0,0.14); }
+.tl.r { background: #FF5F57; } .tl.y { background: #FEBC2E; } .tl.g { background: #28C840; }
+.titlebar .win-name {
+  position: absolute; left: 50%; transform: translateX(-50%);
+  font-size: 12px; font-weight: 600; color: var(--text-2);
+  display: flex; align-items: center; gap: 10px;
+}
+.win-sidebar-toggle {
+  border: none; background: transparent; color: var(--text-2);
+  width: 24px; height: 20px; border-radius: 4px; display: inline-flex; align-items: center; justify-content: center;
+}
+.win-sidebar-toggle:hover { background: var(--fill-hover); }
+.titlebar .win-right { margin-left: auto; font-size: 11px; color: var(--text-3); }
+
+.shell { flex: 1; display: flex; min-height: 0; }
+
+.sidebar {
+  width: 236px; flex-shrink: 0;
+  background: var(--sidebar);
+  border-right: 1px solid var(--sep);
+  display: flex; flex-direction: column;
+}
+.sb-header {
+  height: 56px; padding: 12px 20px;
+  display: flex; align-items: center; gap: 12px;
+  border-bottom: 1px solid var(--sep); flex-shrink: 0;
+}
+.app-icon {
+  width: 32px; height: 32px; border-radius: 8px; flex-shrink: 0;
+  background: linear-gradient(145deg, #ECE6F7, #CFC0EB);
+  box-shadow: inset 0 0 0 1px rgba(101,66,138,0.18), 0 1px 3px rgba(101,66,138,0.16);
+  display: flex; align-items: center; justify-content: center;
+  color: #65428A; font-weight: 800; font-size: 14px;
+}
+.sb-title { font-size: 13px; font-weight: 700; line-height: 1.2; }
+.sb-ver { font-size: 11px; color: var(--text-2); font-variant-numeric: tabular-nums; margin-top: 2px; }
+.sb-nav { flex: 1; overflow-y: auto; padding: 0 20px 8px; }
+.sb-group { font-size: 11px; font-weight: 600; color: var(--text-2); padding: 12px 8px 4px; }
+.sb-item {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  padding: 8px 8px; margin: 1px 0;
+  border: none; border-radius: var(--r-control);
+  background: transparent; color: var(--text);
+  font-size: 12px; font-weight: 500; text-align: left;
+  transition: background-color 0.12s ease-out;
+}
+.sb-item svg { width: 20px; height: 20px; flex-shrink: 0; color: var(--text-2); }
+.sb-item:hover { background: var(--fill-hover); }
+.sb-item.selected { background: var(--accent-soft); color: var(--accent-strong); font-weight: 600; }
+.sb-item.selected svg { color: var(--accent-strong); }
+.sb-footer { border-top: 1px solid var(--sep); padding: 12px 20px 16px; background: var(--sidebar); }
+.sb-toggle-row {
+  display: flex; align-items: center; gap: 8px;
+  padding: 5px 8px; font-size: 12px; font-weight: 500;
+}
+.sb-toggle-row svg { width: 20px; height: 20px; color: var(--text-2); }
+.sb-toggle-row svg.on-proxy { color: var(--ok); }
+.sb-toggle-row svg.on-tun { color: var(--accent); }
+.sb-kernel-row {
+  display: flex; align-items: center; gap: 8px;
+  padding: 5px 8px; font-size: 12px; color: var(--text-2);
+}
+.sb-kernel-row .mono { margin-left: auto; color: var(--text); font-size: 11px; }
+.status-dot { width: 6px; height: 6px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+.status-dot.ok { background: var(--ok); } .status-dot.warn { background: var(--warn); }
+.status-dot.error { background: var(--error); } .status-dot.off { background: var(--text-3); }
+
+.switch {
+  width: 32px; height: 18px; border-radius: 999px; border: none; padding: 0;
+  background: rgba(120, 120, 128, 0.28); position: relative; flex-shrink: 0;
+  transition: background-color 0.18s ease-in-out;
+}
+.switch::after {
+  content: ""; position: absolute; top: 2px; left: 2px;
+  width: 14px; height: 14px; border-radius: 50%; background: #fff;
+  box-shadow: 0 0.5px 2px rgba(0,0,0,0.22);
+  transition: transform 0.18s ease-in-out;
+}
+.switch[aria-checked="true"] { background: var(--switch-on, var(--accent)); }
+.switch[aria-checked="true"]::after { transform: translateX(14px); }
+.switch:disabled { opacity: 0.55; }
+
+.spin {
+  display: inline-block; width: 12px; height: 12px; border-radius: 50%;
+  border: 1.6px solid currentColor; border-top-color: transparent;
+  animation: spin 0.7s linear infinite; vertical-align: -2px;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+
+.main { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--window); position: relative; }
+.page-toolbar {
+  height: 57px; box-sizing: border-box; flex-wrap: nowrap; padding: 12px 20px;
+  background: var(--chrome);
+  border-bottom: 1px solid var(--sep);
+  display: flex; align-items: center; gap: 12px; flex-shrink: 0; flex-wrap: wrap;
+}
+.pt-title { font-size: 22px; font-weight: 700; letter-spacing: -0.3px; white-space: nowrap; }
+.pt-spacer { flex: 1 1 auto; }
+.pt-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.sub-toolbar {
+  height: 49px; box-sizing: border-box; padding: 8px 20px; background: var(--window);
+  border-bottom: 1px solid var(--sep);
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+}
+.content { flex: 1; overflow-y: auto; padding: 16px 20px 20px; position: relative; }
+
+.btn {
+  height: 32px; padding: 0 12px; border-radius: var(--r-control);
+  border: 1px solid var(--control-border);
+  background: var(--surface); color: var(--text);
+  font-size: 12px; font-weight: 500; line-height: 1;
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  white-space: nowrap; transition: transform 0.12s ease-out, background-color 0.12s ease-out;
+  box-shadow: 0 0.5px 1px rgba(0,0,0,0.03);
+}
+.btn svg { width: 14px; height: 14px; flex-shrink: 0; }
+.btn:hover:not(:disabled) { background: var(--fill-hover); }
+.btn:active:not(:disabled) { transform: scale(0.98); }
+.btn:disabled { opacity: 0.45; box-shadow: none; }
+.btn.prominent { background: #65428A; border-color: #65428A; color: #FFFFFF; box-shadow: none; }
+.btn.prominent:hover:not(:disabled) { background: #553678; }
+.btn.warning { background: var(--warn-soft); border-color: rgba(230,160,0,0.4); color: var(--warn-text); }
+.btn.destructive { background: var(--error); border-color: var(--error); color: #fff; }
+.btn.destructive:hover:not(:disabled) { background: #C92D24; }
+.btn.plain { border-color: transparent; background: transparent; color: var(--accent-strong); box-shadow: none; height: 26px; padding: 0 6px; }
+.btn.plain:hover:not(:disabled) { background: var(--accent-soft); }
+.btn.sm { height: 26px; font-size: 11.5px; padding: 0 8px; }
+.btn.icon-only { width: 32px; padding: 0; }
+
+.input {
+  height: 32px; border-radius: var(--r-control);
+  border: 1px solid var(--control-border);
+  background: var(--control); color: var(--text);
+  font-size: 12px; padding: 0 9px; outline: none; width: 100%;
+}
+.input:focus { border-color: var(--accent); box-shadow: 0 0 0 2.5px var(--accent-soft); }
+.input:disabled { opacity: 0.45; }
+.search {
+  height: 32px; border-radius: var(--r-control); border: 1px solid var(--control-border);
+  background: var(--control); display: inline-flex; align-items: center; gap: 6px;
+  padding: 0 8px; min-width: 0;
+}
+.search svg { width: 14px; height: 14px; color: var(--text-2); flex-shrink: 0; }
+.search input { border: none; background: transparent; outline: none; width: 100%; font-size: 12px; }
+.search input::placeholder { color: var(--text-3); }
+.search:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2.5px var(--accent-soft); }
+.picker-select {
+  appearance: none; -webkit-appearance: none; height: 32px; border-radius: var(--r-control);
+  border: 1px solid var(--control-border);
+  background-color: var(--control); color: var(--text);
+  font-size: 12px; padding: 0 26px 0 9px; cursor: pointer;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='12' viewBox='0 0 10 12' fill='none' stroke='%23777' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 4.5L5 2l2.5 2.5M2.5 7.5L5 10l2.5-2.5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 8px center;
+}
+.picker-select:disabled { opacity: 0.45; cursor: not-allowed; }
+
+.seg {
+  height: 32px; padding: 2px; border-radius: var(--r-control);
+  background: var(--control); border: 1px solid var(--control-border);
+  display: inline-flex; align-items: stretch; gap: 0;
+}
+.seg button {
+  border: none; background: transparent; border-radius: 4px;
+  padding: 0 11px; font-size: 12px; font-weight: 500; color: var(--text);
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  white-space: nowrap;
+}
+.seg button svg { width: 14px; height: 14px; }
+.seg button:hover { background: var(--fill-faint); }
+.seg button.on { background: #65428A; color: #FFFFFF; font-weight: 500; }
+
+.badge {
+  display: inline-flex; align-items: center; gap: 4px;
+  height: 20px; padding: 0 7px; border-radius: 999px;
+  font-size: 11px; font-weight: 500; white-space: nowrap;
+  background: var(--track); color: var(--text-2);
+}
+.badge.accent { background: var(--accent-soft); color: var(--accent-strong); }
+.badge.ok { background: var(--ok-soft); color: var(--ok-text); }
+.badge.warn { background: var(--warn-soft); color: var(--warn-text); }
+.badge.error { background: var(--error-soft); color: var(--error-text); }
+.badge.info { background: var(--info-soft); color: var(--info-text); }
+.badge.square { border-radius: 4px; height: 19px; }
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-card);
+  box-shadow: var(--shadow-card);
+  padding: 12px 16px 16px;
+  min-width: 0; display: flex; flex-direction: column;
+}
+.card-hd { display: flex; align-items: center; gap: 7px; margin-bottom: 10px; min-height: 20px; }
+.card-hd svg { width: 14px; height: 14px; color: var(--text-2); flex-shrink: 0; }
+.card-title { font-size: 13px; font-weight: 600; color: var(--text); }
+.card-hd .hd-right { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+.inset {
+  background: var(--inset);
+  border: 1px solid var(--border);
+  border-radius: var(--r-control);
+  padding: 10px 12px;
+}
+
+.grid { display: grid; gap: 16px; }
+.g-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.g-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.g-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.g-3-1 { grid-template-columns: minmax(0, 2.4fr) minmax(220px, 1fr); }
+.mb-16 { margin-bottom: 16px; }
+
+.stat-card { padding: 14px 16px; justify-content: center; }
+.stat-top { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-2); }
+.stat-top svg { width: 16px; height: 16px; }
+.stat-val { font-family: var(--font-rounded); font-size: 24px; font-weight: 700; margin-top: 4px; letter-spacing: -0.3px; font-variant-numeric: tabular-nums; }
+
+.rank-row { display: flex; align-items: center; gap: 10px; padding: 6px 0; font-size: 12px; }
+.rank-row .rk-idx { width: 18px; color: var(--text-3); font-size: 11px; font-variant-numeric: tabular-nums; }
+.rank-row .rk-name { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rank-row .rk-val { font-variant-numeric: tabular-nums; font-weight: 600; white-space: nowrap; }
+.bar-track { height: 4px; background: var(--track); border-radius: 3px; overflow: hidden; }
+.bar-fill { height: 100%; border-radius: 3px; }
+
+.tbl-wrap {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--r-card); box-shadow: var(--shadow-card);
+  overflow: hidden;
+}
+.tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
+.tbl th {
+  text-align: left; font-weight: 500; font-size: 11.5px; color: var(--text-2);
+  background: var(--inset); border-bottom: 1px solid var(--sep);
+  padding: 8px 12px; white-space: nowrap;
+}
+.tbl td { padding: 9px 12px; border-bottom: 1px solid var(--sep); vertical-align: middle; }
+.tbl tbody tr:last-child td { border-bottom: none; }
+.tbl tbody tr:hover td { background: var(--fill-faint); }
+.tbl tr.selected-row td { background: var(--accent-soft); }
+
+.empty-state {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  padding: 36px 20px; text-align: center; color: var(--text-2); min-height: 160px; gap: 8px;
+}
+.empty-state svg { width: 30px; height: 30px; color: var(--text-3); margin-bottom: 2px; }
+.empty-title { font-size: 13px; font-weight: 600; color: var(--text); }
+.empty-desc { font-size: 12px; color: var(--text-2); max-width: 380px; line-height: 1.5; }
+.banner {
+  border-radius: var(--r-control); padding: 10px 14px;
+  display: flex; align-items: flex-start; gap: 10px; font-size: 12px; line-height: 1.5;
+}
+.banner svg { width: 16px; height: 16px; flex-shrink: 0; margin-top: 1px; }
+.banner.error { background: var(--error-soft); color: var(--error-text); border: 1px solid rgba(224,53,43,0.22); }
+.banner.warn { background: var(--warn-soft); color: var(--warn-text); border: 1px solid rgba(230,160,0,0.25); }
+.banner.info { background: var(--info-soft); color: var(--info-text); border: 1px solid rgba(0,122,255,0.22); }
+.skel { background: var(--inset); border-radius: 5px; position: relative; overflow: hidden; min-height: 12px; }
+.skel::after {
+  content: ""; position: absolute; inset: 0;
+  background: linear-gradient(90deg, transparent, rgba(128,128,128,0.12), transparent);
+  animation: skel 1.4s infinite;
+}
+@keyframes skel { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+
+.group-hd {
+  width: 100%; display: flex; align-items: center; gap: 10px; padding: 10px 14px;
+  cursor: pointer; user-select: none; border: none; background: transparent; text-align: left; font-size: 12px; color: var(--text);
+}
+.group-hd:hover { background: var(--fill-faint); }
+.proxy-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(206px, 1fr)); gap: 10px; padding: 0 12px 12px; }
+.proxy-grid.list-mode { grid-template-columns: 1fr; gap: 6px; }
+.proxy-card {
+  border: 1px solid var(--border); border-radius: var(--r-control);
+  background: var(--inset); padding: 10px 11px; text-align: left; cursor: pointer;
+  transition: border-color 0.12s, background-color 0.12s; position: relative;
+  display: flex; flex-direction: column; gap: 7px; min-height: 84px; color: var(--text);
+}
+.proxy-grid.list-mode .proxy-card { flex-direction: row; align-items: center; min-height: 0; padding: 9px 12px; }
+.proxy-grid.list-mode .pc-name { flex: 1; padding-right: 0; }
+.proxy-grid.list-mode .pc-meta { margin-top: 0; gap: 12px; }
+.proxy-card:hover { border-color: var(--control-border); }
+.proxy-card.active { background: var(--accent-soft); border: 1.5px solid var(--accent); padding: 9.5px 10.5px; }
+.proxy-grid.list-mode .proxy-card.active { padding: 8.5px 11.5px; }
+.pc-name { font-weight: 600; font-size: 12.5px; line-height: 1.35; padding-right: 22px; word-break: break-all; }
+.pc-meta { display: flex; align-items: center; justify-content: space-between; margin-top: auto; gap: 8px; }
+.pc-delay { font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.star-btn { position: absolute; top: 8px; right: 8px; border: none; background: transparent; padding: 2px; color: var(--text-3); z-index: 2; }
+.proxy-grid.list-mode .star-btn { position: static; }
+.star-btn svg { width: 14px; height: 14px; }
+.star-btn.fav { color: var(--warn); }
+
+.topo-box { background: var(--inset); border: 1px solid var(--border); border-radius: var(--r-control); overflow: hidden; }
+.acc-row { border-radius: var(--r-control); margin-bottom: 8px; overflow: hidden; background: var(--inset); border: 1px solid var(--border); }
+.acc-hd {
+  width: 100%; border: none; background: transparent; text-align: left;
+  padding: 10px 12px; display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text);
+}
+.acc-hd:hover { background: var(--fill-faint); }
+.acc-body { padding: 8px 12px 11px; border-top: 1px dashed var(--sep); font-size: 11.5px; }
+
+.form-row {
+  display: flex; align-items: center; gap: 16px;
+  padding: 10px 0; border-bottom: 1px solid var(--sep); min-height: 48px;
+}
+.form-row:last-child { border-bottom: none; }
+.form-label { flex: 1; min-width: 0; font-size: 12px; }
+.form-label .sub { font-size: 11px; color: var(--text-2); margin-top: 2px; line-height: 1.45; }
+.form-ctrl { width: 210px; flex-shrink: 0; display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+.form-ctrl .input, .form-ctrl .picker-select { width: 170px; }
+
+.modal-backdrop {
+  position: fixed; inset: 0; z-index: 500;
+  background: rgba(0, 0, 0, 0.26);
+  backdrop-filter: blur(2px);
+  display: flex; align-items: center; justify-content: center; padding: 24px;
+}
+.sheet {
+  width: 520px; max-width: 100%; max-height: calc(100vh - 60px); overflow-y: auto;
+  background: var(--surface); color: var(--text);
+  border-radius: var(--r-panel); box-shadow: var(--shadow-sheet);
+  border: 1px solid var(--border);
+}
+.sheet.wide { width: 580px; }
+.sheet.sm { width: 440px; }
+.sheet-hd { padding: 18px 20px 12px; display: flex; align-items: center; gap: 10px; }
+.sheet-title { font-size: 17px; font-weight: 600; }
+.sheet-body { padding: 4px 20px 16px; display: flex; flex-direction: column; gap: 14px; }
+.sheet-ft {
+  padding: 12px 20px 16px; border-top: 1px solid var(--sep);
+  display: flex; align-items: center; justify-content: flex-end; gap: 8px;
+}
+.field-block { display: flex; flex-direction: column; gap: 6px; }
+.field-label { font-size: 12px; font-weight: 500; }
+.field-help { font-size: 11px; color: var(--warn-text); line-height: 1.45; }
+.field-err { min-height: 18px; font-size: 12px; color: var(--error-text); line-height: 1.45; display: flex; align-items: center; gap: 5px; }
+.err-text { color: var(--error-text); } .warn-text { color: var(--warn-text); } .ok-text { color: var(--ok-text); }
+
+.check-row {
+  display: flex; align-items: center; gap: 8px; padding: 7px 10px;
+  border-radius: 5px; font-size: 12px; cursor: pointer;
+}
+.check-row:hover { background: var(--fill-faint); }
+.check-row input[type="checkbox"] { accent-color: #65428A; width: 14px; height: 14px; margin: 0; flex-shrink: 0; }
+
+.toast-layer {
+  position: fixed; bottom: 26px; left: 50%; transform: translateX(-50%);
+  z-index: 800; pointer-events: none; display: flex; flex-direction: column; align-items: center; gap: 8px;
+}
+.toast {
+  pointer-events: auto; display: flex; align-items: center; gap: 8px;
+  padding: 10px 16px; border-radius: 999px;
+  background: var(--material); backdrop-filter: blur(20px);
+  border: 1px solid var(--border); box-shadow: 0 8px 28px rgba(0,0,0,0.14);
+  font-size: 12.5px; font-weight: 500; color: var(--text);
+  animation: toastIn 0.22s ease-out;
+}
+@keyframes toastIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+
+.cmdk { position: fixed; inset: 0; z-index: 700; background: rgba(0,0,0,0.2); display: flex; align-items: flex-start; justify-content: center; padding-top: 14vh; }
+.cmdk-panel {
+  width: 560px; max-width: 94vw; background: var(--overlay); backdrop-filter: blur(24px);
+  border-radius: var(--r-panel); border: 1px solid var(--border); box-shadow: var(--shadow-overlay); overflow: hidden;
+}
+.cmdk-item { width: 100%; display: flex; align-items: center; gap: 10px; padding: 9px 12px; border: none; background: transparent; text-align: left; font-size: 12.5px; color: var(--text); }
+.cmdk-item.active, .cmdk-item:hover { background: var(--accent-soft); color: var(--accent-strong); }
+.cmdk-item svg { width: 16px; height: 16px; color: var(--accent-strong); }
+
+.swatch-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 12px; }
+.swatch { border: 1px solid var(--border); border-radius: var(--r-control); overflow: hidden; background: var(--surface); text-align: left; padding: 0; color: var(--text); }
+.swatch-color { height: 46px; border-bottom: 1px solid var(--border); }
+.swatch-meta { padding: 7px 9px; font-size: 11px; }
+.swatch-meta code { font-family: var(--font-mono); color: var(--text-2); font-size: 10.5px; }
+.diff-line { display: grid; grid-template-columns: 110px 1fr 1fr; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--sep); font-size: 12px; align-items: center; }
+
+@media (max-width: 1120px) {
+  .g-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .g-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .g-3-1 { grid-template-columns: 1fr; }
+  .sidebar { width: 204px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* ---- Quiet Precision v3 overrides ---- */
+body { background: #E3E2DD; letter-spacing: 0.005em; }
+[data-theme="dark"] body { background: #0D0D0D; }
+.app-window { border-radius: 14px; box-shadow: 0 0 0 1px rgba(0,0,0,0.09), 0 32px 80px rgba(20, 16, 10, 0.16); }
+.titlebar { background: #F2F1ED; border-bottom-color: rgba(35,30,20,0.06); }
+[data-theme="dark"] .titlebar { background: #161616; border-bottom-color: rgba(255,255,255,0.06); }
+.sidebar { border-right-color: var(--sep); }
+.app-icon { border-radius: 9px; background: linear-gradient(145deg, #3A3530, #1F1E1C); color: #F4F3F0; font-size: 13px; letter-spacing: -0.5px; box-shadow: 0 2px 6px rgba(31,30,29,0.18); }
+.sb-header { border-bottom: none; padding-bottom: 6px; }
+.sb-group { font-size: 10.5px; font-weight: 600; color: var(--text-3); letter-spacing: 0.02em; padding: 14px 8px 4px; }
+.sb-item { border-radius: 8px; padding: 7px 9px; font-weight: 450; color: var(--text-2); }
+.sb-item svg { width: 17px; height: 17px; opacity: 0.85; }
+.sb-item.selected { background: var(--seg-selected); color: var(--text); font-weight: 600; box-shadow: 0 1px 3px rgba(20,16,10,0.06), 0 0 0 1px rgba(20,16,10,0.03); }
+.sb-item.selected svg { color: var(--accent); opacity: 1; }
+.sb-footer { background: transparent; border-top-color: var(--sep); padding-top: 10px; }
+.page-toolbar { height: 57px; flex-wrap: nowrap !important; background: var(--chrome); border-bottom-color: var(--sep); padding: 12px 24px; }
+.pt-title { font-size: 20px; font-weight: 600; letter-spacing: -0.35px; }
+.content { padding: 22px 24px 32px; }
+.card { border-radius: var(--r-card); border-color: var(--border); box-shadow: var(--shadow-card); padding: 14px 18px 18px; }
+.card-hd { margin-bottom: 12px; }
+.card-title { font-size: 12.5px; font-weight: 600; letter-spacing: -0.05px; }
+.card-hd svg { width: 14px; height: 14px; opacity: 0.75; }
+.inset { border-radius: 8px; border-color: rgba(35,30,20,0.06); }
+[data-theme="dark"] .inset { border-color: rgba(255,255,255,0.06); }
+
+.btn { border-radius: 8px; height: 31px; font-weight: 500; box-shadow: none; border-color: var(--border); background: var(--surface); }
+.btn:hover:not(:disabled) { background: var(--inset); border-color: var(--control-border); }
+.btn.prominent { background: var(--ink); border-color: var(--ink); color: var(--on-ink); box-shadow: 0 1px 2px rgba(0,0,0,0.12); }
+.btn.prominent:hover:not(:disabled) { background: var(--ink); opacity: 0.86; }
+.btn.destructive { background: transparent; color: var(--error-text); border-color: rgba(217,59,43,0.28); }
+.btn.destructive:hover:not(:disabled) { background: var(--error-soft); }
+.btn.plain { color: var(--accent-strong); }
+[data-theme="dark"] .btn.plain { color: var(--accent); }
+
+.input, .search, .picker-select { border-radius: 8px; background: var(--control); border-color: transparent; box-shadow: inset 0 1px 2px rgba(35,28,16,0.03); }
+[data-theme="dark"] .input, [data-theme="dark"] .search, [data-theme="dark"] .picker-select { border-color: rgba(255,255,255,0.05); box-shadow: none; }
+.input:focus, .search:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); background: var(--surface); }
+
+.seg { background: var(--control); border-color: transparent; border-radius: 9px; padding: 3px; height: 34px; box-shadow: inset 0 1px 2px rgba(35,28,16,0.04); }
+.seg button { border-radius: 7px; padding: 0 13px; font-weight: 500; color: var(--text-2); }
+.seg button.on { background: var(--seg-selected); color: var(--text); font-weight: 600; box-shadow: 0 1px 3px rgba(20,16,10,0.09), 0 0 0 0.5px rgba(20,16,10,0.04); }
+
+.stat-card { padding: 18px 20px; }
+.stat-top { font-size: 11.5px; font-weight: 500; letter-spacing: 0.01em; }
+.stat-val { font-family: var(--font-sans); font-size: 28px; font-weight: 600; letter-spacing: -0.8px; color: var(--text) !important; }
+.proxy-card { border-radius: 9px; background: var(--inset); border-color: transparent; }
+.proxy-card.active { background: var(--surface); border: 1.5px solid var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.proxy-card:hover { background: var(--control); }
+.tbl th { background: transparent; font-size: 11px; font-weight: 600; color: var(--text-3); letter-spacing: 0.02em; padding: 10px 14px; }
+.tbl td { padding: 11px 14px; }
+.tbl-wrap { border-radius: var(--r-card); box-shadow: var(--shadow-card); }
+.sheet { border-radius: 16px; }
+.kbd { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 19px; padding: 0 5px; border-radius: 5px; background: var(--control); border: 1px solid var(--border); font-family: var(--font-sans); font-size: 10.5px; color: var(--text-2); line-height: 1; }
+.cmd-hint-btn { height: 32px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text-2); display: inline-flex; align-items: center; gap: 10px; font-size: 11.5px; }
+.subtitle-lead { font-size: 12.5px; color: var(--text-2); margin-top: -8px; margin-bottom: 18px; max-width: 720px; line-height: 1.6; }
+.nav-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin-left: auto; }
+.settings-layout { display: grid; grid-template-columns: 208px minmax(0, 1fr); gap: 24px; align-items: start; }
+.settings-subnav { display: flex; flex-direction: column; gap: 2px; position: sticky; top: 0; }
+.settings-subnav button { text-align: left; border: none; background: transparent; padding: 8px 11px; border-radius: 7px; font-size: 12.5px; color: var(--text-2); font-weight: 500; }
+.settings-subnav button.on { background: var(--seg-selected); color: var(--text); font-weight: 600; box-shadow: 0 1px 3px rgba(20,16,10,0.06); }
+.form-row { min-height: 56px; padding: 13px 0; }
+
+.modal-backdrop .sheet-ft .btn.destructive { background: var(--error); border-color: var(--error); color: #fff; }
+.page-h-title { font-size: 14px; font-weight: 600; margin-right: 4px; white-space: nowrap; letter-spacing: -0.1px; }
+.page-toolbar { height: 57px !important; flex-wrap: nowrap !important; overflow: hidden; padding-top: 0 !important; padding-bottom: 0 !important; }
+.page-toolbar .pt-actions { flex-wrap: nowrap !important; }
+.cmd-hint-btn { white-space: nowrap !important; flex-shrink: 0 !important; }
+.page-toolbar .search { flex-shrink: 1; min-width: 120px !important; }
+.page-toolbar .picker-select { flex-shrink: 0; }
+.content { padding: 16px 20px 20px !important; }
+.sb-footer { display: flex; flex-direction: column; gap: 2px; padding-top: 12px !important; padding-bottom: 20px !important; padding-left: 20px !important; padding-right: 20px !important; }
+.sb-footer .sb-toggle-row, .sb-footer .sb-kernel-row { height: 36px; flex-shrink: 0; padding: 0 8px; margin-bottom: 0; }
+.sb-toggle-row svg, .sb-kernel-row > .status-dot { flex-shrink: 0; }
+.sb-toggle-row svg { width: 20px; height: 20px; }
+.sb-kernel-row > .status-dot { width: 20px !important; height: 20px !important; background: transparent !important; position: relative; }
+.sb-kernel-row > .status-dot::after { content: ""; position: absolute; left: 50%; top: 50%; width: 6px; height: 6px; border-radius: 50%; transform: translate(-50%, -50%); background: var(--ok); }
+[data-theme="dark"] .sb-kernel-row > .status-dot::after { background: var(--ok); }
+
+.titlebar-clean { height: 40px; flex-shrink: 0; background: var(--sidebar); border-bottom: none; display: flex; align-items: center; padding: 0 14px; gap: 16px; position: relative; }
+.titlebar-clean::after { content: ""; position: absolute; left: 236px; right: 0; top: 0; bottom: 0; background: var(--window); z-index: 0; }
+.titlebar-clean > * { position: relative; z-index: 1; }
+</style>
+</head>
+<body>
+<div class="proto-bar">
+  <span class="pb-badge"><span class="pb-dot"></span>原型预览 · Mock 数据</span>
+  <span class="pb-sep"></span>
+  <div class="pb-group">
+    <label>主题</label>
+    <select id="themeSel" onchange="setTheme(this.value)">
+      <option value="light">浅色 Light</option>
+      <option value="dark">深色 Dark</option>
+      <option value="system">跟随系统</option>
+    </select>
+  </div>
+  <div class="pb-group">
+    <label>全局数据五态</label>
+    <select id="stateSel" onchange="setDataState(this.value)">
+      <option value="normal">正常在线</option>
+      <option value="loading">加载中 Loading</option>
+      <option value="error">内核断连 Error</option>
+      <option value="empty">首次使用 Empty</option>
+    </select>
+  </div>
+  <div class="pb-group">
+    <button class="pb-btn" onclick="openRuleSheet('add')">规则编辑弹窗</button>
+    <button class="pb-btn" onclick="openSubSheet()">策略组绑定</button>
+    <button class="pb-btn" onclick="openPrivilegeModal('tun')">特权预授权</button>
+    <button class="pb-btn" onclick="openCmdK()">⌘K 命令面板</button>
+  </div>
+  <span class="pb-hint">Esc 关闭弹窗 · 数据全部来自离线 Mock</span>
+</div>
+
+<div class="stage">
+  <div class="app-window" id="appWindow">
+    <div class="titlebar-clean">
+      <div class="traffic-lights"><span class="tl r"></span><span class="tl y"></span><span class="tl g"></span></div>
+      <button class="win-sidebar-toggle" title="切换侧栏" onclick="toggleSidebar()">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9.5 4v16"/></svg>
+      </button>
+    </div>
+    <div class="shell">
+      <aside class="sidebar" id="sidebar">
+        <div class="sb-header">
+          <div class="app-icon">C</div>
+          <div><div class="sb-title">ClashHalo</div><div class="sb-ver">v1.6.2 · 162</div></div>
+        </div>
+        <nav class="sb-nav" id="sbNav"></nav>
+        <div class="sb-footer" id="sbFooter"></div>
+      </aside>
+      <main class="main">
+        <div id="pageToolbarWrap"></div>
+        <div class="content" id="pageContent"></div>
+      </main>
+    </div>
+  </div>
+</div>
+
+<div id="modalRoot"></div>
+<div id="cmdkRoot"></div>
+<div class="toast-layer" id="toastLayer"></div>
+<script>
+
+const S = (body, view='0 0 24 24') => '<svg viewBox="' + view + '" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">' + body + '</svg>';
+const ICONS = {
+  gauge: S('<circle cx="12" cy="13" r="8"/><path d="M12 13l4-4"/><path d="M4.9 6.5A8 8 0 0 1 19.1 6.5"/>'),
+  link: S('<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.5 1.5"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7L12 19"/>'),
+  docText: S('<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/>'),
+  diamond: S('<path d="M12 3l8 9-8 9-8-9z"/>'),
+  listRect: S('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 9h9M8 12h6M8 15h9"/>'),
+  cloudDl: S('<path d="M12 13v6m0 0l-3-3m3 3l3-3"/><path d="M17.5 17a4.5 4.5 0 0 0 0-9 5.5 5.5 0 0 0-10.7-1.5A4.3 4.3 0 0 0 7 15.5"/>'),
+  sliders: S('<path d="M4 7h16M4 12h16M4 17h16"/><circle cx="9" cy="7" r="2" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="2" fill="currentColor" stroke="none"/><circle cx="10" cy="17" r="2" fill="currentColor" stroke="none"/>'),
+  network: S('<circle cx="12" cy="5" r="2.2"/><circle cx="5" cy="18" r="2.2"/><circle cx="19" cy="18" r="2.2"/><path d="M12 7.2v4.3m0 0L6 15.9m6-4.4l6 4.4"/>'),
+  topo: S('<circle cx="5" cy="12" r="2.2"/><circle cx="19" cy="6" r="2.2"/><circle cx="19" cy="18" r="2.2"/><path d="M7.2 11l9.6-4.2M7.2 13l9.6 4.2"/>'),
+  gear: S('<circle cx="12" cy="12" r="3.2"/><path d="M19 12a7 7 0 0 0-.1-1.2l2-1.5-2-3.4-2.3 1a7 7 0 0 0-2-1.2L14.2 3h-4l-.4 2.7a7 7 0 0 0-2 1.2l-2.3-1-2 3.4 2 1.5a7 7 0 0 0 0 2.4l-2 1.5 2 3.4 2.3-1a7 7 0 0 0 2 1.2l.4 2.7h4l.4-2.7a7 7 0 0 0 2-1.2l2.3 1 2-3.4-2-1.5c.07-.4.1-.8.1-1.2z"/>'),
+  globe: S('<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.5 3.5 5.5 3.5 9s-1 6.5-3.5 9c-2.5-2.5-3.5-5.5-3.5-9s1-6.5 3.5-9z"/>'),
+  shield: S('<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/>'),
+  search: S('<circle cx="11" cy="11" r="7"/><path d="M16.5 16.5L21 21"/>'),
+  chart: S('<path d="M3 3v18h18"/><path d="M7 15l4-5 3 3 5-7"/>'),
+  pie: S('<path d="M21 12A9 9 0 1 1 12 3v9z"/><path d="M14 3.3A9 9 0 0 1 20.7 10H14z"/>'),
+  medal: S('<rect x="3" y="10" width="4" height="10" rx="1"/><rect x="10" y="4" width="4" height="16" rx="1"/><rect x="17" y="13" width="4" height="7" rx="1"/>'),
+  cpu: S('<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4m6-4v4M9 18v4m6-4v4M2 9h4m-4 6h4m12-6h4m-4 6h4"/>'),
+  appBox: S('<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 8h8v8H8z"/>'),
+  speedo: S('<path d="M5 18a8 8 0 1 1 14 0"/><path d="M12 14l3.5-4"/><circle cx="12" cy="14" r="1.2"/>'),
+  info: S('<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>'),
+  warn: S('<path d="M10.3 3.8L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.8a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/>'),
+  bolt: S('<path d="M13 2L4 14h7l-1 8 9-12h-7z"/>'),
+  plus: S('<path d="M12 5v14M5 12h14"/>'),
+  dl: S('<path d="M12 4v12m0 0l-4.5-4.5M12 16l4.5-4.5M4 20h16"/>'),
+  ul: S('<path d="M12 20V8m0 0L7.5 12.5M12 8l4.5 4.5M4 4h16"/>'),
+  compass: S('<circle cx="12" cy="12" r="9"/><path d="M16 8l-2.5 5.5L8 16l2.5-5.5z"/>'),
+  refresh: S('<path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/>'),
+  check: S('<path d="M5 12.5l4.5 4.5L19 7.5"/>'),
+  close: S('<path d="M6 6l12 12M18 6L6 18"/>'),
+  chevR: S('<path d="M9 5l7 7-7 7"/>'),
+  chevD: S('<path d="M5 9l7 7 7-7"/>'),
+  star: S('<path d="M12 3l2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.2l-5.6 3 1.1-6.2L3 9.6l6.2-.9z"/>'),
+  starFill: '<svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M12 3l2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.2l-5.6 3 1.1-6.2L3 9.6l6.2-.9z"/></svg>',
+  lock: S('<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>'),
+  list: S('<path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/>'),
+  grid: S('<rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/>'),
+  play: S('<path d="M7 4l13 8-13 8z"/>'),
+  pause: S('<path d="M8 5v14M16 5v14"/>'),
+  trash: S('<path d="M3 6h18M8 6V4h8v2m-9 0l1 15h8l1-15"/>'),
+  layer: S('<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5M3 17l9 5 9-5"/>')
+};
+ICONS['arrow-down-right'] = S('<path d="M7 7l10 10M17 17H8M17 17V8"/>'); ICONS['arrow-right'] = S('<path d="M5 12h14m-6-6l6 6-6 6"/>');
+const ic = (name) => ICONS[name] || ICONS.info;
+const esc = (s) => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+
+const NAV_GROUPS = [
+  { label: '监控', items: [
+    { id: 'dashboard', label: '仪表盘', icon: 'gauge' },
+    { id: 'connections', label: '连接', icon: 'link' },
+    { id: 'logs', label: '日志', icon: 'docText' }
+  ]},
+  { label: '代理', items: [
+    { id: 'proxies', label: '代理节点', icon: 'diamond' },
+    { id: 'rules', label: '规则', icon: 'listRect' },
+    { id: 'subscriptions', label: '订阅', icon: 'cloudDl' }
+  ]},
+  { label: '配置', items: [
+    { id: 'config', label: '配置', icon: 'sliders' },
+    { id: 'network', label: '网络', icon: 'network' },
+    { id: 'map', label: '网络拓扑', icon: 'topo' },
+    { id: 'general', label: '设置', icon: 'gear' }
+  ]}
+];
+
+const MOCK = {
+  proxy: true, tun: false, gateway: false, proxyBusy: false, tunBusy: false,
+  activeProfile: 'p1',
+  profiles: [
+    { id: 'p1', name: '家宽日常 · 自动分流', source: 'remote', active: true, groups: 12, nodes: 68, updated: '今天 08:12', url: 'https://sub.example.com/api?token=<token>', note: '主力配置，TUN 关闭，规则集每日自动更新' },
+    { id: 'p2', name: '公司内网 · 专线共存', source: 'remote', active: false, groups: 8, nodes: 34, updated: '昨天 19:40', url: 'https://corp.example.com/conf', note: '包含内网网段排除与 Tailscale 共存规则' },
+    { id: 'p3', name: '本地手写规则草稿', source: 'local', active: false, needsApply: true, groups: 4, nodes: 9, updated: '刚刚修改', url: '', note: '本地编辑未应用 —— 点击「应用此配置」生效' }
+  ],
+  profilesDrift: false,
+  groups: [
+    { id: 'select', name: '节点选择', type: 'Selector', now: '香港 03 · IPLC', nodes: [
+      { name: '香港 01 · BGP', type: 'Trojan', delay: 28 },
+      { name: '香港 03 · IPLC', type: 'Trojan', delay: 22 },
+      { name: '香港 07 · 家宽', type: 'VLESS', delay: 41 },
+      { name: '台湾 02 · HiNet', type: 'Shadowsocks', delay: 48 },
+      { name: '日本 01 · 软银', type: 'Trojan', delay: 56 },
+      { name: '日本 05 · 大阪', type: 'VLESS', delay: 9999 },
+      { name: '新加坡 02 · 专线', type: 'VMess', delay: 64 },
+      { name: '美西 01 · 圣何塞', type: 'Trojan', delay: 142 }
+    ]},
+    { id: 'ai', name: 'AI 与开发', type: 'Selector', now: '美国 02 · 原生 IP', nodes: [
+      { name: '美国 01 · 原生 IP', type: 'Trojan', delay: 138 },
+      { name: '美国 02 · 原生 IP', type: 'Trojan', delay: 126 },
+      { name: '日本 01 · 软银', type: 'Trojan', delay: 56 },
+      { name: '台湾 03 · 专线', type: 'Trojan', delay: 51 }
+    ]},
+    { id: 'stream', name: '流媒体解锁', type: 'URLTest', now: '新加坡 02 · 专线', nodes: [
+      { name: '香港 03 · IPLC', type: 'Trojan', delay: 22 },
+      { name: '新加坡 02 · 专线', type: 'VMess', delay: 64 },
+      { name: '日本 05 · 大阪', type: 'VLESS', delay: 9999 }
+    ]}
+  ],
+  favorites: new Set(['香港 03 · IPLC', '日本 01 · 软银']),
+  testingNodes: false,
+  switchingNode: null,
+  closeOnSwitch: false,
+  proxiesMode: 'grid',
+  proxiesFilter: 'all',
+  proxiesSort: 'config',
+  proxiesQuery: '',
+  collapsedGroups: new Set(),
+
+  connTab: 0,
+  connQuery: '',
+  connPaused: false,
+  connSelected: null,
+  conns: [
+    { id: 1, host: 'api.openai.com:443', proc: 'Codex Helper', src: '192.0.2.18', rule: 'DomainSuffix(openai.com)', chain: '美国 02 · 原生 IP › AI 与开发', dl: '1.8 MB/s', ul: '42 KB/s', up: 84210, down: 1942000, type: 'Trojan', rulePayload: 'DOMAIN-SUFFIX,openai.com,AI 与开发' },
+    { id: 2, host: 'github.com:443', proc: 'git', src: '192.0.2.18', rule: 'DomainKeyword(github)', chain: '香港 03 · IPLC › 节点选择', dl: '640 KB/s', ul: '18 KB/s', up: 18432, down: 655360, type: 'Trojan', rulePayload: 'DOMAIN-KEYWORD,github,节点选择' },
+    { id: 3, host: 'www.bilibili.com:443', proc: 'Safari', src: '192.0.2.44', rule: 'GeoSite(CN)', chain: 'DIRECT', dl: '320 KB/s', ul: '6 KB/s', up: 6144, down: 327680, type: 'Direct', rulePayload: 'GEOSITE,CN,DIRECT' },
+    { id: 4, host: 'disk-telemetry.example.net:443', proc: 'backupd', src: '192.0.2.51', rule: 'Match', chain: '节点选择 › 香港 03', dl: '12 KB/s', ul: '2.1 MB/s', up: 2202009, down: 12288, type: 'Trojan', rulePayload: 'MATCH,节点选择' },
+    { id: 5, host: '192.0.2.1:53', proc: 'mDNSResponder', src: '192.0.2.18', rule: 'IP-CIDR(192.168.0.0/16)', chain: 'DIRECT', dl: '1 KB/s', ul: '1 KB/s', up: 1024, down: 1024, type: 'Direct', rulePayload: 'IP-CIDR,192.168.0.0/16,DIRECT' }
+  ],
+
+  logLevel: 'ALL',
+  logQuery: '',
+  logPaused: false,
+  logs: [
+    { t: '20:41:12', lv: 'INFO', msg: '[TCP] 192.0.2.18:54120 --> api.openai.com:443 match DomainSuffix(openai.com) using AI 与开发[美国 02 · 原生 IP]' },
+    { t: '20:41:12', lv: 'INFO', msg: '[TCP] 192.0.2.18:54121 --> github.com:443 match DomainKeyword(github) using 节点选择[香港 03 · IPLC]' },
+    { t: '20:41:11', lv: 'WARNING', msg: '[TUN] utun 对端 Tailscale 网段 100.64.0.0/10 已加入 route-exclude 共存表' },
+    { t: '20:41:10', lv: 'DEBUG', msg: '[DNS] cache hit api.github.com -> 20.205.243.166 (TTL 128s)' },
+    { t: '20:41:09', lv: 'INFO', msg: '[TCP] 192.0.2.44:61204 --> www.bilibili.com:443 match GeoSite(CN) using DIRECT' },
+    { t: '20:41:06', lv: 'ERROR', msg: '[Provider] 拉取订阅「旧机场备份」失败：HTTP 403 — 订阅链接已过期，请更新 URL' },
+    { t: '20:41:03', lv: 'INFO', msg: '[Inbound] mixed-port listening at 127.0.0.1:7890 (socks5 + http)' }
+  ],
+
+  rulesQuery: '',
+  ruleTypeFilter: 'ALL',
+  ruleGroupBy: false,
+  ruleSelected: 2,
+  rules: [
+    { id: 1, type: 'DOMAIN-SUFFIX', match: 'google.com', action: 'PROXY', group: '节点选择', note: '谷歌全家桶' },
+    { id: 2, type: 'DOMAIN-SUFFIX', match: 'openai.com', action: 'PROXY', group: '已删除的旧组', note: '目标组已失效演示' },
+    { id: 3, type: 'DOMAIN-KEYWORD', match: 'github', action: 'PROXY', group: '节点选择', note: '' },
+    { id: 4, type: 'DOMAIN-SUFFIX', match: 'apple.com.cn', action: 'DIRECT', group: '', note: '国内 CDN 直连' },
+    { id: 5, type: 'IP-CIDR', match: '192.168.0.0/16', action: 'DIRECT', group: '', note: '局域网直连（不可关闭）' },
+    { id: 6, type: 'PROCESS-NAME', match: 'WeChat', action: 'DIRECT', group: '', note: '微信直连' },
+    { id: 7, type: 'MATCH', match: '', action: 'PROXY', group: '节点选择', note: '兜底规则' }
+  ],
+  ruleProviders: 14,
+
+  subsAuto: 60,
+  subsUpdating: null,
+  subs: [
+    { name: '主订阅 · 月付旗舰', protocol: 'VLESS · Trojan', nodes: 68, used: '41.2 GB', total: '200 GB', expire: '2027-02-14', groups: ['节点选择', '流媒体解锁'], status: 'ok', updated: '12 分钟前' },
+    { name: 'AI 原生专线补充', protocol: 'Trojan · Hysteria2', nodes: 12, used: '6.8 GB', total: '100 GB', expire: '2027-01-03', groups: ['AI 与开发'], status: 'ok', updated: '1 小时前' },
+    { name: '备用 · 临时订阅', protocol: 'Shadowsocks', nodes: 0, used: '—', total: '—', expire: '已过期', groups: [], status: 'error', updated: '拉取失败：HTTP 403' }
+  ],
+
+  netTab: 'network',
+  netForm: { allowLan: false, ipv6: true, tcpConcurrent: true, unifiedDelay: true, stack: 'system', device: '', strictRoute: true, dnsEnable: true, enhancedMode: 'fake-ip', nameserver: 'https://223.5.5.5/dns-query, https://1.1.1.1/dns-query', sniffHTTP: true, sniffTLS: true, logLevel: 'info', kernelChannel: 'stable' },
+  kernelVersion: '1.19.34',
+  kernelBusy: false,
+
+  topoTab: 'map',
+  openAcc: { utun7: true, utun4: false, host1: false },
+
+  genTab: 'general',
+  settings: {
+    menuBarGroups: true, autoStart: false, checkUpdate: true, autoUpdateKernel: false,
+    tunAutoRoute: true, dnsHijack: true, externalController: '127.0.0.1:9092', secret: 'clashhalo',
+    webdavURL: '', webdavUser: ''
+  },
+  modified: { externalController: true }
+};
+// Fix store key for settings page separate keys
+const STORE_KEY = 'settings';
+Object.defineProperty(MOCK, STORE_KEY, { value: { menuBarGroups: true, autoStart: false, checkUpdate: true, autoUpdateKernel: false } });
+MOCK.gen = { menuBarGroups: true, autoStart: false, checkUpdate: true, autoUpdateKernel: false, webdavURL: 'https://dav.example.com/ClashHalo', modified: { externalController: true } };
+
+const state = { route: 'dashboard', theme: 'light', dataState: 'normal', range: 'today' };
+
+function sw(key, onColor, onChangeExpr, disabled, label) {
+  return '<button class="switch" role="switch" aria-checked="' + (onColor !== undefined ? '' : '') + '" style="--switch-on:' + onColor + '" ' +
+    'data-checked="' + '' + '" aria-label="' + esc(label || key) + '" ' +
+    (disabled ? 'disabled ' : '') +
+    'onclick="' + onChangeExpr + '"></button>';
+}
+function toggleBtn(checked, onColorVar, onclick, disabled, label) {
+  return '<button type="button" class="switch" role="switch" aria-checked="' + (checked ? 'true' : 'false') + '" style="--switch-on:' + onColorVar + '" ' +
+    (disabled ? 'disabled ' : '') + 'aria-label="' + esc(label) + '" onclick="' + onclick + '"></button>';
+}
+function delayBadge(d) {
+  if (d >= 9999) return '<span class="badge error">超时</span>';
+  const cls = d < 100 ? 'ok' : (d < 250 ? 'warn' : 'error');
+  return '<span class="pc-delay ' + (d < 100 ? 'ok-text' : d < 250 ? 'warn-text' : 'err-text') + '">' + d + ' ms</span>';
+}
+function loadingBlock(height = 200) {
+  return '<div class="card"><div style="display:flex;flex-direction:column;gap:12px;padding:6px 0">' +
+    '<div style="display:flex;align-items:center;gap:8px" class="muted"><span class="spin"></span>正在从内核加载数据…</div>' +
+    '<div class="skel" style="height:34px;width:100%"></div>' +
+    '<div class="skel" style="height:56px;width:92%"></div>' +
+    '<div class="skel" style="height:56px;width:100%"></div>' +
+    '</div></div>';
+}
+function errorBanner(extra = '') {
+  return '<div class="banner error mb-16" role="alert">' + ic('warn') +
+    '<div style="flex:1"><div style="font-weight:600">无法连接 mihomo 内核（127.0.0.1:9092）</div>' +
+    '<div style="margin-top:2px">实时连接数、速率与节点延迟已暂停更新，当前显示的是 20:39:52 的最后快照。历史统计不受影响。</div></div>' +
+    '<button class="btn sm" onclick="reconnectDemo()">重试连接</button></div>';
+}
+function emptyPage(icon, title, desc, ctaLabel, ctaExpr) {
+  return '<div class="card"><div class="empty-state">' + ic(icon) +
+    '<div class="empty-title">' + esc(title) + '</div>' +
+    '<div class="empty-desc">' + esc(desc) + '</div>' +
+    (ctaLabel ? '<div style="margin-top:8px"><button class="btn prominent" onclick="' + ctaExpr + '">' + esc(ctaLabel) + '</button></div>' : '') +
+    '</div></div>';
+}
+
+let toastTimer = null;
+function showToast(text, kind = 'ok') {
+  const layer = document.getElementById('toastLayer');
+  const color = kind === 'ok' ? 'var(--ok)' : kind === 'warn' ? 'var(--warn)' : kind === 'error' ? 'var(--error)' : 'var(--info)';
+  layer.innerHTML = '<div class="toast"><span class="status-dot" style="background:' + color + ';width:7px;height:7px"></span><span>' + esc(text) + '</span></div>';
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { layer.innerHTML = ''; }, 2600);
+}
+
+function setTheme(mode) {
+  state.theme = mode;
+  document.getElementById('themeSel').value = mode;
+  const apply = () => document.documentElement.dataset.theme = (mode === 'dark' || (mode === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)) ? 'dark' : 'light';
+  apply();
+}
+window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if (state.theme === 'system') setTheme('system'); });
+
+function setDataState(s) {
+  state.dataState = s;
+  document.getElementById('stateSel').value = s;
+  render();
+}
+function reconnectDemo() {
+  setDataState('loading');
+  setTimeout(() => { setDataState('normal'); showToast('已重新连接内核 v1.19.34', 'ok'); }, 900);
+}
+function toggleSidebar() {
+  const sb = document.getElementById('sidebar');
+  sb.style.display = sb.style.display === 'none' ? 'flex' : 'none';
+}
+
+function navigate(route) {
+  state.route = route;
+  render();
+}
+function setPageToolbar(html) { document.getElementById('pageToolbarWrap').innerHTML = html; }
+function setPageContent(html) { document.getElementById('pageContent').innerHTML = html; }
+function toolbarWrap(inner, sub = '') {
+  // Every page toolbar carries a quiet command palette trigger on the far right when there's room
+  var titles = { proxies: '代理节点', rules: '规则', subscriptions: '订阅', config: '配置档案', connections: '连接', logs: '实时日志' };
+  if (state.route && titles[state.route] && inner.indexOf('pt-title') === -1) { inner = '<span class="page-h-title">' + titles[state.route] + '</span>' + inner; }
+  var hasSpacer = inner.indexOf('pt-spacer') !== -1;
+  var cmdBtn = '<button class="cmd-hint-btn" onclick="openCmdK()" title="打开命令面板 (⌘K)"><span>搜索 / 跳转</span><span class="kbd">⌘K</span></button>';
+  if (hasSpacer) inner = inner.replace('<div class="pt-spacer"></div>', '<div class="pt-spacer"></div>' + cmdBtn);
+  else inner += '<div class="pt-spacer"></div>' + cmdBtn;
+  setPageToolbar('<div class="page-toolbar">' + inner + '</div>' + sub);
+}
+function segControl(id, opts, current, onFn) {
+  return '<div class="seg" role="tablist" id="' + id + '">' + opts.map(o => {
+    const v = Array.isArray(o) ? o[0] : o;
+    const lbl = Array.isArray(o) ? o[1] : o;
+    return '<button type="button" role="tab" aria-selected="' + (current === v) + '" class="' + (current === v ? 'on' : '') + '" onclick="' + onFn + '(\'' + v + '\')">' + lbl + '</button>';
+  }).join('') + '</div>';
+}
+function searchInput(value, placeholder, oninputFn, width = 190) {
+  return '<div class="search" style="width:' + width + 'px">' + ic('search') +
+    '<input type="search" value="' + esc(value) + '" placeholder="' + esc(placeholder) + '" aria-label="' + esc(placeholder) + '" oninput="' + oninputFn + '"></div>';
+}
+function cardHd(icon, title, right = '') {
+  return '<div class="card-hd">' + ic(icon) + '<span class="card-title">' + esc(title) + '</span><div class="hd-right">' + right + '</div></div>';
+}
+
+// ==================== Sidebar & Render ====================
+function renderSidebar() {
+  document.getElementById('sbNav').innerHTML = NAV_GROUPS.map(g =>
+    '<div class="sb-group">' + g.label + '</div>' +
+    g.items.map(it => '<button type="button" class="sb-item' + (state.route === it.id ? ' selected' : '') + '" onclick="navigate(\'' + it.id + '\')">' +
+      ic(it.icon) + '<span>' + it.label + '</span></button>').join('')
+  ).join('') + '<div class="sb-group" style="padding-top:16px;border-top:1px solid var(--sep);margin-top:10px">设计规范</div>' +
+  '<button type="button" class="sb-item' + (state.route === 'design' ? ' selected' : '') + '" onclick="navigate(\'design\')">' + ic('layer') + '<span>DS v3 设计规范</span></button>';
+
+  const m = MOCK;
+  document.getElementById('sbFooter').innerHTML =
+    '<div class="sb-toggle-row"><span class="' + (m.proxy ? 'ok-text' : '') + '" style="display:inline-flex">' + ic('globe') + '</span><span>Proxy</span>' +
+      '<span style="flex:1"></span>' + (m.proxyBusy ? '<span class="spin muted"></span>' : '') +
+      toggleBtn(m.proxy, 'var(--ok)', 'toggleProxySwitch()', m.proxyBusy, '系统代理') + '</div>' +
+    '<div class="sb-toggle-row"><span class="' + (m.tun ? '' : '') + '" style="display:inline-flex;color:' + (m.tun ? 'var(--accent)' : 'var(--text-2)') + '">' + ic('shield') + '</span><span>TUN</span>' +
+      '<span style="flex:1"></span>' + (m.tunBusy ? '<span class="spin muted"></span>' : '') +
+      toggleBtn(m.tun, 'var(--accent)', 'toggleTunSwitch()', m.tunBusy, 'TUN 模式') + '</div>' +
+    '<div class="sb-kernel-row"><span class="status-dot ' + (state.dataState === 'error' ? 'error' : 'ok') + '"></span><span>内核</span><span class="mono">' +
+      (state.dataState === 'error' ? '未连接' : 'v' + MOCK.kernelVersion) + '</span></div>';
+}
+
+function toggleProxySwitch() {
+  if (MOCK.proxyBusy) return;
+  MOCK.proxyBusy = true; renderSidebar();
+  if (!MOCK.proxy) {
+    if (!MOCK.proxy) setTimeout(() => {}, 0);
+    showToast('正在开启系统代理…', 'info');
+  }
+  setTimeout(() => {
+    MOCK.proxyBusy = false;
+    MOCK.proxy = !MOCK.proxy;
+    renderSidebar(); render();
+    showToast(MOCK.proxy ? '系统代理已开启（127.0.0.1:7890）' : '系统代理已关闭，网络已直连', MOCK.proxy ? 'ok' : 'info');
+  }, 1100);
+}
+function toggleTunSwitch() {
+  if (MOCK.tunBusy) return;
+  if (!MOCK.tun) { openPrivilegeModal('tun'); return; }
+  MOCK.tunBusy = true; renderSidebar();
+  setTimeout(() => { MOCK.tunBusy = false; MOCK.tun = false; renderSidebar(); render(); showToast('TUN 模式已关闭，DNS 已还原', 'info'); }, 1200);
+}
+
+function render() {
+  renderSidebar();
+  closeOverlaysIfRoute();
+  const pages = {
+    dashboard: renderDashboard, connections: renderConnections, logs: renderLogs,
+    proxies: renderProxies, rules: renderRules, subscriptions: renderSubscriptions,
+    config: renderConfig, network: renderNetwork, map: renderMap,
+    general: renderGeneral, design: renderDesign
+  };
+  (pages[state.route] || renderDashboard)();
+}
+let lastRenderedRoute = state.route;
+function closeOverlaysIfRoute() {
+  if (lastRenderedRoute !== state.route) {
+    document.getElementById('modalRoot').innerHTML = '';
+    document.getElementById('cmdkRoot').innerHTML = '';
+    lastRenderedRoute = state.route;
+  }
+}
+
+// ==================== 1. Dashboard ====================
+function chartSVG() {
+  const down = [12,18,24,20,31,42,38,55,64,59,72,88,76,95,112,104,92,120,138,130,118,142,156,149,164,172,158,180,192,185,196,210,204,218,226,214,232,240];
+  const up = [6,9,8,12,15,11,18,14,22,19,17,24,21,28,25,30,26,32,38,34,31,40,36,42,45,41,50,46,52,58,53,61,57,64,68,62,72,78];
+  const pts = (arr) => arr.map((v, i) => (i * (760 / (arr.length - 1))).toFixed(1) + ',' + (150 - (v / 260) * 136).toFixed(1)).join(' ');
+  const area = pts(down) + ' 760,154 0,154';
+  return '<svg viewBox="0 0 760 165" width="100%" height="164" style="display:block;overflow:visible">' +
+    '<defs><linearGradient id="dlGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#16B372" stop-opacity="0.22"/><stop offset="100%" stop-color="#16B372" stop-opacity="0.01"/></linearGradient></defs>' +
+    [30, 65, 100, 135].map(y => '<line x1="0" y1="' + y + '" x2="760" y2="' + y + '" stroke="rgba(128,128,128,0.14)" stroke-dasharray="2 4"/>').join('') +
+    '<polygon points="' + area + '" fill="url(#dlGrad)"/>' +
+    '<polyline points="' + pts(down) + '" fill="none" stroke="#16B372" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>' +
+    '<polyline points="' + pts(up) + '" fill="none" stroke="#E04545" stroke-width="1.6" stroke-dasharray="4 3" stroke-linejoin="round"/>' +
+    '</svg>';
+}
+function donutSVG() {
+  const r = 50, c = 2 * Math.PI * r;
+  const seg = (pct, offset, color) => '<circle cx="70" cy="70" r="' + r + '" fill="none" stroke="' + color + '" stroke-width="15" stroke-dasharray="' + (c * pct).toFixed(1) + ' ' + c.toFixed(1) + '" stroke-dashoffset="' + (-offset).toFixed(1) + '"/>';
+  return '<svg width="124" height="124" viewBox="0 0 140 140">' +
+    '<circle cx="70" cy="70" r="' + r + '" fill="none" stroke="var(--track)" stroke-width="15"/>' +
+    seg(0.82, 0, '#16B372') + seg(0.18, c * 0.82 + 2, '#8E8E93') +
+    '<text x="70" y="65" text-anchor="middle" font-size="11" fill="var(--text-2)">今日总计</text>' +
+    '<text x="70" y="83" text-anchor="middle" font-size="14" font-weight="700" fill="var(--text)">1.24 GB</text></svg>';
+}
+
+function renderDashboard() {
+  const ds = state.dataState;
+  toolbarWrap(
+    '<span class="pt-title">晚上好，放松心情</span>' +
+    '<div class="pt-spacer"></div><div class="pt-actions">' +
+    '<button class="btn" onclick="showToast(\'内嵌面板将使用系统浏览器打开（原型未跳转）\',\'info\')">' + ic('compass') + '面板</button>' +
+    segControl('dashRange', [['today','今日'],['month','本月']], state.range, 'setDashRange') +
+    '</div>'
+  );
+  if (ds === 'loading') { setPageContent(loadingBlock()); return; }
+  const banner = ds === 'error' ? errorBanner() : '';
+  const emptyNote = ds === 'empty' ? '<div class="banner info mb-16">' + ic('info') + '<div style="flex:1"><b>当前还没有流量记录。</b>开启系统代理后，此处会显示实时速率与域名分布。也可以先浏览示例排版。</div></div>' : '';
+  const ranks = [
+    ['api.openai.com', '412 MB'], ['github.com', '286 MB'], ['itunes.apple.com', '194 MB'], ['dl.google.com', '121 MB'], ['registry.npmjs.org', '98 MB']
+  ];
+  const hosts = [
+    ['香港 03 · IPLC', '48.2%'], ['美国 02 · 原生 IP', '27.6%'], ['日本 01 · 软银', '14.1%'], ['新加坡 02 · 专线', '10.1%']
+  ];
+  const rules = [['GeoSite(CN) → DIRECT', '1,204 次'], ['DomainSuffix(openai.com)', '342 次'], ['DomainKeyword(github)', '198 次'], ['GeoIP(CN)', '112 次']];
+  const heatVals = [2,4,3,1,0,0,0,2,18,32,45,60,52,78,95,84,64,120,180,210,164,140,96,48];
+  const maxH = Math.max(...heatVals);
+  const heat = heatVals.map((v, h) => {
+    const inten = v > 0 ? (0.14 + 0.78 * (v / maxH)) : 0;
+    const bg = v > 0 ? 'background:rgba(22,179,114,' + inten.toFixed(2) + ')' : 'background:var(--track)';
+    const fg = inten > 0.55 ? '#fff' : 'var(--text-2)';
+    const cur = h === 20 ? 'box-shadow:0 0 0 1.5px #65428A;' : '';
+    return '<div title="' + h + ':00 · ' + v + ' MB" style="height:24px;border-radius:3px;display:flex;align-items:center;justify-content:center;font-size:11px;color:' + fg + ';' + bg + ';' + cur + '">' + String(h).padStart(2,'0') + '</div>';
+  }).join('');
+
+  setPageContent(banner + emptyNote +
+    '<div class="grid g-4 mb-16">' +
+      '<div class="card stat-card"><div class="stat-top">' + ic('dl') + '总下载</div><div class="stat-val" style="color:var(--download-text)">' + (ds === 'empty' ? '0 B' : '1.24 GB') + '</div></div>' +
+      '<div class="card stat-card"><div class="stat-top"><span style="color:var(--upload)">' + ic('ul') + '</span>总上传</div><div class="stat-val" style="color:var(--upload-text)">' + (ds === 'empty' ? '0 B' : '218 MB') + '</div></div>' +
+      '<div class="card stat-card"><div class="stat-top"><span style="color:var(--info)">' + ic('link') + '</span>当前连接数</div><div class="stat-val">' + (ds === 'empty' ? '0' : '48') + '</div></div>' +
+      '<div class="card stat-card"><div class="stat-top"><span style="color:var(--warn)">' + ic('compass') + '</span>活跃域名</div><div class="stat-val">' + (ds === 'empty' ? '0' : '312') + '</div></div>' +
+    '</div>' +
+    '<div class="grid g-3-1 mb-16">' +
+      '<div class="card" style="min-height:256px">' +
+        cardHd('chart', '流量趋势', '<span class="muted num" style="font-size:11.5px">↓ <b class="ok-text">4.82 MB/s</b> &nbsp;↑ <b class="err-text">620 KB/s</b> &nbsp;·&nbsp; 更新间隔 2s</span>') +
+        chartSVG() +
+        '<div style="display:flex;justify-content:space-between;font-size:11px;color:var(--text-3);margin-top:4px" class="num"><span>1 分钟前</span><span>现在</span></div>' +
+      '</div>' +
+      '<div class="card">' + cardHd('cpu', '内存占用') +
+        '<div class="inset" style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px"><span class="muted">内核 RSS</span><span style="font-size:18px;font-weight:700" class="num">286 MB</span></div>' +
+        '<div class="inset" style="display:flex;justify-content:space-between;align-items:baseline"><span class="muted">应用 RSS</span><span style="font-size:18px;font-weight:700" class="num">148 MB</span></div>' +
+        '<div class="muted" style="font-size:11px;margin-top:10px;line-height:1.5">看门狗阈值：260 MB 观察 · 380 MB 回收空闲连接</div>' +
+      '</div>' +
+    '</div>' +
+    '<div class="grid g-2 mb-16">' +
+      '<div class="card">' + cardHd('pie', '流量分布') +
+        '<div style="display:flex;align-items:center;gap:24px;flex-wrap:wrap">' + donutSVG() +
+        '<div style="flex:1;min-width:180px">' +
+          [['直连', '18% · 223 MB', '#007AFF'], ['代理', '82% · 1.01 GB', '#16B372'], ['拦截', '0.2% · 1.8 MB', '#E04545'], ['未归属', '0% · 0 B', '#8E8E93']].map(r =>
+            '<div class="rank-row"><span style="width:8px;height:8px;border-radius:50%;background:' + r[2] + '"></span><span style="flex:1;color:var(--text-2)">' + r[0] + '</span><span class="rk-val num">' + r[1] + '</span></div>'
+          ).join('') +
+        '</div></div>' +
+      '</div>' +
+      '<div class="card">' + cardHd('medal', '策略组排名 · 当前活跃连接', '<button class="btn plain" onclick="navigate(\'connections\')">查看连接</button>') +
+        '<div class="rank-row" style="flex-direction:column;align-items:stretch;gap:5px;padding:3px 0"><div style="display:flex;justify-content:space-between"><span>节点选择</span><b class="num">4.1 MB/s</b></div><div class="bar-track"><div class="bar-fill" style="width:78%;background:#16B372"></div></div></div>' +
+        '<div class="rank-row" style="flex-direction:column;align-items:stretch;gap:5px;padding:5px 0"><div style="display:flex;justify-content:space-between"><span>AI 与开发</span><b class="num">1.2 MB/s</b></div><div class="bar-track"><div class="bar-fill" style="width:32%;background:#007AFF"></div></div></div>' +
+        '<div class="rank-row" style="flex-direction:column;align-items:stretch;gap:5px;padding:5px 0"><div style="display:flex;justify-content:space-between"><span>DIRECT</span><b class="num">0.3 MB/s</b></div><div class="bar-track"><div class="bar-fill" style="width:12%;background:#8E8E93"></div></div></div>' +
+      '</div>' +
+    '</div>' +
+    '<div class="grid g-3">' +
+      '<div class="card">' + cardHd('list', '高频规则') + rules.map((r,i) => '<div class="rank-row"><span class="rk-idx">' + (i+1) + '</span><span class="rk-name">' + r[0] + '</span><span class="rk-val num">' + r[1] + '</span></div>').join('') + '</div>' +
+      '<div class="card">' + cardHd('globe', '热门域名') + ranks.map((r,i) => '<div class="rank-row"><span class="rk-idx">' + (i+1) + '</span><span class="rk-name mono">' + r[0] + '</span><span class="rk-val num">' + r[1] + '</span></div>').join('') + '</div>' +
+      '<div class="card">' + cardHd('speedo', '节点延迟分布') +
+        [['<50ms', 4, 'var(--download)'], ['50–99ms', 3, '#007AFF'], ['100–249ms', 2, 'var(--warn)'], ['≥250ms / 超时', 2, 'var(--error)']].map(r =>
+          '<div style="display:grid;grid-template-columns:82px 1fr 24px;gap:8px;align-items:center;padding:7px 0;font-size:11.5px"><span class="muted">' + r[0] + '</span><div class="bar-track"><div class="bar-fill" style="width:' + (r[1]*11) + '%;background:' + r[2] + '"></div></div><b class="num">' + r[1] + '</b></div>'
+        ).join('') +
+      '</div>' +
+      '<div class="card" style="grid-column: span 2">' + cardHd('medal', '24 小时下载分布', '<span class="muted" style="font-size:11px">描边为当前小时 · 峰值 210 MB</span>') +
+        '<div style="display:grid;grid-template-columns:repeat(12,1fr);gap:5px">' + heat + '</div>' +
+      '</div>' +
+      '<div class="card">' + cardHd('diamond', '热门节点') + hosts.map(r => '<div class="rank-row"><span class="rk-name">' + r[0] + '</span><span class="rk-val num">' + r[1] + '</span></div>').join('') + '</div>' +
+    '</div>'
+  );
+}
+function setDashRange(r) { state.range = r; renderDashboard(); }
+
+
+
+
+// ==================== 2. Proxies ====================
+function renderProxies() {
+  const ds = state.dataState;
+  toolbarWrap(
+    searchInput(MOCK.proxiesQuery, '搜索节点或策略组', 'onProxiesQuery(this.value)', 150) +
+    '<select class="picker-select" aria-label="节点过滤" onchange="MOCK.proxiesFilter=this.value;renderProxies()">' +
+      [['all','全部'],['available','可用'],['lowLatency','低延迟'],['timeout','超时'],['favorites','收藏']].map(o => '<option value="' + o[0] + '" ' + (MOCK.proxiesFilter===o[0]?'selected':'') + '>' + o[1] + '</option>').join('') +
+    '</select>' +
+    '<select class="picker-select" aria-label="排序方式" onchange="MOCK.proxiesSort=this.value;renderProxies()">' +
+      [['config','配置顺序'],['delay','延迟'],['name','名称']].map(o => '<option value="' + o[0] + '" ' + (MOCK.proxiesSort===o[0]?'selected':'') + '>' + o[1] + '</option>').join('') +
+    '</select>' +
+    segControl('pxMode', [['list', ic('list')],['grid', ic('grid')]], MOCK.proxiesMode, 'setProxiesMode') +
+    '<button class="btn" onclick="toggleCollapseAll()">' + (MOCK.collapsedGroups.size ? '展开' : '折叠') + '</button>' +
+    '<div class="pt-spacer"></div>' +
+    '<div class="pt-actions">' +
+    '<button class="btn ' + (MOCK.closeOnSwitch ? 'accent' : '') + '" style="' + (MOCK.closeOnSwitch ? 'border-color:var(--accent-border);background:var(--accent-soft);color:var(--accent-strong)' : '') + '" onclick="toggleCloseOnSwitch()" title="切换节点时自动断开现有连接">' + ic('bolt') + '断连</button>' +
+    '<button class="btn prominent" onclick="testAllDelays()" ' + (MOCK.testingNodes ? 'disabled' : '') + '>' + (MOCK.testingNodes ? '<span class="spin"></span>测速中…' : ic('bolt') + '全部测速') + '</button>' +
+    '<button class="btn" onclick="selectFastest()" ' + (MOCK.testingNodes ? 'disabled' : '') + '>一键选最快</button>' +
+    '</div>'
+  );
+  if (ds === 'loading') { setPageContent(loadingBlock()); return; }
+  if (ds === 'empty') { setPageContent(emptyPage('diamond', '还没有可用节点', '导入订阅并应用配置后，策略组与节点会显示在这里。也可以手动添加单个节点。', '去导入配置', "navigate('config')")); return; }
+  const banner = ds === 'error' ? errorBanner() : '';
+  const q = MOCK.proxiesQuery.trim().toLowerCase();
+  const html = MOCK.groups.map(g => {
+    let nodes = g.nodes.filter(n => {
+      if (q && !(n.name.toLowerCase().includes(q) || g.name.toLowerCase().includes(q))) return false;
+      if (MOCK.proxiesFilter === 'available' && n.delay >= 9999) return false;
+      if (MOCK.proxiesFilter === 'lowLatency' && (n.delay >= 100 || n.delay >= 9999)) return false;
+      if (MOCK.proxiesFilter === 'timeout' && n.delay < 9999) return false;
+      if (MOCK.proxiesFilter === 'favorites' && !MOCK.favorites.has(n.name)) return false;
+      return true;
+    });
+    if (MOCK.proxiesSort === 'delay') nodes = [...nodes].sort((a,b) => a.delay - b.delay);
+    if (MOCK.proxiesSort === 'name') nodes = [...nodes].sort((a,b) => a.name.localeCompare(b.name, 'zh'));
+    if (!nodes.length) return '';
+    const collapsed = MOCK.collapsedGroups.has(g.id) && !q;
+    const isUrlTest = g.type === 'URLTest';
+    return '<div class="card mb-16" style="padding:0;overflow:hidden">' +
+      '<button class="group-hd" onclick="toggleGroupCollapse(\'' + g.id + '\')">' +
+        '<span style="color:var(--text-2);width:16px;display:inline-flex">' + (collapsed ? ic('chevR') : ic('chevD')) + '</span>' +
+        '<span style="font-weight:600;font-size:13px">' + esc(g.name) + '</span>' +
+        '<span class="badge ' + (isUrlTest ? 'info' : '') + '">' + (isUrlTest ? '自动测速' : '手动选择') + '</span>' +
+        '<span class="muted" style="font-size:11.5px">当前：<b style="color:var(--text)">' + esc(g.now) + '</b></span>' +
+        '<span style="flex:1"></span><span class="muted num" style="font-size:11.5px">' + nodes.length + ' 个节点</span>' +
+      '</button>' +
+      (collapsed ? '' : '<div class="proxy-grid ' + (MOCK.proxiesMode === 'list' ? 'list-mode' : '') + '">' +
+        nodes.map(n => {
+          const active = g.now === n.name || (g.id !== 'select' && n.name === g.now);
+          const isSw = MOCK.switchingNode === g.id + '|' + n.name;
+          const fav = MOCK.favorites.has(n.name);
+          const dis = ds === 'error' || (isUrlTest && !active);
+          return '<div class="proxy-card' + (active ? ' active' : '') + '" style="' + (dis && !active ? 'cursor:default' : '') + '" ' +
+            'onclick="' + (active ? '' : 'chooseProxy(\'' + esc(g.id) + '\',\'' + esc(n.name) + '\')') + '">' +
+            '<button class="star-btn' + (fav ? ' fav' : '') + '" aria-label="收藏节点" onclick="event.stopPropagation();toggleFav(\'' + esc(n.name) + '\')">' + (fav ? ic('starFill') : ic('star')) + '</button>' +
+            '<div class="pc-name">' + esc(n.name) + '</div>' +
+            '<div class="pc-meta">' +
+              '<span class="muted mono" style="font-size:11px">' + esc(n.type) + '</span>' +
+              (isSw ? '<span class="ok-text" style="display:inline-flex;align-items:center;gap:5px;font-size:11.5px"><span class="spin"></span>连接中</span>' : delayBadge(n.delay)) +
+            '</div>' +
+            (active ? '<div class="accent-tag" style="position:absolute;bottom:' + (MOCK.proxiesMode==='list'?'9px':'48px') + ';left:' + (MOCK.proxiesMode==='list'?'170px':'10px') + '"></div>' : '') +
+          '</div>';
+        }).join('') + '</div>') +
+    '</div>';
+  }).join('');
+
+  const curGroup = MOCK.groups[0];
+  const curNode = curGroup.nodes.find(n => n.name === curGroup.now);
+  setPageContent(banner +
+    '<div class="card mb-16" style="padding:12px 16px;flex-direction:row;align-items:center;gap:16px;flex-wrap:wrap">' +
+      '<div><div class="muted" style="font-size:11px">当前主出口</div><div style="font-size:14px;font-weight:700;margin-top:2px">' + esc(curGroup.now) + '</div></div>' +
+      '<div class="inset" style="padding:6px 10px">' + delayBadge(curNode ? curNode.delay : 22) + '</div>' +
+      '<span class="muted" style="font-size:11.5px">混合端口 <span class="mono">127.0.0.1:7890</span> · 模式：' + ({rule:'规则（Rule）',global:'全局（Global）· 全部走 GLOBAL 组',direct:'直连（Direct）· 绕过所有代理'}[MOCK.globalMode || 'rule']) + '</span>' +
+      (MOCK.closeOnSwitch ? '<span class="badge warn">切换节点将断开现有连接</span>' : '') +
+      '<div style="margin-left:auto;display:flex;align-items:center;gap:8px"><span class="muted" style="font-size:11.5px">代理模式</span>' +
+      segControl('pxGlobalMode', [['rule','规则'],['global','全局'],['direct','直连']], MOCK.globalMode || 'rule', "setGlobalMode") + '</div>' +
+    '</div>' +
+    (html || '<div class="card"><div class="empty-state"><div class="empty-title">没有符合筛选条件的节点</div><div class="empty-desc">试试清空搜索词或把过滤器切回「全部」。</div><button class="btn sm" style="margin-top:6px" onclick="resetProxyFilters()">重置筛选</button></div></div>')
+  );
+}
+function setProxiesMode(m) { MOCK.proxiesMode = m; renderProxies(); }
+function onProxiesQuery(v) { MOCK.proxiesQuery = v; renderProxiesKeepFocus(); }
+function renderProxiesKeepFocus() {
+  const inp = document.activeElement;
+  const pos = inp && inp.selectionStart ? inp.selectionStart : null;
+  renderProxies();
+  const next = document.querySelector('.search input');
+  if (next) { next.focus(); if (pos !== null) try { next.setSelectionRange(pos, pos); } catch(e){} }
+}
+function toggleCollapseAll() {
+  if (MOCK.collapsedGroups.size) MOCK.collapsedGroups.clear();
+  else MOCK.groups.forEach(g => MOCK.collapsedGroups.add(g.id));
+  renderProxies();
+}
+function toggleGroupCollapse(id) {
+  if (MOCK.collapsedGroups.has(id)) MOCK.collapsedGroups.delete(id); else MOCK.collapsedGroups.add(id);
+  renderProxies();
+}
+function toggleFav(name) {
+  if (MOCK.favorites.has(name)) MOCK.favorites.delete(name); else MOCK.favorites.add(name);
+  renderProxies();
+}
+function toggleCloseOnSwitch() { MOCK.closeOnSwitch = !MOCK.closeOnSwitch; renderProxies(); showToast(MOCK.closeOnSwitch ? '已开启切换断连：切换节点会重连现有会话' : '断连', 'info'); }
+function setGlobalMode(m) {
+  MOCK.globalMode = m;
+  renderProxies();
+  const label = { rule: '规则（Rule）', global: '全局（Global）', direct: '直连（Direct）' }[m];
+  showToast('代理模式已切换为 ' + label, m === 'global' ? 'warn' : 'ok');
+}
+function resetProxyFilters() { MOCK.proxiesFilter = 'all'; MOCK.proxiesQuery = ''; renderProxies(); }
+function chooseProxy(gid, name) {
+  if (state.dataState === 'error') { showToast('内核未连接，无法切换节点', 'error'); return; }
+  const g = MOCK.groups.find(x => x.id === gid);
+  if (!g || g.type === 'URLTest' || MOCK.switchingNode) return;
+  MOCK.switchingNode = gid + '|' + name;
+  renderProxies();
+  setTimeout(() => {
+    MOCK.switchingNode = null;
+    g.now = name;
+    renderProxies(); renderSidebar();
+    showToast('已切换至 ' + name + (MOCK.closeOnSwitch ? '（已重连旧会话）' : ''), 'ok');
+  }, 950);
+}
+function testAllDelays() {
+  if (MOCK.testingNodes) return;
+  MOCK.testingNodes = true;
+  MOCK.groups.forEach(g => g.nodes.forEach(n => n.delay = 9999));
+  renderProxies();
+  showToast('正在对全部节点发起延迟测试…', 'info');
+  setTimeout(() => {
+    MOCK.groups.forEach((g, gi) => g.nodes.forEach((n, ni) => {
+      const base = [24, 52, 135, 310][(gi + ni) % 4];
+      n.delay = base + ((ni * 17) % 28);
+    }));
+    MOCK.testingNodes = false;
+    renderProxies();
+    showToast('测速完成：可用节点 14 / 15，1 个超时已标红', 'ok');
+  }, 1400);
+}
+function selectFastest() {
+  const g = MOCK.groups[0];
+  const best = g.nodes.reduce((a,b) => b.delay < a.delay ? b : a, g.nodes[0]);
+  chooseProxy(g.id, best.name);
+}
+
+
+// ==================== 3. Connections (Full 3 tabs + filter bar + aggregate) ====================
+MOCK.closedConns = [
+  { id: 101, host: 'push.apple.com:443', proc: 'apsd', chain: 'DIRECT', dl: '2 KB/s', ul: '1 KB/s', rule: 'GeoSite(Apple)', dur: '18 分钟', reason: '对端正常关闭 (FIN)' },
+  { id: 102, host: 'api.github.com:443', proc: 'gh', chain: '香港 03 · IPLC', dl: '84 KB/s', ul: '12 KB/s', rule: 'DomainKeyword(github)', dur: '4.2 秒', reason: '用户主动断开' },
+  { id: 103, host: 'telemetry.example.io:443', proc: 'node', chain: '节点选择', dl: '0 KB/s', ul: '4 KB/s', rule: 'Match', dur: '1.1 秒', reason: '连接超时重置 (RST)' }
+];
+MOCK.connClosedReason = '';
+function renderConnections() {
+  const ds = state.dataState;
+  toolbarWrap(
+    segControl('connTab', [['0','连接中'],['1','已关闭'],['2','聚合']], String(MOCK.connTab), 'setConnTab') +
+    searchInput(MOCK.connQuery, '搜索域名 / IP / 进程 / 规则', 'onConnQuery(this.value)', 190) +
+    '<select class="picker-select" aria-label="协议筛选" onchange="MOCK.connProto=this.value;renderConnections()"><option value="ALL">全部协议</option><option value="TCP" ' + (MOCK.connProto==='TCP'?'selected':'') + '>TCP</option><option value="UDP" ' + (MOCK.connProto==='UDP'?'selected':'') + '>UDP</option></select>' +
+    '<div class="pt-spacer"></div>' +
+    '<div class="pt-actions">' +
+      '<span class="muted num" style="font-size:11.5px">' + (ds === 'empty' ? 0 : MOCK.conns.length) + '</span>' +
+      '<button class="btn" onclick="MOCK.connPaused=!MOCK.connPaused;renderConnections()">' + ic(MOCK.connPaused ? 'play' : 'pause') + (MOCK.connPaused ? '继续' : '暂停') + '</button>' +
+      '<button class="btn" onclick="openConnFilterPopover(this)">筛选</button>' +
+    '</div>'
+  );
+  if (ds === 'loading') { setPageContent(loadingBlock()); return; }
+  if (ds === 'empty') { setPageContent(emptyPage('link', '当前没有活跃连接', '开启系统代理或 TUN 后，经过内核的每一条会话都会实时出现在这里。', '去仪表盘查看状态', "navigate('dashboard')")); return; }
+  const q = MOCK.connQuery.trim().toLowerCase();
+  const banner = ds === 'error' ? errorBanner() : (MOCK.connPaused ? '<div class="banner info mb-16">' + ic('pause') + '<span style="flex:1">列表已冻结。点击「继续刷新」恢复显示最新连接。</span></div>' : '');
+
+  if (MOCK.connTab === 1) {
+    const rows = MOCK.closedConns.filter(c => !q || (c.host + c.proc + c.reason).toLowerCase().includes(q));
+    setPageContent(banner + '<div class="muted mb-16" style="font-size:11.5px">已关闭连接保留最近 200 条，便于排查「为什么刚才断线 / 谁连了奇怪地址」。</div><div class="tbl-wrap"><table class="tbl"><thead><tr><th>目标</th><th>进程</th><th>出口链路</th><th>存活时长</th><th>关闭原因</th><th style="text-align:right">下载 / 上传</th></tr></thead><tbody>' +
+      (rows.length ? rows.map(c => '<tr><td class="mono" style="font-weight:600">' + esc(c.host) + '</td><td>' + esc(c.proc) + '</td><td>' + esc(c.chain) + '</td><td class="num muted">' + c.dur + '</td><td><span class="badge">' + esc(c.reason) + '</span></td><td class="num" style="text-align:right"><span class="ok-text">↓ ' + c.dl + '</span> &nbsp; <span class="err-text">↑ ' + c.ul + '</span></td></tr>').join('') : '<tr><td colspan="6"><div class="empty-state"><div class="empty-title">没有匹配的已关闭连接</div></div></td></tr>') +
+    '</tbody></table></div>');
+    return;
+  }
+
+  if (MOCK.connTab === 2) {
+    const groups = [
+      { domain: 'api.openai.com', count: 12, dl: '1.8 MB/s', chain: '美国 02 · 原生 IP › AI 与开发', sample: 'api.openai.com:443 · gpt-4o / chat/completions' },
+      { domain: 'github.com', count: 6, dl: '640 KB/s', chain: '香港 03 · IPLC › 节点选择', sample: 'github.com:443 · 443 直连会话' },
+      { domain: 'icloud.com', count: 9, dl: '92 KB/s', chain: 'DIRECT', sample: '*.icloud.com · Apple 系统同步' }
+    ].filter(g => !q || g.domain.includes(q));
+    MOCK.openAgg = MOCK.openAgg || { 'api.openai.com': true };
+    setPageContent(banner +
+      '<div class="muted mb-16" style="font-size:11.5px">按目标域名聚合：同一服务建立的几十条并行会话折叠成一行，展开查看单条链路与速率。</div>' +
+      groups.map(g => {
+        const open = !!MOCK.openAgg[g.domain];
+        return '<div class="acc-row"><button class="acc-hd" onclick="MOCK.openAgg[\'' + g.domain + '\']=!' + open + ';renderConnections()">' +
+          '<span style="color:var(--text-2);width:14px">' + (open ? ic('chevD') : ic('chevR')) + '</span>' +
+          '<span class="mono" style="font-weight:600">' + esc(g.domain) + '</span>' +
+          '<span class="badge accent">' + g.count + ' 条连接</span>' +
+          '<span class="muted" style="font-size:11.5px">' + esc(g.chain) + '</span>' +
+          '<span style="margin-left:auto" class="num ok-text">' + g.dl + '</span>' +
+        '</button>' + (open ? '<div class="acc-body"><div style="display:flex;justify-content:space-between;align-items:center;padding:4px 0"><span class="mono">' + esc(g.sample) + '</span><div><button class="btn sm" onclick="openRuleSheet(\'add\');ruleDraft.match=\'' + g.domain + '\';renderRuleSheet()">+ 分流规则</button> <button class="btn sm" style="color:var(--error-text)" onclick="showToast(\'已断开该域名的全部 ' + g.count + ' 条连接\',\'info\')">断开整组</button></div></div></div>' : '') + '</div>';
+      }).join('') + '<div style="height:12px"></div>'
+    );
+    return;
+  }
+
+  const rows = MOCK.conns.filter(c => !q || (c.host + c.proc + c.rule + c.chain).toLowerCase().includes(q));
+  const sel = MOCK.conns.find(c => c.id === MOCK.connSelected);
+  const tableBody = rows.length ? rows.map(c =>
+    '<tr class="' + (MOCK.connSelected === c.id ? 'selected-row' : '') + '" onclick="MOCK.connSelected=' + c.id + ';renderConnections()">' +
+      '<td class="mono" style="font-weight:600">' + esc(c.host) + '</td>' +
+      '<td>' + esc(c.proc) + '</td>' +
+      '<td><span class="badge ' + (c.type === 'Direct' ? '' : 'accent') + '">' + esc(c.chain.split(' › ')[0]) + '</span></td>' +
+      '<td class="mono muted" style="font-size:11px">' + esc(c.rule.split('(')[0]) + '</td>' +
+      '<td class="num ok-text" style="text-align:right">' + esc(c.dl) + '</td>' +
+      '<td class="num err-text" style="text-align:right">' + esc(c.ul) + '</td>' +
+      '<td style="white-space:nowrap"><button class="btn plain" onclick="event.stopPropagation();openRuleFromConn(' + c.id + ')">+ 规则</button><button class="btn plain" style="color:var(--error-text)" onclick="event.stopPropagation();closeConn(' + c.id + ')">断开</button></td>' +
+    '</tr>'
+  ).join('') : '<tr><td colspan="7"><div class="empty-state"><div class="empty-title">没有匹配的连接</div><button class="btn sm" style="margin-top:6px" onclick="MOCK.connQuery=\'\';renderConnections()">清除搜索</button></div></td></tr>';
+
+  setPageContent(banner +
+    (sel ? '<div class="inset mb-16" style="display:flex;align-items:center;gap:14px;flex-wrap:wrap"><span style="font-weight:600">已选中 <span class="mono">' + esc(sel.host) + '</span></span><span class="muted mono">' + esc(sel.rulePayload) + '</span><button class="btn sm prominent" onclick="openRuleFromConn(' + sel.id + ')">为此目标添加规则</button><button class="btn sm" style="margin-left:auto" onclick="MOCK.connSelected=null;renderConnections()">取消选择</button></div>' : '') +
+    '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>目标</th><th>进程</th><th>链路</th><th>命中规则</th><th style="text-align:right">↓ 下载</th><th style="text-align:right">↑ 上传</th><th>操作</th></tr></thead><tbody>' + tableBody + '</tbody></table></div>'
+  );
+}
+
+function openConnFilterPopover(btn) {
+  // Use standard inset sheet modal for advanced filters so layout never shifts toolbar height
+  document.getElementById('modalRoot').innerHTML =
+    '<div class="modal-backdrop" onclick="if(event.target===this)closeModal()"><div class="sheet sm">' +
+      '<div class="sheet-hd"><span class="sheet-title">连接高级筛选</span></div>' +
+      '<div class="sheet-body">' +
+        [['来源', ['全部','本机','局域网','外部']], ['类别', ['全部','直连','代理','拦截']], ['策略组', ['全部','节点选择','AI 与开发','DIRECT']], ['进程', ['全部','Codex Helper','Safari','git']]].map(row =>
+          '<div style="display:grid;grid-template-columns:72px 1fr;align-items:center;gap:10px"><span class="muted">' + row[0] + '</span><select class="picker-select" onchange="MOCK.connFilterCount=(MOCK.connFilterCount||0)+(this.selectedIndex>0?1:0);this.dataset.counted=this.selectedIndex>0?1:0;">' + row[1].map(o => '<option>' + o + '</option>').join('') + '</select></div>'
+        ).join('') +
+      '</div>' +
+      '<div class="sheet-ft"><button class="btn" onclick="closeModal()">重置</button><button class="btn prominent" onclick="closeModal();showToast(\'高级筛选已应用\',\'ok\')">应用筛选</button></div>' +
+    '</div></div>';
+}
+
+function setConnTab(t) { MOCK.connTab = Number(t); renderConnections(); }
+function onConnQuery(v) {
+  MOCK.connQuery = v; renderConnections();
+  const n = document.querySelector('.search input');
+  if (n) n.focus();
+}
+function closeConn(id) {
+  MOCK.conns = MOCK.conns.filter(c => c.id !== id);
+  if (MOCK.connSelected === id) MOCK.connSelected = null;
+  renderConnections();
+  showToast('连接已断开（内核将按规则重新建连）', 'info');
+}
+
+// ==================== 4. Logs ====================
+function renderLogs() {
+  const ds = state.dataState;
+  toolbarWrap(
+    segControl('logLv', [['ALL','全部'],['INFO','INFO'],['WARNING','WARNING'],['ERROR','ERROR'],['DEBUG','DEBUG']], MOCK.logLevel, 'setLogLevel') +
+    searchInput(MOCK.logQuery, '过滤日志内容…', 'onLogQuery(this.value)', 170) +
+    '<div class="pt-spacer"></div>' +
+    '<div class="pt-actions">' +
+      '<button class="btn" onclick="MOCK.logPaused=!MOCK.logPaused;renderLogs()">' + ic(MOCK.logPaused ? 'play' : 'pause') + (MOCK.logPaused ? '继续' : '暂停') + '</button>' +
+      '<button class="btn" onclick="showToast(\'已复制当前筛选后的 5 行日志到剪贴板（原型模拟）\',\'ok\')">复制</button>' +
+      '<button class="btn" onclick="MOCK.wrapLogs=!MOCK.wrapLogs;renderLogs()">' + (MOCK.wrapLogs ? '不换行' : '换行') + '</button>' +
+      '<button class="btn" onclick="showToast(\'已导出日志到 ~/Downloads/clashhalo-logs.txt（原型模拟）\',\'ok\')">导出</button>' +
+    '</div>'
+  );
+  if (ds === 'loading') { setPageContent(loadingBlock()); return; }
+  const lvColor = { INFO: 'var(--text-2)', WARNING: 'var(--warn-text)', ERROR: 'var(--error-text)', DEBUG: 'var(--info-text)' };
+  const lvBg = { INFO: 'var(--track)', WARNING: 'var(--warn-soft)', ERROR: 'var(--error-soft)', DEBUG: 'var(--info-soft)' };
+  const q = MOCK.logQuery.toLowerCase();
+  const logs = MOCK.logs.filter(l => (MOCK.logLevel === 'ALL' || l.lv === MOCK.logLevel) && (!q || l.msg.toLowerCase().includes(q)));
+  setPageContent(
+    '<div class="muted mb-16" style="font-size:11.5px;display:flex;justify-content:space-between"><span>级别过滤只影响当前页面显示，不会修改内核 <code class="mono">log-level</code>。</span><span>' + logs.length + ' / ' + MOCK.logs.length + ' 行</span></div>' +
+    (ds === 'error' ? '<div class="banner error mb-16">' + ic('warn') + '<div style="flex:1"><b>日志流 WebSocket 已断开。</b>正在后台指数退避重连（5s → 10s → 60s 封顶），恢复后自动重建订阅，无需手动刷新。</div></div>' : '') +
+    '<div class="tbl-wrap" style="font-family:var(--font-mono);font-size:11.5px;overflow-x:' + (MOCK.wrapLogs ? 'hidden' : 'auto') + '">' +
+      '<div style="padding:8px 12px;background:var(--inset);border-bottom:1px solid var(--sep);color:var(--text-2);display:grid;grid-template-columns:78px 78px 1fr"><span>时间</span><span>级别</span><span>消息</span></div>' +
+      (logs.length ? logs.map(l =>
+        '<div style="padding:8px 12px;border-bottom:1px solid var(--sep);display:grid;grid-template-columns:78px 78px 1fr;gap:4px;align-items:start;line-height:1.55">' +
+          '<span class="muted">' + l.t + '</span>' +
+          '<span><span class="badge square" style="background:' + lvBg[l.lv] + ';color:' + lvColor[l.lv] + ';font-family:var(--font-sans);font-weight:600">' + l.lv + '</span></span>' +
+          '<span style="' + (MOCK.wrapLogs ? 'word-break:break-all' : 'white-space:nowrap') + ';color:' + (l.lv==='ERROR'?'var(--error-text)':'var(--text)') + '">' + esc(l.msg) + '</span>' +
+        '</div>'
+      ).join('') : '<div class="empty-state"><div class="empty-title">没有匹配的日志</div><div class="empty-desc">调整级别分段或清空搜索框。</div></div>') +
+    '</div>'
+  );
+}
+function setLogLevel(v) { MOCK.logLevel = v; renderLogs(); }
+function onLogQuery(v) { MOCK.logQuery = v; renderLogs(); }
+
+// ==================== 5. Rules ====================
+function renderRules() {
+  const ds = state.dataState;
+  toolbarWrap(
+    searchInput(MOCK.rulesQuery, '搜索规则内容 / 策略', 'onRuleQuery(this.value)', 190) +
+    '<select class="picker-select" aria-label="规则类型过滤" onchange="MOCK.ruleTypeFilter=this.value;renderRules()">' +
+      [['ALL','全部类型'],['DOMAIN-SUFFIX','DOMAIN-SUFFIX'],['DOMAIN-KEYWORD','DOMAIN-KEYWORD'],['IP-CIDR','IP-CIDR'],['PROCESS-NAME','PROCESS-NAME'],['MATCH','MATCH']].map(o => '<option value="' + o[0] + '" ' + (MOCK.ruleTypeFilter===o[0]?'selected':'') + '>' + o[1] + '</option>').join('') +
+    '</select>' +
+    '<select class="picker-select" aria-label="动作筛选" style="width:124px" onchange="MOCK.ruleActionFilter=this.value;renderRules()"><option value="ALL">全部动作</option><option value="PROXY">PROXY</option><option value="DIRECT">DIRECT</option><option value="REJECT">REJECT</option></select>' +
+    '<button class="btn" onclick="MOCK.ruleGroupBy=!MOCK.ruleGroupBy;renderRules()">' + (MOCK.ruleGroupBy ? '平铺' : '分组') + '</button>' +
+    '<div class="pt-spacer"></div>' +
+    '<div class="pt-actions">' +
+      '<button class="btn" onclick="showToast(\'规则集已重新加载（内核 PUT /configs 已确认）\',\'ok\')">重载规则集</button>' +
+      '<button class="btn prominent" onclick="openRuleSheet(\'add\')" ' + (ds==='empty'?'disabled':'') + '>' + ic('plus') + '添加规则</button>' +
+    '</div>'
+  );
+  if (ds === 'loading') { setPageContent(loadingBlock()); return; }
+  if (ds === 'empty') { setPageContent(emptyPage('listRect', '配置中还没有自定义规则', '你可以添加第一条分流规则；内置 DIRECT / REJECT / 内置规则集照常工作。', '添加第一条规则', "openRuleSheet('add')")); return; }
+  const q = MOCK.rulesQuery.toLowerCase();
+  const rows = MOCK.rules.filter(r => (MOCK.ruleTypeFilter === 'ALL' || r.type === MOCK.ruleTypeFilter) && (!MOCK.ruleActionFilter || MOCK.ruleActionFilter === 'ALL' || (MOCK.ruleActionFilter === 'PROXY' ? r.action === 'PROXY' : r.action === MOCK.ruleActionFilter)) &&
+    (!q || (r.match + r.group + r.type + r.note).toLowerCase().includes(q)));
+  const targetGroups = ['节点选择', 'AI 与开发', '流媒体解锁', 'DIRECT', 'REJECT'];
+  const rowHtml = (r, idx) => {
+    const invalid = r.action === 'PROXY' && r.group && !targetGroups.includes(r.group);
+    return '<tr class="' + (MOCK.ruleSelected === r.id ? 'selected-row' : '') + '" onclick="MOCK.ruleSelected=' + r.id + ';renderRules()">' +
+      '<td class="mono" style="font-weight:600;font-size:11px">' + esc(r.type) + '</td>' +
+      '<td class="mono">' + (r.match ? esc(r.match) : '<span class="muted">—（兜底匹配）</span>') + '</td>' +
+      '<td><span class="badge ' + (r.action === 'PROXY' ? 'accent' : r.action === 'DIRECT' ? 'ok' : 'error') + '">' + esc(r.action === 'PROXY' ? (r.group || 'PROXY') : r.action) + '</span>' +
+        (invalid ? '<div class="warn-text" style="font-size:11px;margin-top:3px">⚠ 目标「' + esc(r.group) + '」在当前配置里已不存在</div>' : '') + '</td>' +
+      '<td class="muted" style="font-size:11.5px">' + esc(r.note || '—') + '</td>' +
+      '<td style="white-space:nowrap">' +
+        '<button class="btn plain" onclick="event.stopPropagation();openRuleSheet(\'edit\',' + r.id + ')">编辑</button>' +
+        '<button class="btn plain" style="color:var(--error-text)" onclick="event.stopPropagation();confirmDeleteRule(' + r.id + ')">删除</button>' +
+      '</td></tr>';
+  };
+  setPageContent(
+    '<div class="banner warn mb-16">' + ic('warn') +
+      '<div style="flex:1"><b>规则 #2 指向的策略组已不存在。</b>删除目标策略组后旧规则不会自动清理，内核重载可能失败或走到错误出口。点「编辑」把目标改成现有组后再保存。</div>' +
+      '<button class="btn sm" onclick="openRuleSheet(\'edit\',2)">去修复</button>' +
+    '</div>' +
+    '<div class="muted mb-16" style="font-size:11.5px;display:flex;justify-content:space-between"><span>自定义规则 <b class="num">' + rows.length + '</b> / ' + MOCK.rules.length + ' 条 · 另含 ' + MOCK.ruleProviders + ' 个远程规则集</span><span>规则自上而下按优先级匹配</span></div>' +
+    (MOCK.ruleGroupBy ? renderRuleGroups(rows, rowHtml) : '<div class="tbl-wrap"><table class="tbl"><thead><tr><th style="width:170px">类型</th><th>匹配内容</th><th style="width:210px">动作 / 策略组</th><th style="width:180px">备注</th><th style="width:120px">操作</th></tr></thead><tbody>' +
+      (rows.length ? rows.map(rowHtml).join('') : '<tr><td colspan="5"><div class="empty-state"><div class="empty-title">没有符合筛选的规则</div><button class="btn sm" style="margin-top:6px" onclick="MOCK.rulesQuery=\'\';MOCK.ruleTypeFilter=\'ALL\';renderRules()">清空筛选</button></div></td></tr>') +
+    '</tbody></table></div>') +
+    '<div class="card" style="margin-top:16px">' + cardHd('cloudDl', '远程规则提供器（rule-providers）', '<button class="btn sm" onclick="showToast(\'已并行拉取 14 个规则集并原子更新缓存\',\'ok\')">全部更新</button>') +
+      '<div class="grid g-3">' +
+        [['ChinaMax 国内域名', 'domain · 118,420 条', '每天更新'], ['GeoIP China 直连', 'ipcidr · 8,640 条', '每天更新'], ['GlobalMedia 流媒体', 'classical · 342 条', '6 小时前']].map(p =>
+          '<div class="inset"><div style="font-weight:600">' + p[0] + '</div><div class="muted mono" style="font-size:10.5px;margin-top:3px">' + p[1] + '</div><div class="muted" style="font-size:10.5px;margin-top:5px">' + p[2] + ' · 行为良好</div></div>'
+        ).join('') +
+      '</div></div>'
+  );
+}
+
+function renderRuleGroups(rows, rowHtml) {
+  const byType = {};
+  rows.forEach(r => { (byType[r.type] = byType[r.type] || []).push(r); });
+  return Object.entries(byType).map(([type, list]) =>
+    '<div class="card mb-16" style="padding:0;overflow:hidden">' +
+      '<button class="group-hd" onclick="MOCK.collapsedRules=MOCK.collapsedRules||{};MOCK.collapsedRules[\'' + type + '\']=!MOCK.collapsedRules[\'' + type + '\'];renderRules()">' +
+        '<span style="color:var(--text-2);width:14px">' + (MOCK.collapsedRules && MOCK.collapsedRules[type] ? ic('chevR') : ic('chevD')) + '</span>' +
+        '<span class="mono" style="font-weight:600">' + esc(type) + '</span><span class="badge">' + list.length + ' 条</span>' +
+        '<span style="flex:1"></span><span class="muted" style="font-size:11px">组内顺序决定优先级</span>' +
+      '</button>' +
+      ((MOCK.collapsedRules && MOCK.collapsedRules[type]) ? '' : '<table class="tbl"><thead><tr><th style="width:170px">类型</th><th>匹配内容</th><th style="width:210px">动作 / 策略组</th><th style="width:180px">备注</th><th style="width:120px">操作</th></tr></thead><tbody>' + list.map(rowHtml).join('') + '</tbody></table>') +
+    '</div>'
+  ).join('');
+}
+
+function setRuleGroupMode(m) { MOCK.ruleGroupBy = (m === "group"); renderRules(); }
+function onRuleQuery(v) {
+  MOCK.rulesQuery = v; renderRules();
+  const n = document.querySelector('.search input');
+  if (n) { n.focus(); }
+}
+function confirmDeleteRule(id) {
+  const r = MOCK.rules.find(x => x.id === id);
+  openConfirmModal({
+    title: '删除这条分流规则？',
+    body: '即将删除 <code class="mono">' + esc(r.type + (r.match ? ', ' + r.match : '') + ' → ' + (r.action === 'PROXY' ? r.group : r.action)) + '</code>。<br>保存后将对内核热重载并立即影响后续新建连接，不可撤销。',
+    confirmLabel: '删除规则', destructive: true,
+    onConfirm: 'doDeleteRule(' + id + ')'
+  });
+}
+function doDeleteRule(id) {
+  MOCK.rules = MOCK.rules.filter(r => r.id !== id);
+  closeModal();
+  renderRules();
+  showToast('规则已删除，内核热重载成功', 'ok');
+}
+
+
+
+
+// ==================== 6. Subscriptions ====================
+function renderSubscriptions() {
+  const ds = state.dataState;
+  toolbarWrap(
+    '<select class="picker-select" aria-label="自动刷新" onchange="MOCK.subsAuto=Number(this.value);showToast(this.value==0?\'已关闭订阅自动刷新\':\'自动刷新已设为 \' + this.options[this.selectedIndex].text,\'ok\')">' +
+      [[0,'自动刷新：关闭'],[30,'每 30 分钟'],[60,'每小时'],[360,'每 6 小时']].map(o => '<option value="' + o[0] + '" ' + (MOCK.subsAuto===o[0]?'selected':'') + '>' + o[1] + '</option>').join('') +
+    '</select>' +
+    '<button class="btn" onclick="refreshAllSubNodes()" ' + (MOCK.subsUpdating ? 'disabled' : '') + '>' + (MOCK.subsUpdating ? '<span class="spin"></span>正在刷新全部…' : ic('refresh') + '刷新节点') + '</button>' +
+    '<div class="pt-spacer"></div>' +
+    '<div class="pt-actions"><button class="btn prominent" onclick="openSubEditModal(null)">' + ic('plus') + '添加订阅</button></div>'
+  );
+  if (ds === 'loading') { setPageContent(loadingBlock()); return; }
+  if (ds === 'empty') { setPageContent(emptyPage('cloudDl', '还没有添加订阅', '订阅是 provider 数据源：添加后仍需在「配置」页导入并应用配置，内核才会加载它们。', '添加第一个订阅', 'openSubEditModal(null)')); return; }
+  const cards = MOCK.subs.map(s =>
+    '<div class="card">' +
+      '<div style="display:flex;align-items:flex-start;gap:10px">' +
+        '<div style="flex:1;min-width:0"><div style="font-size:14px;font-weight:600">' + esc(s.name) + '</div><div class="muted" style="margin-top:3px;font-size:11.5px">' + esc(s.protocol) + ' · ' + s.nodes + ' 个节点</div></div>' +
+        (s.status === 'error' ? '<span class="badge error">拉取失败</span>' : '<span class="badge ok">正常</span>') +
+      '</div>' +
+      '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:12px 0">' +
+        '<div class="inset"><div class="muted" style="font-size:11px">已用 / 总量</div><div style="font-weight:700;margin-top:3px" class="num">' + s.used + ' <span class="muted" style="font-weight:400">/ ' + s.total + '</span></div></div>' +
+        '<div class="inset"><div class="muted" style="font-size:11px">到期时间</div><div style="font-weight:700;margin-top:3px;color:' + (s.expire==='已过期'?'var(--error-text)':'var(--text)') + '">' + esc(s.expire) + '</div></div>' +
+      '</div>' +
+      (s.status === 'error' ? '<div class="warn-text" style="font-size:11.5px;margin-bottom:10px">' + esc(s.updated) + ' — 订阅地址可能已重置，请编辑更新 URL。</div>' : '<div class="muted" style="font-size:11px;margin-bottom:10px">上次更新：' + s.updated + ' · 节点缓存由内核维护</div>') +
+      '<div class="inset" style="margin-bottom:12px;padding:8px 10px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">' +
+        '<span class="muted" style="font-size:11px">加入策略组：</span>' +
+        (s.groups.length ? s.groups.map(g => '<span class="badge accent">' + esc(g) + '</span>').join('') : '<span class="muted" style="font-size:11px">未绑定（节点不会进入手动策略组）</span>') +
+      '</div>' +
+      '<div style="display:flex;align-items:center;gap:8px;margin-top:auto">' +
+        '<button class="btn" onclick="openSubSheet(\'' + esc(s.name) + '\')" ' + (MOCK.subsUpdating ? 'disabled' : '') + '>策略组绑定</button>' +
+        '<button class="btn" onclick="refreshOneSub(\'' + esc(s.name) + '\')" ' + (MOCK.subsUpdating ? 'disabled' : '') + '>' + (MOCK.subsUpdating === s.name ? '<span class="spin"></span>刷新中' : '刷新节点') + '</button>' +
+        '<button class="btn" onclick="openSubEditModal(\'' + esc(s.name) + '\')">编辑</button>' +
+        '<span style="flex:1"></span>' +
+        '<button class="btn" onclick="confirmDeleteSub(\'' + esc(s.name) + '\')">删除</button>' +
+      '</div>' +
+    '</div>'
+  ).join('');
+  setPageContent(
+    (ds === 'error' ? '<div class="banner warn mb-16">' + ic('info') + '<div>内核当前未连接 —— 显示的是磁盘配置文件中的订阅清单。仍可正常添加、编辑或删除订阅，应用配置后自动同步到内核。</div></div>' : '') +
+    '<div class="muted mb-16" style="font-size:11.5px">此处「刷新节点」只更新内核的 proxy-provider 节点缓存，不会改写磁盘上的 config.yaml；「加入策略组」变更会在保存时写盘并触发校验。</div>' +
+    '<div class="grid g-3">' + cards + '</div>'
+  );
+}
+function refreshOneSub(name) {
+  MOCK.subsUpdating = name; renderSubscriptions();
+  setTimeout(() => {
+    MOCK.subsUpdating = null;
+    const s = MOCK.subs.find(x => x.name === name);
+    if (s && s.status === 'error') { renderSubscriptions(); showToast('订阅「' + name + '」拉取仍失败（HTTP 403）：请检查订阅链接是否已过期', 'error'); return; }
+    if (s) s.updated = '刚刚';
+    renderSubscriptions(); showToast('已拉取最新节点并热更新内核 provider', 'ok');
+  }, 1000);
+}
+function refreshAllSubNodes() {
+  MOCK.subsUpdating = '__all'; renderSubscriptions();
+  setTimeout(() => { MOCK.subsUpdating = null; MOCK.subs[2].status = 'ok'; MOCK.subs[2].nodes = 20; MOCK.subs[2].expire = '2027-03-01'; MOCK.subs[2].used = '0 GB'; MOCK.subs[2].total = '50 GB'; MOCK.subs[2].updated = '刚刚'; renderSubscriptions(); showToast('全部订阅已刷新（模拟修复了备用订阅链接）', 'ok'); }, 1300);
+}
+function confirmDeleteSub(name) {
+  const s = MOCK.subs.find(x => x.name === name);
+  const usedIn = s.groups.join('、');
+  openConfirmModal({
+    title: '删除订阅「' + esc(name) + '」？',
+    body: '将从 <code class="mono">proxy-providers</code> 中移除该订阅，同时从引用它的策略组 <b>' + esc(usedIn || '（无）') + '</b> 中撤回 <code class="mono">use:</code> 绑定。<br>此操作会直接改写磁盘配置，不可自动恢复。',
+    confirmLabel: '删除订阅', destructive: true,
+    onConfirm: 'doDeleteSub(' + JSON.stringify(name) + ')'
+  });
+}
+function doDeleteSub(name) {
+  MOCK.subs = MOCK.subs.filter(s => s.name !== name);
+  closeModal(); renderSubscriptions();
+  showToast('已删除订阅并同步清理策略组引用', 'ok');
+}
+
+// ==================== 7. Config ====================
+function toastActiveCfg() { showToast("该配置已是当前生效配置", "info"); }
+function renderConfig() {
+  const ds = state.dataState;
+  toolbarWrap(
+    '<span class="muted" style="font-size:11.5px">运行配置独立热加载 · 与配置卡分离管理</span>' +
+    '<div class="pt-spacer"></div>' +
+    '<div class="pt-actions">' +
+      '<button class="btn" onclick="openConfirmWipe()" ' + (ds === 'empty' ? 'disabled' : '') + '>清空全部</button>' +
+      '<button class="btn" onclick="openImportSheet(\'remote\')">导入订阅</button>' +
+      '<button class="btn prominent" onclick="openImportSheet(\'local\')">' + ic('plus') + '添加本地</button>' +
+    '</div>'
+  );
+  if (ds === 'loading') { setPageContent(loadingBlock()); return; }
+  if (ds === 'empty') { setPageContent(emptyPage('sliders', '还没有任何配置档案', '导入机场订阅链接，或从本地选择一份 YAML 配置开始。导入后点击「应用此配置」即可接管网络。', '导入订阅链接', "openImportSheet('remote')")); return; }
+  const cards = MOCK.profiles.map(p => {
+    const active = p.id === MOCK.activeProfile;
+    return '<div class="card" style="border-color:' + (active ? 'var(--accent)' : p.needsApply ? 'rgba(230,160,0,0.5)' : 'var(--border)') + ';' + (active ? 'box-shadow:0 0 0 1px var(--accent-border), var(--shadow-card);' : '') + '">' +
+      '<div style="display:flex;align-items:center;gap:8px">' +
+        '<span style="color:' + (active ? 'var(--accent-strong)' : 'var(--text-2)') + '">' + ic(p.source === 'remote' ? 'cloudDl' : 'docText') + '</span>' +
+        '<span style="font-weight:600;font-size:13.5px">' + esc(p.name) + '</span>' +
+        (active ? '<span class="badge accent">当前生效</span>' : (p.needsApply ? '<span class="badge warn">草稿待应用</span>' : '')) +
+        '<span style="flex:1"></span><span class="muted" style="font-size:11px">更新于 ' + esc(p.updated) + '</span>' +
+      '</div>' +
+      '<div class="muted" style="font-size:12px;margin:10px 0;line-height:1.55">' + esc(p.note) + '</div>' +
+      '<div class="inset" style="display:flex;gap:18px;padding:8px 11px;margin-bottom:14px">' +
+        '<div><div class="muted" style="font-size:11px">策略组</div><b style="font-size:14px" class="num">' + p.groups + '</b></div>' +
+        '<div><div class="muted" style="font-size:11px">节点数</div><b style="font-size:14px" class="num">' + p.nodes + '</b></div>' +
+        '<div style="flex:1;min-width:0"><div class="muted" style="font-size:11px">来源</div><div class="mono" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(p.url || '本地文件') + '">' + (p.url ? '订阅链接（Keychain 存储）' : '本地 YAML') + '</div></div>' +
+      '</div>' +
+      '<div style="display:flex;align-items:center;gap:8px;margin-top:auto">' +
+        (active ? '<button class="btn" style="border-color:var(--accent-border);color:var(--accent-strong);background:var(--accent-soft)" onclick="toastActiveCfg()">当前生效</button>'
+          : '<button class="btn prominent" onclick="applyProfile(\'' + p.id + '\')">应用此配置</button>') +
+        '<button class="btn" onclick="showToast(\'已打开「' + esc(p.name) + '」的 YAML 预览（原型模拟）\',\'info\')">查看 YAML</button>' +
+        (p.source === 'remote' ? '<button class="btn" onclick="showToast(\'已从订阅链接重新拉取并校验 YAML\',\'ok\')">更新</button>' : '') +
+        '<span style="flex:1"></span>' +
+        (active ? '' : '<button class="btn" title="删除此配置" onclick="confirmDeleteProfile(\'' + p.id + '\')">删除</button>') +
+      '</div>' +
+    '</div>';
+  }).join('');
+
+  const drift = MOCK.profilesDrift ?
+    '<div class="card mb-16" style="border-color:rgba(230,160,0,0.35)">' + cardHd('warn', '运行配置已偏离当前配置') +
+      '<div style="color:var(--text-2);margin-bottom:10px;line-height:1.55">有 <b>3 项</b>与活动配置不同：设置页、规则页、DNS 页的改动直接写在运行配置里，不会回写到配置卡。切换配置前请选择保留哪一份。</div>' +
+      '<div class="inset mono" style="font-size:11px;margin-bottom:10px;line-height:1.7">+ tun.mtu: 1500 → 1400<br>+ find-process-mode: off → strict<br>+ sniffer.override-destination: true → false</div>' +
+      '<div style="display:flex;justify-content:flex-end;gap:8px">' +
+        '<button class="btn" onclick="resolveDrift(\'toProfile\')">把运行配置存回配置</button>' +
+        '<button class="btn prominent" onclick="resolveDrift(\'overwrite\')">以配置为准（覆盖运行配置）</button>' +
+      '</div>' +
+    '</div>' : '';
+
+  setPageContent(
+    '<div class="card mb-16" style="flex-direction:row;align-items:center;gap:16px;padding:12px 16px">' +
+      '<div style="flex:1"><div style="font-weight:600">运行配置热补丁（overlay）</div><div class="muted" style="margin-top:2px;font-size:11.5px">把 settings / rules / DNS 页的临时覆盖与基础配置合并，不修改订阅原始文件。</div></div>' +
+      '<button class="btn" onclick="MOCK.profilesDrift=!MOCK.profilesDrift;renderConfig()">' + (MOCK.profilesDrift ? '收起偏离演示' : '演示：产生配置偏离') + '</button>' +
+      '<button class="btn" onclick="openImportSheet(\'remote\')">新建热补丁</button>' +
+    '</div>' +
+    drift +
+    '<div class="grid g-3">' + cards + '</div>'
+  );
+}
+let applyingProfile = null;
+function applyProfile(id) {
+  const p = MOCK.profiles.find(x => x.id === id);
+  if (!p) return;
+  openConfirmModal({
+    title: '应用配置「' + esc(p.name) + '」？',
+    body: '将先对配置做 YAML 结构与规则目标校验，然后原子替换 <code class="mono">config.yaml</code> 并执行热重载。<br>若重载失败会自动回滚到上一份可用配置，<b>不会中断当前连接</b>。',
+    confirmLabel: '应用此配置', destructive: false,
+    onConfirm: 'runApplyProfile(' + JSON.stringify(id) + ')'
+  });
+}
+function runApplyProfile(id) {
+  const p = MOCK.profiles.find(x => x.id === id);
+  closeModal();
+  document.getElementById('pageContent').insertAdjacentHTML('afterbegin',
+    '<div id="applyBusyBanner" class="banner info mb-16"><span class="spin" style="color:var(--info-text)"></span><div style="flex:1"><b>正在应用配置「' + esc(p.name) + '」…</b><div>校验 YAML 与规则目标 → 原子替换文件 → PATCH /configs 热重载</div></div></div>'
+  );
+  setTimeout(() => {
+    MOCK.profiles.forEach(x => x.needsApply = false);
+    MOCK.activeProfile = id;
+    MOCK.profilesDrift = false;
+    renderConfig();
+    showToast('已应用配置「' + p.name + '」并通过健康检查', 'ok');
+  }, 1400);
+}
+function resolveDrift(which) {
+  MOCK.profilesDrift = false;
+  renderConfig();
+  showToast(which === 'toProfile' ? '已把运行配置写回当前配置档案' : '已用配置档案覆盖运行配置并重载', 'ok');
+}
+function confirmDeleteProfile(id) {
+  const p = MOCK.profiles.find(x => x.id === id);
+  openConfirmModal({
+    title: '删除配置「' + esc(p.name) + '」？',
+    body: '将删除该配置文件（<code class="mono">profiles/' + esc(p.id) + '.yaml</code>）与其存储在 Keychain 中的订阅链接，此操作不可撤销。',
+    confirmLabel: '删除配置', destructive: true,
+    onConfirm: 'doDeleteProfile(' + JSON.stringify(id) + ')'
+  });
+}
+function doDeleteProfile(id) {
+  MOCK.profiles = MOCK.profiles.filter(p => p.id !== id);
+  closeModal(); renderConfig();
+  showToast('配置档案已删除', 'ok');
+}
+function openConfirmWipe() {
+  openConfirmModal({
+    title: '清空全部 ' + MOCK.profiles.length + ' 个配置？',
+    body: '将删除所有配置文件、订阅链接与当前生效的 <code class="mono">config.yaml</code>，并<b>自动关闭系统代理与 TUN、停止内核</b>。<br><span class="err-text">此操作不可撤销</span>；重新导入配置后需手动开启系统代理 / TUN。',
+    confirmLabel: '清空全部', destructive: true,
+    onConfirm: 'doWipeAll()'
+  });
+}
+function doWipeAll() {
+  MOCK.profiles = []; MOCK.proxy = false; MOCK.tun = false;
+  closeModal(); render();
+  showToast('已清空全部配置并关闭系统代理与 TUN', 'warn');
+}
+
+// ==================== 8. Network ====================
+function renderNetwork() {
+  const tabs = [['network','入站'],['tun','TUN'],['dns','DNS'],['sniffer','嗅探'],['kernel','内核']];
+  toolbarWrap('<span class="page-h-title">网络</span>' + segControl('netTabs', tabs, MOCK.netTab, 'setNetTab') + (MOCK.netTab==='dns' ? '<div class="pt-spacer"></div><div class="pt-actions"><button class="btn" onclick="showToast(\'系统与内核 DNS 缓存已刷新\',\'ok\')">刷新缓存</button><button class="btn" onclick="showToast(\'已清空 DNS 缓存与假 IP 映射\',\'ok\')">清空</button></div>' : ''));
+  if (state.dataState === 'loading') { setPageContent(loadingBlock()); return; }
+  const nf = MOCK.netForm;
+  let body = '';
+  if (MOCK.netTab === 'network') {
+    body =
+      '<div class="grid g-2 mb-16">' +
+        '<div class="card">' + cardHd('arrow-down-right', '监听端口') +
+          '<div class="inset mono" style="margin-bottom:10px;padding:12px;display:flex;justify-content:space-between;align-items:center"><div><b style="font-size:14px">127.0.0.1:7890</b><div class="muted" style="font-size:11px;margin-top:2px">mixed-port（HTTP + SOCKS5 合一）</div></div><span class="badge ok">监听中</span></div>' +
+          '<div class="inset mono" style="padding:12px;display:flex;justify-content:space-between;align-items:center"><div><b style="font-size:14px">127.0.0.1:9092</b><div class="muted" style="font-size:11px;margin-top:2px">external-controller（RESTful 控制面）</div></div><span class="badge ok">仅回环</span></div>' +
+        '</div>' +
+        '<div class="card">' + cardHd('network', '局域网网关（allow-lan）') +
+          formToggleRow('允许局域网设备接入', '关闭时仅本机应用可使用代理；开启后同一 Wi-Fi 下的手机/电视可填本机 IP:7890。', MOCK.netForm.allowLan, 'var(--ok)', 'toggleNetForm(\'allowLan\')', false, '允许局域网连接') +
+          '<div class="muted" style="font-size:11px;margin-top:8px">本机局域网地址：<span class="mono">192.0.2.18:7890</span> · 网关健康探针只以真实 UDP DNS 解析应答为准（NOERROR），不用 netstat 猜测。</div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="card mb-16">' + cardHd('arrow-right', '端口转发（listeners）', '<button class="btn sm" onclick="openPortForwardModal()">' + ic('plus') + '添加转发</button>') +
+        (MOCK.forwards && MOCK.forwards.length ? '<div class="tbl-wrap" style="box-shadow:none"><table class="tbl"><thead><tr><th>名称</th><th>监听</th><th>类型</th><th>目标</th><th>协议</th><th></th></tr></thead><tbody>' +
+          MOCK.forwards.map((f,i) => '<tr><td style="font-weight:600">' + esc(f.name) + '</td><td class="mono">127.0.0.1:' + f.port + '</td><td><span class="badge">port-forward</span></td><td class="mono">' + esc(f.target) + '</td><td>' + f.proto + '</td><td><button class="btn plain" style="color:var(--error-text)" onclick="MOCK.forwards.splice(' + i + ',1);renderNetwork()">移除</button></td></tr>').join('') + '</tbody></table></div>'
+          : '<div class="inset" style="display:flex;align-items:center;justify-content:space-between"><span class="muted">还没有自定义端口转发。可把本机某端口映射到远端 SSH 或内网服务端口。</span><button class="btn sm" onclick="openPortForwardModal()">添加第一条转发</button></div>') +
+      '</div>' +
+      '<div class="card">' + cardHd('globe', '局域网客户端设备') +
+        '<div class="tbl-wrap" style="box-shadow:none"><table class="tbl"><thead><tr><th>设备 / 主机名</th><th>IP 地址</th><th>下载速率</th><th>最后活跃</th><th>策略</th></tr></thead><tbody>' +
+          [['MacBook-Pro', '192.0.2.18', '3.42 MB/s', '刚刚', '本机直连管理'], ['iPhone-17', '192.0.2.44', '0 B/s', '2 分钟前', '跟随规则'], ['AppleTV-Living', '192.0.2.62', '0 B/s', '未接入', '未接入']].map(r =>
+            '<tr><td style="font-weight:600">' + r[0] + '</td><td class="mono">' + r[1] + '</td><td class="num">' + r[2] + '</td><td class="muted">' + r[3] + '</td><td><span class="badge ' + (r[1]==='192.0.2.18'?'accent':'') + '">' + r[4] + '</span></td></tr>'
+          ).join('') + '</tbody></table></div>' +
+      '</div>';
+  } else if (MOCK.netTab === 'tun') {
+    body =
+      '<div class="grid g-2">' +
+        '<div class="card">' + cardHd('shield', 'TUN 隧道与路由') +
+          formToggleRow('启用 TUN 模式', '虚拟网卡接管全局三层流量，适用于不支持系统代理的应用。开启需管理员 Helper。', MOCK.tun, 'var(--accent)', 'toggleTunSwitch()', false, '启用 TUN') +
+          formToggleRow('自动注入默认路由 (auto-route)', '把默认路由指向 utun 接口；与系统代理互不影响。', nf.tunAutoRoute !== false, 'var(--accent)', 'toggleNetForm(\'tunAutoRoute\')', !MOCK.tun, '自动注入默认路由') +
+          formToggleRow('严格路由 (strict-route)', '防止 IPv6 或局域网流量绕过隧道泄漏。', nf.strictRoute, 'var(--accent)', 'toggleNetForm(\'strictRoute\')', !MOCK.tun, '严格路由') +
+          formSelectRow('协议栈 (stack)', 'gVisor 兼容性最好；system 吞吐最高；mixed 混合。', nf.stack, [['system','system'],['gvisor','gVisor'],['mixed','mixed']], 'setNetSelect(\'stack\',this.value)') +
+          formInputRow('网卡名称 (device)', '留空使用内核默认；本机 pin 住名为 utun-clash 的设备。', nf.device, 'placeholder="自动检测" onchange="MOCK.netForm.device=this.value"') +
+        '</div>' +
+        '<div class="card">' + cardHd('network', '连接控制与入站') +
+          formToggleRow('允许局域网连接 (allow-lan)', '开启后局域网设备可将本机作为网关使用。', nf.allowLan, 'var(--ok)', 'toggleNetForm(\'allowLan\')', false, '允许局域网连接') +
+          formToggleRow('启用 IPv6', '同时监听 IPv6 入站与解析。', nf.ipv6, 'var(--accent)', 'toggleNetForm(\'ipv6\')', false, '启用 IPv6') +
+          formToggleRow('TCP 并发连接', '对远端 IP 并发拨号，选最快的一条。', nf.tcpConcurrent, 'var(--accent)', 'toggleNetForm(\'tcpConcurrent\')', false, 'TCP 并发连接') +
+          formSelectRow('进程匹配模式', '决定按什么强度查询发起连接的进程名。', nf.logLevel === 'process' ? 'always' : 'strict', [['off','关闭'],['strict','严格（默认）'],['always','始终']], 'showToast(\'进程匹配模式已热更新\',\'ok\')') +
+        '</div>' +
+      '</div>' +
+      '<div class="card mt-16" style="margin-top:16px">' + cardHd('shield', '直连网段排除（TUN route-exclude-address）') +
+        '<div class="muted" style="line-height:1.55;margin-bottom:10px">排除网段优先级高于所有规则，且对 fake-ip 域名流量无效。系统只做建议，需你显式采纳后才会注入合并表。</div>' +
+        '<div class="inset" style="display:flex;align-items:center;gap:10px"><span class="mono">10.8.0.0/16</span><span class="badge info">建议：公司内网 IP-CIDR DIRECT 规则</span><span class="muted" style="font-size:11px">预计影响 4 条规则</span><span style="flex:1"></span><button class="btn sm" onclick="showToast(\'已采纳 10.8.0.0/16 并写入归属记录\',\'ok\')">采纳注入</button></div>' +
+      '</div>';
+  } else if (MOCK.netTab === 'dns') {
+    body =
+
+      '<div class="grid g-2">' +
+        '<div class="card">' + cardHd('globe', 'DNS 服务器与增强模式') +
+          formToggleRow('启用内置 DNS', '关闭后域名交由系统解析器处理。', nf.dnsEnable, 'var(--accent)', 'toggleNetForm(\'dnsEnable\')', false, '启用内置 DNS') +
+          formSelectRow('增强模式 (enhanced-mode)', 'fake-ip 降低首包延迟；redir-host 返回真实 IP，兼容性最好。', nf.enhancedMode, [['fake-ip','fake-ip'],['redir-host','redir-host']], 'setNetSelect(\'enhancedMode\',this.value)') +
+          '<div class="field-block" style="margin-top:12px"><div class="field-label">上游 DNS (nameserver)</div><textarea class="input" rows="3" style="height:auto;padding:8px;font-family:var(--font-mono);font-size:11.5px" onchange="MOCK.netForm.nameserver=this.value">' + esc(nf.nameserver) + '</textarea><div class="field-help" style="color:var(--text-2)">每行一个或逗号分隔。写入系统 DNS 走统一账本 <code>TunnelDNSLedger</code>，恢复失败会保留账本待巡检重试。</div></div>' +
+        '</div>' +
+        '<div class="card">' + cardHd('lock', 'DNS 泄漏防护说明') +
+          '<div class="inset" style="line-height:1.65;color:var(--text-2);font-size:11.5px"><b style="color:var(--text)">当前 DNS 属主状态</b><br>• <b>TUN 属主 (.tun)</b>：' + (MOCK.tun ? '持有中 · pin 服务 Wi-Fi · 198.18.0.2' : '未占用') + '<br>• <b>代理属主 (.proxy)</b>：' + (MOCK.proxy && nf.enhancedMode !== 'fake-ip' ? '持有中 · 127.0.0.1' : '未占用（fake-ip 模式下代理不写系统 DNS）') + '<br><br>为避免接管冲突，fake-ip 模式下开启系统代理时不会把系统 DNS 改成 127.0.0.1，域名防污染由域名嗅探承担。</div>' +
+        '</div>' +
+      '</div>';
+  } else if (MOCK.netTab === 'sniffer') {
+    body = '<div class="card" style="max-width:780px">' + cardHd('search', '连接域名嗅探') +
+      formToggleRow('嗅探 HTTP 请求 (Host)', '从未走域名解析的裸 IP HTTP 流量中还原域名。', nf.sniffHTTP, 'var(--accent)', 'toggleNetForm(\'sniffHTTP\')', false, '嗅探 HTTP') +
+      formToggleRow('嗅探 TLS SNI', '从 TLS ClientHello 读取目标域名，用于匹配域名规则。', nf.sniffTLS, 'var(--accent)', 'toggleNetForm(\'sniffTLS\')', false, '嗅探 TLS') +
+      formToggleRow('覆盖目标地址 (override-destination)', '开启后用嗅探出的域名替代原 IP 拨号。国内高 RTT 站点会增加一次拨号延迟，默认关闭更稳。', false, 'var(--accent)', 'showToast(\'override-destination 保持关闭以减少 RTT 开销\',\'info\')', false, '覆盖目标地址') +
+      '</div>';
+  } else {
+    body =
+      '<div class="grid g-2">' +
+        '<div class="card">' + cardHd('cpu', '内核版本与切换') +
+          '<div class="inset" style="display:flex;align-items:center;gap:12px;margin-bottom:12px"><span class="status-dot ' + (MOCK.kernelBusy ? 'warn' : 'ok') + '"></span><div style="flex:1"><div style="font-weight:600">当前运行：mihomo v' + MOCK.kernelVersion + ' (root)</div><div class="muted" style="font-size:11px;margin-top:2px">内置正式版 · 签名与哈希已验证</div></div>' +
+            (MOCK.kernelBusy ? '<span class="badge warn"><span class="spin" style="margin-right:4px"></span>正在切换</span>' : '<span class="badge ok">运行中</span>') + '</div>' +
+          formSelectRow('内核更新通道', 'Alpha 版包含最新特性但稳定性未经完整回归。', nf.kernelChannel, [['stable','正式版 (stable)'],['alpha','测试版 (Alpha)']], 'setNetSelect(\'kernelChannel\',this.value)') +
+          '<div class="muted" style="font-size:11.5px;margin:10px 0">切换顺序：先下载校验 → 临时关系统代理防断网 → 停核换 bin → 启动验收 → 恢复系统代理与 DNS。切换期间所有内核开关禁用。</div>' +
+          '<div style="display:flex;gap:8px"><button class="btn" onclick="switchKernelDemo(\'alpha\')" ' + (MOCK.kernelBusy ? 'disabled' : '') + '>切换到 Alpha 1.19.35-alpha</button><button class="btn" onclick="switchKernelDemo(\'stable\')" ' + (MOCK.kernelBusy ? 'disabled' : '') + '>切回内置正式版</button></div>' +
+        '</div>' +
+        '<div class="card">' + cardHd('lock', '自定义内核导入与信任') +
+          '<div class="muted" style="line-height:1.6;margin-bottom:12px">本地导入的内核不会自动获得 root 执行权限：先计算 SHA-256 展示给你确认，再写入 root 属主的信任清单。</div>' +
+          '<button class="btn" onclick="showToast(\'已打开本地二进制选择器（原型未调用系统文件对话框）\',\'info\')">从文件导入内核…</button>' +
+          '<div class="inset mono" style="margin-top:12px;font-size:11px;color:var(--text-2)">已信任哈希：2 个官方 · 0 个自定义</div>' +
+        '</div>' +
+      '</div>';
+  }
+  setPageContent((state.dataState === 'error' ? errorBanner() : '') + body);
+}
+function setNetTab(t) { MOCK.netTab = t; renderNetwork(); }
+function toggleNetForm(k) { MOCK.netForm[k] = !MOCK.netForm[k]; renderNetwork(); showToast('设置已热更新到内核', 'ok'); }
+function setNetSelect(k, v) { MOCK.netForm[k] = v; renderNetwork(); showToast('已更新：' + v, 'ok'); }
+function switchKernelDemo(tag) {
+  MOCK.kernelBusy = true; renderNetwork();
+  setTimeout(() => { MOCK.kernelBusy = false; MOCK.kernelVersion = tag === 'alpha' ? '1.19.35-alpha' : '1.19.34'; renderNetwork(); showToast('内核已切换至 ' + MOCK.kernelVersion + '，系统代理与 DNS 状态已恢复', 'ok'); }, 1800);
+}
+function formToggleRow(title, sub, checked, onColor, onclick, disabled, label) {
+  return '<div class="form-row"><div class="form-label">' + esc(title) + '<div class="sub">' + sub + '</div></div><div class="form-ctrl">' + toggleBtn(checked, onColor === 'var(--accent)' ? 'var(--ink)' : onColor, onclick, disabled, label || title) + '</div></div>';
+}
+function formSelectRow(title, sub, value, opts, onchange) {
+  return '<div class="form-row"><div class="form-label">' + esc(title) + '<div class="sub">' + sub + '</div></div><div class="form-ctrl"><select class="picker-select" aria-label="' + esc(title) + '" onchange="' + onchange + '">' +
+    opts.map(o => '<option value="' + esc(o[0]) + '" ' + (o[0] === value ? 'selected' : '') + '>' + esc(o[1]) + '</option>').join('') + '</select></div></div>';
+}
+function formInputRow(title, sub, value, extra) {
+  return '<div class="form-row"><div class="form-label">' + esc(title) + '<div class="sub">' + sub + '</div></div><div class="form-ctrl"><input class="input" value="' + esc(value) + '" ' + extra + '></div></div>';
+}
+
+
+function openPortForwardModal() {
+  document.getElementById('modalRoot').innerHTML =
+    '<div class="modal-backdrop" onclick="if(event.target===this)closeModal()"><div class="sheet sm">' +
+      '<div class="sheet-hd"><span class="sheet-title">添加端口转发</span></div>' +
+      '<div class="sheet-body">' +
+        '<div class="field-block"><div class="field-label">名称</div><input class="input" id="pfName" value="内网 GitLab SSH"></div>' +
+        '<div class="field-block"><div class="field-label">本地监听端口</div><input class="input mono" id="pfPort" value="10022"></div>' +
+        '<div class="field-block"><div class="field-label">远端目标地址:端口</div><input class="input mono" id="pfTarget" value="gitlab.internal:22"></div>' +
+        '<div class="field-block"><div class="field-label">协议</div><div class="seg" style="align-self:flex-start"><button class="on">TCP</button><button onclick="this.classList.toggle(\'on\')">UDP</button></div></div>' +
+        '<div class="field-err" id="pfErr"> </div>' +
+      '</div>' +
+      '<div class="sheet-ft"><button class="btn" onclick="closeModal()">取消</button><button class="btn prominent" onclick="savePortForward()">保存并热重载</button></div>' +
+    '</div></div>';
+}
+function savePortForward() {
+  const port = parseInt(document.getElementById('pfPort').value, 10);
+  const target = document.getElementById('pfTarget').value.trim();
+  if (!(port >= 1 && port <= 65535)) { document.getElementById('pfErr').textContent = '监听端口必须在 1–65535 之间。'; return; }
+  if (!target.includes(':')) { document.getElementById('pfErr').textContent = '目标需写成 host:port 格式（例如 10.0.0.5:22）。'; return; }
+  MOCK.forwards = MOCK.forwards || [];
+  MOCK.forwards.push({ name: document.getElementById('pfName').value.trim() || '转发', port, target, proto: 'TCP' });
+  closeModal(); renderNetwork();
+  showToast('端口转发已写入并通过内核重载', 'ok');
+}
+
+// ==================== 9. Map (Topology) ====================
+function renderMap() {
+  toolbarWrap(
+    segControl('topoTabs', [['map','链路拓扑'],['routes','路由表'],['bypass','直连白名单']], MOCK.topoTab, 'setTopoTab') +
+    '<div class="pt-spacer"></div>' +
+    '<div class="pt-actions"><button class="btn" onclick="showToast(\'正在重新扫描 utun 接口、路由与对端 VPN 指纹…\',\'info\')">重新扫描</button></div>'
+  );
+  if (state.dataState === 'loading') { setPageContent(loadingBlock()); return; }
+  const topoSvg =
+    '<svg viewBox="0 0 860 230" width="100%" height="230" style="display:block">' +
+      '<defs><marker id="arr" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L8 4L0 8z" fill="#16B372"/></marker></defs>' +
+      '<path d="M178 114 C 250 114, 270 62, 344 62" stroke="var(--role-tailscale)" stroke-width="2" fill="none" stroke-dasharray="5 4"/>' +
+      '<path d="M178 114 L 344 114" stroke="#16B372" stroke-width="2.2" fill="none" marker-end="url(#arr)"/>' +
+      '<path d="M178 114 C 250 114, 270 166, 344 166" stroke="var(--role-physical)" stroke-width="2" fill="none"/>' +
+      '<path d="M506 62 L 682 62" stroke="#16B372" stroke-width="2" fill="none" marker-end="url(#arr)"/>' +
+      '<path d="M506 114 C 570 114, 590 62, 682 62" stroke="#16B372" stroke-width="1.6" fill="none" marker-end="url(#arr)"/>' +
+      '<path d="M506 166 L 682 166" stroke="var(--role-physical)" stroke-width="2" fill="none" marker-end="url(#arr)"/>' +
+      topoBoxSvg(24, 90, 154, 48, '本机 (Host)', 'macOS 26.4 · arm64', '#65428A') +
+      topoBoxSvg(344, 38, 162, 48, 'utun7 · ClashHalo', '198.18.0.1 · 本端 TUN', '#65428A') +
+      topoBoxSvg(344, 90, 162, 48, 'utun4 · Tailscale', '100.64.0.2 · 对端 VPN', '#0F9D8A') +
+      topoBoxSvg(344, 142, 162, 48, 'en0 · Wi-Fi', '192.0.2.18 · 物理网卡', '#0A84FF') +
+      topoBoxSvg(682, 38, 154, 48, '香港 03 · 代理出口', '延迟 22 ms', '#16B372') +
+      topoBoxSvg(682, 142, 154, 48, '局域网 / 直连目标', '192.168.0.0/16 · CN 网段', '#0A84FF') +
+    '</svg>';
+  const acc = (key, title, badgeHtml, bodyHtml, borderColor) =>
+    '<div class="acc-row" style="border-color:' + (MOCK.openAcc[key] ? borderColor : 'var(--border)') + '">' +
+      '<button class="acc-hd" onclick="MOCK.openAcc.' + key + '=!' + 'MOCK.openAcc.' + key + ';renderMap()">' +
+        '<span style="color:var(--text-2);width:14px">' + (MOCK.openAcc[key] ? ic('chevD') : ic('chevR')) + '</span>' +
+        '<span style="font-weight:600">' + esc(title) + '</span>' + badgeHtml +
+      '</button>' +
+      (MOCK.openAcc[key] ? '<div class="acc-body">' + bodyHtml + '</div>' : '') +
+    '</div>';
+  let main = '';
+  if (MOCK.topoTab === 'map') {
+    main = '<div class="card mb-16">' + cardHd('topo', '实时链路拓扑', '<span class="badge ok">数据面健康</span>') + '<div class="topo-box">' + topoSvg + '</div></div>' +
+      '<div class="grid g-2">' +
+        '<div class="card">' + cardHd('shield', '隧道与出口分组') +
+          acc('utun7', 'utun7 · 本端隧道（198.18.0.1）', '<span class="badge accent">主隧道</span><span style="margin-left:auto" class="muted num">3 个承载出口</span>',
+            '<div class="mono" style="line-height:1.9">0.0.0.0/1, 128.0.0.0/1 → utun7 <span class="ok-text">UP · 已引路由</span><br>DNS 重定向：198.18.0.2（Ledger 属主 .tun）</div>', 'var(--accent)') +
+          acc('utun4', 'utun4 · Tailscale 共存隧道', '<span class="badge info">已做路由绕行</span>',
+            '<div class="mono" style="line-height:1.9">100.64.0.0/10 已静态指回 utun4，不进 ClashHalo 隧道<br>作用域路由 5 条已自动过滤（防误劫持）</div>', 'var(--role-tailscale)') +
+          acc('host1', 'en0 · 物理网卡直连网段', '<span class="badge">链路本地</span>',
+            '<div class="mono" style="line-height:1.9">192.0.2.0/24 直连<br>网关 192.0.2.1（DNS 快照源）</div>', 'var(--border)') +
+        '</div>' +
+        '<div class="card">' + cardHd('info', '共存与冲突检测') +
+          '<div class="inset mb-16" style="margin-bottom:10px"><b>未检测到未接管的幽灵隧道</b><div class="muted" style="margin-top:4px">已知共存客户端：Tailscale（官方签名已验证）。自动注入的静态路由在退出或断连时会全部撤回。</div></div>' +
+          '<button class="btn" onclick="openPrivilegeModal(\'route\')">修复 Tailscale 子网绕行（需提权）</button>' +
+        '</div>' +
+      '</div>';
+  } else if (MOCK.topoTab === 'routes') {
+    main = '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>目标网段</th><th>出口接口</th><th>网关</th><th>归属 / 作用域</th><th>状态</th></tr></thead><tbody>' +
+      [['0.0.0.0/1','utun7','198.18.0.1','ClashHalo TUN','UP'],['100.64.0.0/10','utun4','link#14','Tailscale（静态绕行）','UP'],['10.10.0.0/16','utun4','link#14','I（接口作用域 · 已过滤，不重装）','忽略'],['192.0.2.0/24','en0','link#7','本机直连','UP']].map(r =>
+        '<tr><td class="mono">' + r[0] + '</td><td class="mono">' + r[1] + '</td><td class="mono">' + r[2] + '</td><td>' + r[3] + '</td><td><span class="badge ' + (r[4]==='UP'?'ok':'') + '">' + r[4] + '</span></td></tr>'
+      ).join('') + '</tbody></table></div>';
+  } else {
+    main = '<div class="card">' + cardHd('list', '系统代理绕过列表 (bypass)', '<span class="badge accent">86 条</span>') +
+      '<div class="muted" style="margin-bottom:10px">唯一真相源 <code class="mono">kProxyBypassDomains</code>：包含 localhost、*.local、RFC1918 私网、CGNAT 100.64.0.0/10 与链路本地地址。</div>' +
+      '<div class="inset mono" style="line-height:1.8;font-size:11px;max-height:260px;overflow:auto">127.0.0.1, localhost, *.localhost, 192.168.0.0/16, 10.0.0.0/8, 172.16.0.0/12, 100.64.0.0/10, 169.254.0.0/16, *.local, captive.apple.com, *.lan ...</div></div>';
+  }
+  setPageContent(main);
+}
+function topoBoxSvg(x, y, w, h, t1, t2, stroke) {
+  return '<rect x="' + x + '" y="' + y + '" width="' + w + '" height="' + h + '" rx="7" fill="var(--surface)" stroke="' + stroke + '" stroke-width="1.4"/>' +
+    '<text x="' + (x+10) + '" y="' + (y+20) + '" font-size="11.5" font-weight="600" fill="var(--text)">' + t1 + '</text>' +
+    '<text x="' + (x+10) + '" y="' + (y+35) + '" font-size="10.5" fill="var(--text-2)">' + t2 + '</text>';
+}
+function setTopoTab(t) { MOCK.topoTab = t; renderMap(); }
+
+// ==================== 10. General Settings (Cursor-like left subnav + right pane) ====================
+function renderGeneral() {
+  const tabs = [['general','通用与外观'],['engine','内核与路由'],['backup','备份与同步'],['advanced','高级与诊断'],['privilege','权限与 Helper'],['about','关于 ClashHalo']];
+  toolbarWrap(
+    '<span class="pt-title">设置</span>' +
+    searchInput(settingsQuery || '', '搜索所有设置项…', 'onSettingsSearch(this.value)', 200)
+  );
+  const g = MOCK.gen;
+  const q = (settingsQuery || '').trim().toLowerCase();
+  const modBadge = (k) => g.modified[k] ? '<span class="badge accent">已修改</span><button class="btn plain" onclick="resetSetting(\'' + k + '\')">恢复默认</button>' : '';
+
+  let generalPane =
+    '<div class="card mb-16">' + cardHd('gear', '外观与菜单栏') +
+      formToggleRow('开机自动启动 ClashHalo', '仅登录后驻留菜单栏，不会自动开启系统代理或 TUN。', g.autoStart, 'var(--accent)', 'toggleGen(\'autoStart\')', false, '开机自动启动') +
+      formToggleRow('菜单栏显示策略组快捷切换', '在菜单栏面板中直接切换常用策略组的出口节点。', g.menuBarGroups, 'var(--accent)', 'toggleGen(\'menuBarGroups\')', false, '菜单栏显示策略组') +
+      formToggleRow('自动检查应用更新', '启动时及每 24 小时检查 GitHub Releases。', g.checkUpdate, 'var(--accent)', 'toggleGen(\'checkUpdate\')', false, '自动检查更新') +
+    '</div>' +
+    '<div class="card">' + cardHd('globe', '外部控制面板') +
+      '<div class="field-block"><div class="field-label">Zashboard 面板地址</div><div style="display:flex;gap:8px"><input class="input mono" value="http://127.0.0.1:9092/ui" readonly><button class="btn" onclick="showToast(\'已在默认浏览器打开面板（原型模拟）\',\'ok\')">打开面板</button></div></div>' +
+    '</div>';
+
+  let enginePane =
+    '<div class="card mb-16">' + cardHd('sliders', 'RESTful 控制面') +
+      '<div class="form-row"><div class="form-label">External Controller<div class="sub">控制接口监听地址。改为 0.0.0.0 会暴露给局域网，非必要请保持回环。</div></div><div class="form-ctrl" style="width:300px">' + modBadge('externalController') + '<input class="input" value="0.0.0.0:9092" readonly></div></div>' +
+      '<div class="form-row"><div class="form-label">API Secret<div class="sub">存储在系统 Keychain 中。</div></div><div class="form-ctrl"><input class="input mono" type="password" value="clashhalo" readonly></div></div>' +
+    '</div>' +
+    '<div class="card">' + cardHd('cpu', '连接行为与 Geo 数据库') +
+      formToggleRow('统一延迟测速 (unified-delay)', '把握手耗时计入延迟，节点间排序更接近真实体感。', true, 'var(--accent)', 'showToast(\'已热更新 unified-delay\',\'ok\')', false, '统一延迟测速') +
+      formToggleRow('TCP 并发连接 (tcp-concurrent)', '并发拨号多个解析 IP，选最先连上的通道。', true, 'var(--accent)', 'showToast(\'已热更新 tcp-concurrent\',\'ok\')', false, 'TCP 并发连接') +
+      formToggleRow('禁用 Keep-Alive', '开启后不复用 HTTP 连接，会显著增加内存与延迟，不建议开启。', false, 'var(--warn)', 'showToast(\'不建议开启：会积累大量短连接\',\'warn\')', false, '禁用 Keep-Alive') +
+      formSelectRow('日志级别 (log-level)', '日常保持 info，仅排障时临时切 debug。', 'info', [['info','info'],['warning','warning'],['error','error'],['debug','debug']], 'showToast(\'log-level 已 PATCH\',\'ok\')') +
+      formToggleRow('Geo 数据库自动更新', '定期更新 Country.mmdb 与 geosite.dat。', g.autoUpdateKernel, 'var(--accent)', 'toggleGen(\'autoUpdateKernel\')', false, 'Geo 自动更新') +
+    '</div>';
+
+  let backupPane =
+    '<div class="card mb-16">' + cardHd('cloudDl', 'WebDAV 配置备份') +
+      '<div class="field-block" style="margin-bottom:12px"><div class="field-label">WebDAV 服务器地址</div><input class="input mono" value="' + esc(g.webdavURL) + '" onchange="MOCK.gen.webdavURL=this.value"></div>' +
+      '<div class="inset" style="font-size:11.5px;color:var(--text-2);line-height:1.6">只备份 overrides.yaml 与配置档案清单；订阅 URL、API Secret 与 Tailscale 密钥留在本机 Keychain，永不上传。</div>' +
+      '<div style="display:flex;gap:8px;margin-top:12px"><button class="btn prominent" onclick="showToast(\'备份已上传到 WebDAV（原型模拟）\',\'ok\')">立即备份</button><button class="btn" onclick="openConfirmModal({title: \'从 WebDAV 恢复备份？\', body: \'将用远端备份覆盖本地覆盖层与配置清单。应用前会自动备份当前本地配置到 backups/ 目录。\', confirmLabel: \'恢复并应用\', destructive: false, onConfirm: \'closeModal();showToast(\\\'已恢复并应用备份\\\',\\\'ok\\\')\'})">从备份恢复…</button></div>' +
+    '</div>';
+
+  let advPane =
+    '<div class="card">' + cardHd('lock', '诊断包与隐私脱敏') +
+      '<div class="muted" style="line-height:1.65;margin-bottom:12px">导出内容包括内核版本、近期错误日志与配置结构（已剔除订阅 token、公网 IP 和 secret）。导出前会在弹窗中逐项列出包含内容。</div>' +
+      '<button class="btn prominent" onclick="showToast(\'诊断包已生成（原型模拟）\',\'ok\')">导出诊断包…</button>' +
+    '</div>';
+
+  let privPane =
+    '<div class="card">' + cardHd('shield', '特权 Helper 服务') +
+      '<div class="inset mb-16" style="margin-bottom:12px;display:flex;align-items:center;gap:12px"><span class="status-dot ok"></span><div style="flex:1"><div style="font-weight:600">Helper 已安装并运行 · v1.0.35</div><div class="muted" style="font-size:11px;margin-top:2px">签名与 Bundle ID 校验通过 · root 属主 LaunchDaemon</div></div><span class="badge ok">正常</span></div>' +
+      '<div class="muted" style="line-height:1.6;margin-bottom:12px">开启 TUN、修复共存路由、以 root 身份运行内核需要此后台服务。任何提权操作前都会先展示中文预授权说明。</div>' +
+      '<div style="display:flex;gap:8px"><button class="btn" onclick="openPrivilegeModal(\'helper\')">演示：重新安装 Helper 预授权</button><button class="btn" onclick="showToast(\'Helper 完整性自检通过\',\'ok\')">运行自检</button></div>' +
+    '</div>';
+
+  let aboutPane =
+    '<div class="card" style="align-items:flex-start;gap:14px"><div style="display:flex;align-items:center;gap:14px"><div class="app-icon" style="width:48px;height:48px;font-size:22px;border-radius:12px">C</div><div><div style="font-size:18px;font-weight:600;letter-spacing:-0.2px">ClashHalo</div><div class="muted" style="margin-top:2px">版本 1.6.2 (162) · mihomo v1.19.34</div></div></div><div class="inset" style="width:100%;line-height:1.7">本页为 ClashHalo Quiet Precision 设计规范原型（v3）。<br>所有页面数据均为离线 Mock，不会修改本机网络、DNS、代理或 Helper。</div><button class="btn" onclick="navigate(\'design\')">查看 DS v3 变量与组件规范</button></div>';
+
+  const panes = { general: generalPane, engine: enginePane, backup: backupPane, advanced: advPane, privilege: privPane, about: aboutPane };
+  let mainPane = panes[MOCK.genTab] || generalPane;
+  if (q) {
+    const labels = { general: '外观与菜单栏 外部控制面板 Zashboard 开机 自动更新', engine: 'External Controller API Secret 统一延迟 TCP 并发 Keep-Alive 日志级别 Geo', backup: 'WebDAV 备份 恢复 同步', advanced: '诊断包 脱敏 隐私 导出', privilege: 'Helper 权限 管理员 提权 自检', about: '关于 版本 内核' };
+    const hits = tabs.filter(t => (labels[t[0]] + ' ' + t[1]).toLowerCase().includes(q));
+    mainPane = '<div class="banner info mb-16">' + ic('search') + '<div>在所有设置分区中匹配「<b>' + esc(settingsQuery) + '</b>」：找到 <b>' + hits.length + '</b> 个相关分区（' + (hits.map(h=>h[1]).join('、') || '无') + '）。</div></div>' + mainPane;
+  }
+
+  setPageContent(
+    '<div class="settings-layout">' +
+      '<div class="settings-subnav">' + tabs.map(t => '<button type="button" class="' + (MOCK.genTab === t[0] ? 'on' : '') + '" onclick="setGenTab(\'' + t[0] + '\')">' + t[1] + '</button>').join('') + '</div>' +
+      '<div>' + mainPane + '</div>' +
+    '</div>'
+  );
+}
+let settingsQuery = '';
+function onSettingsSearch(v) {
+  settingsQuery = v;
+  renderGeneral();
+  const n = document.querySelector('.search input');
+  if (n) n.focus();
+}
+function setGenTab(t) { MOCK.genTab = t; settingsQuery = ''; renderGeneral(); }
+function toggleGen(k) { MOCK.gen[k] = !MOCK.gen[k]; renderGeneral(); showToast('偏好已保存', 'ok'); }
+function resetSetting(k) { delete MOCK.gen.modified[k]; renderGeneral(); showToast('已恢复默认值（127.0.0.1:9092）', 'ok'); }
+
+
+
+
+// ==================== Modals Infrastructure ====================
+function openConfirmModal({ title, body, confirmLabel, destructive, onConfirm }) {
+  document.getElementById('modalRoot').innerHTML =
+    '<div class="modal-backdrop" onclick="if(event.target===this)closeModal()">' +
+      '<div class="sheet sm" role="alertdialog" aria-modal="true" aria-labelledby="cfTitle">' +
+        '<div class="sheet-hd"><span style="color:' + (destructive ? 'var(--error-text)' : 'var(--accent-strong)') + ';width:22px">' + ic(destructive ? 'warn' : 'info') + '</span><span class="sheet-title" id="cfTitle">' + title + '</span></div>' +
+        '<div class="sheet-body"><div style="line-height:1.65;color:var(--text-2)">' + body + '</div></div>' +
+        '<div class="sheet-ft"><button class="btn" onclick="closeModal()">取消</button><button class="btn ' + (destructive ? 'destructive' : 'prominent') + '" onclick="' + onConfirm + '">' + esc(confirmLabel) + '</button></div>' +
+      '</div></div>';
+}
+function closeModal() { document.getElementById('modalRoot').innerHTML = ''; }
+
+// ==================== Rule Edit Sheet ====================
+let ruleDraft = null;
+function openRuleFromConn(connId) {
+  const c = MOCK.conns.find(x => x.id === connId);
+  if (!c) return;
+  const parts = c.rulePayload.split(',');
+  ruleDraft = { mode: 'conn', type: parts[0] === 'DOMAIN-SUFFIX' ? 'DOMAIN-SUFFIX' : parts[0], match: parts[1] || c.host.split(':')[0], action: 'PROXY', group: '节点选择', note: '从连接「' + c.host + '」创建', error: '', fieldErr: '', saving: false };
+  renderRuleSheet();
+}
+function openRuleSheet(mode, id) {
+  if (mode === 'add') {
+    ruleDraft = { mode: 'add', type: 'DOMAIN-SUFFIX', match: '', action: 'PROXY', group: '节点选择', note: '', error: '', fieldErr: '', saving: false };
+  } else {
+    const r = MOCK.rules.find(x => x.id === id);
+    ruleDraft = { mode: 'edit', id: r.id, type: r.type, match: r.match, action: r.action, group: r.group, note: r.note, error: '', fieldErr: '', saving: false };
+  }
+  renderRuleSheet();
+}
+function renderRuleSheet() {
+  const d = ruleDraft;
+  if (!d) return;
+  const groups = ['节点选择', 'AI 与开发', '流媒体解锁'];
+  const validTargets = [...groups, 'DIRECT', 'REJECT'];
+  const isInvalidTarget = d.action === 'PROXY' && d.group && !validTargets.includes(d.group);
+  const isBuiltinAction = d.action !== 'PROXY';
+  const opts = [...groups];
+  if (isInvalidTarget) opts.unshift(d.group);
+
+  document.getElementById('modalRoot').innerHTML =
+    '<div class="modal-backdrop" onclick="if(event.target===this && !ruleDraft.saving)closeModal()">' +
+      '<div class="sheet" role="dialog" aria-modal="true" aria-label="规则编辑">' +
+        '<div class="sheet-hd"><span class="sheet-title">' + (d.mode === 'add' ? '添加规则' : d.mode === 'conn' ? '为当前连接添加规则' : '编辑规则') + '</span>' +
+          (isInvalidTarget ? '<span class="badge warn">目标已失效</span>' : '') + '</div>' +
+        '<div class="sheet-body">' +
+          '<div class="field-block"><div class="field-label">规则类型</div>' +
+            '<select class="picker-select" style="width:100%" onchange="ruleDraft.type=this.value;renderRuleSheet()">' +
+              ['DOMAIN','DOMAIN-SUFFIX','DOMAIN-KEYWORD','DOMAIN-REGEX','IP-CIDR','IP-CIDR6','PROCESS-NAME','PROCESS-PATH','GEOSITE','GEOIP','MATCH'].map(t => '<option value="' + t + '" ' + (d.type===t?'selected':'') + '>' + t + '</option>').join('') +
+            '</select></div>' +
+          (d.type !== 'MATCH' ? '<div class="field-block"><div class="field-label">匹配内容</div>' +
+            '<input class="input mono" placeholder="' + (d.type==='IP-CIDR'?'例如 10.0.0.0/8':'例如 example.com') + '" value="' + esc(d.match) + '" oninput="ruleDraft.match=this.value;ruleDraft.fieldErr=\'\';document.getElementById(\'rfMatchErr\').textContent=\'\';document.getElementById(\'rfErr\').textContent=\' \'" onkeydown="if(event.key===\'Enter\')saveRuleSheet()">' +
+            '<div id="rfMatchErr" class="field-help">' + esc(d.fieldErr) + '</div></div>' : '') +
+          '<div class="field-block"><div class="field-label">动作</div>' +
+            '<select class="picker-select" style="width:100%" onchange="ruleDraft.action=this.value;ruleDraft.error=\'\';renderRuleSheet()">' +
+              [['PROXY','代理（走指定策略组）'],['DIRECT','直连 (DIRECT)'],['REJECT','拦截 (REJECT)'],['REJECT-DROP','静默丢弃 (REJECT-DROP)'],['PASS','放行 (PASS)']].map(o => '<option value="' + o[0] + '" ' + (d.action===o[0]?'selected':'') + '>' + o[1] + '</option>').join('') +
+            '</select></div>' +
+          (!isBuiltinAction ? '<div class="field-block"><div class="field-label">目标策略组</div>' +
+            '<select class="picker-select" style="width:100%" onchange="ruleDraft.group=this.value;ruleDraft.error=\'\';renderRuleSheet()">' +
+              opts.map(g => '<option value="' + esc(g) + '" ' + (d.group===g?'selected':'') + '>' + esc(g) + (g===d.group && isInvalidTarget ? '（已失效）' : '') + '</option>').join('') +
+            '</select>' +
+            (isInvalidTarget ? '<div class="field-help">目标「' + esc(d.group) + '」在当前配置里已不存在，请重新选择上方存在的策略组。</div>' : '<div class="field-help" style="color:var(--text-2)">可选择的策略组与节点共来自内核 /proxies 与 config.yaml（打开弹窗时的快照）。</div>') +
+          '</div>' : '') +
+          '<div class="field-block"><div class="field-label">备注（仅本地展示）</div><input class="input" value="' + esc(d.note) + '" oninput="ruleDraft.note=this.value"></div>' +
+          '<div class="inset mono" style="font-size:11px;color:var(--text-2)">预览：' + esc(d.type) + (d.type==='MATCH' ? '' : ', ' + (d.match || '…')) + ', ' + (isBuiltinAction ? d.action : (d.group || '…')) + '</div>' +
+          '<div class="field-err" id="rfErr">' + esc(d.error || ' ') + '</div>' +
+        '</div>' +
+        '<div class="sheet-ft">' +
+          '<button class="btn" onclick="closeModal()" ' + (d.saving ? 'disabled' : '') + '>取消</button>' +
+          '<button class="btn prominent" id="rfSaveBtn" onclick="saveRuleSheet()" ' + (d.saving || isInvalidTarget ? 'disabled' : '') + '>' + (d.saving ? '<span class="spin"></span>正在保存并热重载…' : (d.mode==='edit'?'保存更改':'添加规则')) + '</button>' +
+        '</div>' +
+      '</div></div>';
+}
+function saveRuleSheet() {
+  const d = ruleDraft;
+  if (!d || d.saving) return;
+  d.error = ''; d.fieldErr = '';
+  if (d.type !== 'MATCH' && !d.match.trim()) {
+    d.fieldErr = '请填写匹配内容（例如 example.com 或 10.0.0.0/8）。';
+    document.getElementById('rfMatchErr').textContent = d.fieldErr;
+    return;
+  }
+  // Simulate kernel write rejection on a reserved test domain to show error retention
+  d.saving = true;
+  renderRuleSheet();
+  setTimeout(() => {
+    d.saving = false;
+    if (d.match.trim().includes('fail-demo')) {
+      d.error = '保存失败：内核拒绝了本次 reload（HTTP 400: rules[12] invalid target），已自动回滚磁盘配置。你的输入已保留，请修改后重试。';
+      renderRuleSheet();
+      showToast('规则未保存，内核已回滚到上一状态', 'error');
+      return;
+    }
+    const isBuiltin = d.action !== 'PROXY';
+    const clean = { type: d.type, match: d.type === 'MATCH' ? '' : d.match.trim(), action: d.action, group: isBuiltin ? '' : d.group, note: d.note.trim() };
+    if (d.mode === 'edit') {
+      const idx = MOCK.rules.findIndex(r => r.id === d.id);
+      if (idx >= 0) MOCK.rules[idx] = Object.assign({ id: d.id }, clean);
+    } else {
+      MOCK.rules.splice(Math.max(0, MOCK.rules.length - 1), 0, Object.assign({ id: Date.now() }, clean));
+    }
+    closeModal();
+    if (state.route !== 'rules') { navigate('rules'); } else { renderRules(); }
+    showToast(d.mode === 'edit' ? '规则已更新，内核热重载成功' : '规则已添加并立即生效', 'ok');
+  }, 950);
+}
+
+// ==================== Subscription Group Binding Sheet ====================
+let subDraft = null;
+function openSubSheet(subName) {
+  const sub = MOCK.subs.find(s => s.name === subName) || MOCK.subs[0];
+  subDraft = {
+    subName: sub.name,
+    selected: new Set(sub.groups),
+    groups: [
+      { name: '节点选择', selected: true, includeAllProviders: false, extra: '' },
+      { name: 'AI 与开发', selected: false, includeAllProviders: false, extra: '' },
+      { name: '流媒体解锁', selected: false, includeAllProviders: false, extra: '' },
+      { name: '全量自动组 (include-all)', selected: true, includeAllProviders: true, extra: '自动包含全部 provider' },
+      { name: '兜底 Select', selected: false, includeAllProviders: false, extra: '' }
+    ],
+    error: ''
+  };
+  // sync initial selection
+  subDraft.groups.forEach(g => { if (!g.includeAllProviders) g.selected = subDraft.selected.has(g.name); });
+  renderSubSheet();
+}
+function renderSubSheet() {
+  const d = subDraft;
+  const chosen = d.groups.filter(g => g.selected && !g.includeAllProviders);
+  const noGroupErr = chosen.length === 0;
+  document.getElementById('modalRoot').innerHTML =
+    '<div class="modal-backdrop" onclick="if(event.target===this)closeModal()">' +
+      '<div class="sheet wide" role="dialog" aria-modal="true">' +
+        '<div class="sheet-hd"><div><div class="sheet-title">加入策略组 · ' + esc(d.subName) + '</div><div class="muted" style="margin-top:3px;font-size:11.5px">通过 <code class="mono">use:</code> 把订阅节点挂入指定策略组；节点来自 provider，不会逐条复制进 groups。</div></div></div>' +
+        '<div class="sheet-body">' +
+          '<div style="display:flex;align-items:center;gap:8px">' +
+            '<span style="font-weight:600" class="num">已选 ' + chosen.length + ' / ' + d.groups.filter(g=>!g.includeAllProviders).length + '</span>' +
+            '<div style="margin-left:auto;display:flex;gap:2px">' +
+              '<button class="btn plain" onclick="subSelectAll(true)">全选</button>' +
+              '<button class="btn plain" onclick="subInvert()">反选</button>' +
+              '<button class="btn plain" onclick="subSelectAll(false)">清空</button>' +
+            '</div></div>' +
+          '<div class="inset" style="max-height:260px;overflow-y:auto;padding:6px">' +
+            d.groups.map((g, idx) =>
+              '<label class="check-row" style="' + (g.includeAllProviders ? 'opacity:0.65;cursor:not-allowed' : '') + '">' +
+                '<input type="checkbox" ' + (g.selected ? 'checked' : '') + ' ' + (g.includeAllProviders ? 'disabled' : '') + ' onchange="subToggleGroup(' + idx + ',this.checked)">' +
+                '<span style="font-weight:500;flex:1">' + esc(g.name) + '</span>' +
+                (g.includeAllProviders ? '<span class="badge info">include-all-providers · 已全含</span>' : (g.extra ? '<span class="muted" style="font-size:11px">' + g.extra + '</span>' : '')) +
+              '</label>'
+            ).join('') +
+          '</div>' +
+          '<div class="field-err">' + (noGroupErr ? '至少选择一个策略组；或开启组的 include-all-providers（当前无可选项）。' : (d.error || ' ')) + '</div>' +
+          (chosen.length === 1 && chosen[0].name === '节点选择' ? '<div class="field-help" style="color:var(--text-2)">提示：若手动从「节点选择」移除其他 provider 导致组内为空，保存时将自动补 DIRECT，避免策略组失效。</div>' : '') +
+          '<div class="inset" style="font-size:11px;color:var(--text-2);line-height:1.6">改名保护：若同时重命名了订阅，写入端会按 (旧名 → 新名) 映射同步替换所有 <code>use:</code> 项，防止订阅静默掉出所有组。</div>' +
+        '</div>' +
+        '<div class="sheet-ft"><button class="btn" onclick="closeModal()">取消</button><button class="btn prominent" ' + (noGroupErr ? 'disabled' : '') + ' onclick="saveSubGroups()">保存并应用绑定</button></div>' +
+      '</div></div>';
+}
+function subToggleGroup(idx, checked) {
+  subDraft.groups[idx].selected = checked;
+  renderSubSheet();
+}
+function subSelectAll(v) { subDraft.groups.forEach(g => { if (!g.includeAllProviders) g.selected = v; }); renderSubSheet(); }
+function subInvert() { subDraft.groups.forEach(g => { if (!g.includeAllProviders) g.selected = !g.selected; }); renderSubSheet(); }
+function saveSubGroups() {
+  const sub = MOCK.subs.find(s => s.name === subDraft.subName);
+  const names = subDraft.groups.filter(g => g.selected && !g.includeAllProviders).map(g => g.name);
+  if (sub) sub.groups = names;
+  closeModal();
+  showToast('已更新策略组绑定并写入 config.yaml（内核重载成功）', 'ok');
+  if (state.route === 'subscriptions') renderSubscriptions();
+}
+function openSubEditModal(name) {
+  const s = MOCK.subs.find(x => x.name === name);
+  document.getElementById('modalRoot').innerHTML =
+    '<div class="modal-backdrop" onclick="if(event.target===this)closeModal()">' +
+      '<div class="sheet" role="dialog" aria-modal="true">' +
+        '<div class="sheet-hd"><span class="sheet-title">' + (s ? '编辑订阅' : '添加订阅') + '</span></div>' +
+        '<div class="sheet-body">' +
+          '<div class="field-block"><div class="field-label">名称（需与策略组 use: 名称一致）</div><input class="input" id="subNameInput" value="' + esc(s ? s.name : '') + '" placeholder="例如：主订阅"></div>' +
+          '<div class="field-block"><div class="field-label">订阅链接（URL 只存 Keychain，不写 manifest）</div><input class="input mono" id="subUrlInput" value="' + (s && s.status!=='error' ? 'https://sub.example.com/link?token=<token>' : '') + '" placeholder="https://…"></div>' +
+          (s && s.status === 'error' ? '<div class="field-help">上次刷新返回 HTTP 403，说明订阅链接已失效或流量用尽。粘贴新的订阅 URL 后点「保存」。</div>' : '') +
+          '<div id="subUrlErr" class="field-help" style="display:none"></div>' +
+        '</div>' +
+        '<div class="sheet-ft"><button class="btn" onclick="closeModal()">取消</button><button class="btn prominent" onclick="saveSubEdit(' + (s ? "'" + esc(s.name) + "'" : 'null') + ')">保存</button></div>' +
+      '</div></div>';
+}
+function saveSubEdit(origName) {
+  const name = document.getElementById('subNameInput').value.trim();
+  const url = document.getElementById('subUrlInput').value.trim();
+  const err = document.getElementById('subUrlErr');
+  if (!name) { err.style.display = 'block'; err.textContent = '请填写订阅名称。'; return; }
+  if (!/^https:\/\/.+/.test(url)) { err.style.display = 'block'; err.textContent = '订阅链接必须是 https:// 开头（当前值已保留，请修正后重试）。'; return; }
+  let s = MOCK.subs.find(x => x.name === origName);
+  if (s) {
+    if (origName !== name) { s.groups.forEach(() => {}); }
+    s.name = name; s.status = 'ok'; s.nodes = 32; s.expire = '2027-06-01'; s.used = '0 GB'; s.total = '100 GB'; s.updated = '刚刚';
+  } else {
+    MOCK.subs.push({ name, protocol: 'VLESS', nodes: 32, used: '0 GB', total: '100 GB', expire: '2027-06-01', groups: [], status: 'ok', updated: '刚刚' });
+  }
+  closeModal();
+  if (state.route === 'subscriptions') renderSubscriptions();
+  showToast('订阅已保存并写入磁盘，节点已拉取（Keychain 已更新）', 'ok');
+}
+
+// ==================== Import Profile Sheet ====================
+function openImportSheet(kind) {
+  document.getElementById('modalRoot').innerHTML =
+    '<div class="modal-backdrop" onclick="if(event.target===this)closeModal()">' +
+      '<div class="sheet" role="dialog" aria-modal="true">' +
+        '<div class="sheet-hd"><span class="sheet-title">' + (kind === 'remote' ? '导入订阅配置' : '添加本地配置') + '</span></div>' +
+        '<div class="sheet-body">' +
+          '<div class="field-block"><div class="field-label">配置名称</div><input class="input" id="impName" value="' + (kind === 'remote' ? '' : '本地配置') + '" placeholder="例如：日常分流"></div>' +
+          (kind === 'remote'
+            ? '<div class="field-block"><div class="field-label">订阅 URL</div><input class="input mono" id="impUrl" placeholder="https://…"><div class="field-help" style="color:var(--text-2)">链接只写入系统 Keychain，磁盘 manifest 中不保留明文 token。</div></div>'
+            : '<div class="field-block"><div class="field-label">YAML 文件路径</div><div style="display:flex;gap:8px"><input class="input mono" id="impUrl" value="/path/to/config.yaml" readonly><button class="btn">选择…</button></div></div>') +
+          '<div class="field-err" id="impErr"> </div>' +
+        '</div>' +
+        '<div class="sheet-ft"><button class="btn" onclick="closeModal()">取消</button><button class="btn prominent" onclick="doImportProfile(\'' + kind + '\')">' + (kind === 'remote' ? '下载并导入' : '导入文件') + '</button></div>' +
+      '</div></div>';
+}
+function doImportProfile(kind) {
+  const name = document.getElementById('impName').value.trim() || '新导入配置';
+  const url = document.getElementById('impUrl').value.trim();
+  const err = document.getElementById('impErr');
+  if (kind === 'remote' && !url.startsWith('https://')) {
+    err.textContent = '请输入以 https:// 开头的订阅链接（例如 https://sub.example.com/…）。';
+    return;
+  }
+  document.querySelector('.sheet-ft .prominent').innerHTML = '<span class="spin"></span>正在拉取并校验…';
+  document.querySelector('.sheet-ft .prominent').disabled = true;
+  setTimeout(() => {
+    const id = 'p' + Date.now();
+    MOCK.profiles.push({ id, name, source: kind, active: false, needsApply: true, groups: 6, nodes: 40, updated: '刚刚', url: kind === 'remote' ? url : '', note: '已导入并通过语法预检，点击「应用此配置」生效' });
+    closeModal(); renderConfig();
+    showToast('已导入「' + name + '」，尚未应用到内核', 'ok');
+  }, 1000);
+}
+
+// ==================== Privilege Pre-Authorization ====================
+function openPrivilegeModal(kind) {
+  const info = {
+    tun: { title: '开启 TUN 模式需要管理员权限', why: 'TUN 通过创建虚拟网卡并接管系统路由表来接管所有应用的流量，macOS 要求 root 身份执行这些系统级写操作。', steps: ['安装 / 校验后台特权服务 Helper（LaunchDaemon）', '以 root 启动 mihomo 内核并创建 utun 接口', '写入 TUN 路由与 DNS 重定向，退出时自动还原'], version: 'Helper 1.0.35' },
+    route: { title: '修复 Tailscale 子网绕行需要管理员权限', why: '需要向系统路由表添加静态路由，让 Tailscale 子网不进入 ClashHalo 隧道，避免双隧道互抢。', steps: ['向路由表添加 4 条指向 utun4 的静态路由', '记录归属关系，关闭或退出时自动撤回这些路由'], version: '路由写入 (route add)' },
+    helper: { title: '安装并启动特权 Helper 服务', why: 'Helper 是以 root 运行的系统守护进程，只接受来自 ClashHalo 本体的签名连接，用于执行提权网络操作。', steps: ['校验 Helper 二进制签名与哈希', '向 /Library/LaunchDaemons 写入服务清单并加载', '通过 XPC 握手验证服务版本 1.0.35'], version: 'Helper 1.0.35' }
+  }[kind] || {};
+  document.getElementById('modalRoot').innerHTML =
+    '<div class="modal-backdrop" onclick="if(event.target===this)closeModal()">' +
+      '<div class="sheet sm" role="dialog" aria-modal="true" style="border-radius:12px">' +
+        '<div style="padding:20px 22px 14px;display:flex;gap:14px;align-items:flex-start">' +
+          '<div style="width:38px;height:38px;border-radius:10px;background:var(--accent-soft);color:var(--accent-strong);display:flex;align-items:center;justify-content:center;flex-shrink:0">' + ic('lock') + '</div>' +
+          '<div><div class="sheet-title" style="font-size:16px">' + info.title + '</div><div class="muted" style="margin-top:4px;font-size:11.5px">' + info.version + '</div></div>' +
+        '</div>' +
+        '<div class="sheet-body" style="padding-bottom:18px">' +
+          '<div class="inset" style="line-height:1.65"><div style="font-weight:600;margin-bottom:3px">为什么需要授权</div><div style="color:var(--text-2)">' + info.why + '</div></div>' +
+          '<div><div style="font-weight:600;margin-bottom:7px">授权后将执行以下操作（共 ' + info.steps.length + ' 步）</div>' +
+            info.steps.map((s,i) => '<div style="display:flex;gap:9px;padding:5px 0;align-items:flex-start"><span class="badge accent square" style="margin-top:1px">' + (i+1) + '</span><span style="line-height:1.5">' + s + '</span></div>').join('') + '</div>' +
+          '<div style="font-size:11px;color:var(--text-2);line-height:1.6;border-top:1px solid var(--sep);padding-top:10px">安全承诺：密码框由 macOS 系统原生弹出，ClashHalo 不会读取或保存你的密码；所有特权操作均有日志留痕。点「取消」不会触发系统密码框。</div>' +
+        '</div>' +
+        '<div class="sheet-ft"><button class="btn" onclick="closeModal();showToast(\'已取消授权，未弹出系统密码框\',\'info\')">取消</button><button class="btn prominent" onclick="showPrivilegeStep2()">继续授权</button></div>' +
+      '</div></div>';
+}
+function showPrivilegeStep2() {
+  document.getElementById('modalRoot').innerHTML =
+    '<div class="modal-backdrop">' +
+      '<div class="sheet sm" role="alertdialog" aria-modal="true" style="box-shadow:var(--shadow-sheet)">' +
+        '<div class="sheet-hd"><span style="color:var(--accent-strong);width:20px">' + ic('lock') + '</span><span class="sheet-title">系统授权（macOS 原生密码框模拟）</span></div>' +
+        '<div class="sheet-body">' +
+          '<div style="line-height:1.6;color:var(--text-2)">“ClashHalo” 正在尝试安装一个帮助程序。请输入管理员密码以允许此次更改。</div>' +
+          '<div style="display:flex;align-items:center;gap:12px;background:var(--inset);padding:12px;border-radius:8px">' +
+            '<div style="width:40px;height:44px;background:var(--surface);border-radius:7px;border:1px solid var(--border);display:flex;align-items:center;justify-content:center;color:var(--accent-strong)">' + ic('lock') + '</div>' +
+            '<div style="flex:1"><div style="font-weight:600;margin-bottom:5px">user</div><input class="input" type="password" value="prototype-demo" aria-label="管理员密码（原型模拟）"><div class="muted" style="font-size:10.5px;margin-top:4px">原型演示不会发送任何密码</div></div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="sheet-ft"><button class="btn" onclick="closeModal();showToast(\'系统授权已取消，未做任何提权修改\',\'info\')">取消</button><button class="btn prominent" onclick="finishPrivilege()">授权</button></div>' +
+      '</div></div>';
+  setTimeout(() => { document.querySelector('.modal-backdrop input[type=password]')?.focus(); }, 30);
+}
+function finishPrivilege() {
+  document.querySelector('.sheet-ft .prominent').innerHTML = '<span class="spin"></span>正在验证并配置…';
+  document.querySelector('.sheet-ft .prominent').disabled = true;
+  setTimeout(() => {
+    closeModal();
+    MOCK.tun = true; MOCK.tunBusy = false;
+    render();
+    showToast('Helper 已就绪，TUN 模式已开启（DNS 账本已 pin Wi-Fi）', 'ok');
+  }, 1200);
+}
+
+// ==================== Command Palette (⌘K) ====================
+let cmdQuery = '', cmdIdx = 0;
+function openCmdK() {
+  cmdQuery = ''; cmdIdx = 0;
+  renderCmdK();
+  setTimeout(() => document.getElementById('cmdkInput')?.focus(), 20);
+}
+function closeCmdK() { document.getElementById('cmdkRoot').innerHTML = ''; }
+function cmdItems() {
+  const pages = NAV_GROUPS.flatMap(g => g.items.map(i => ({ label: i.label, sub: '页面 · ' + g.label, icon: i.icon, act: 'navigate(\'' + i.id + '\');closeCmdK()' })));
+  pages.push({ label: 'DS v3 Quiet Precision', sub: '设计规范', icon: 'layer', act: 'navigate(\'design\');closeCmdK()' });
+  MOCK.profiles.forEach(p => pages.push({ label: p.name, sub: '配置档案 · ' + (p.id === MOCK.activeProfile ? '当前生效' : '点击去应用'), icon: 'sliders', act: 'navigate(\'config\');closeCmdK()' }));
+  pages.push({ label: MOCK.proxy ? '关闭系统代理' : '开启系统代理', sub: '动作', icon: 'globe', act: 'closeCmdK();toggleProxySwitch()' });
+  pages.push({ label: MOCK.tun ? '关闭 TUN' : '开启 TUN', sub: '动作（会先显示特权预授权说明）', icon: 'shield', act: 'closeCmdK();toggleTunSwitch()' });
+  pages.push({ label: '添加规则', sub: '动作', icon: 'plus', act: 'closeCmdK();openRuleSheet(\'add\')' });
+  const q = cmdQuery.trim().toLowerCase();
+  return q ? pages.filter(i => (i.label + i.sub).toLowerCase().includes(q)) : pages;
+}
+function renderCmdK() {
+  const items = cmdItems();
+  document.getElementById('cmdkRoot').innerHTML =
+    '<div class="cmdk" onclick="if(event.target===this)closeCmdK()">' +
+      '<div class="cmdk-panel" role="dialog" aria-modal="true" aria-label="命令面板">' +
+        '<div style="padding:12px;border-bottom:1px solid var(--sep)"><div class="search" style="width:100%">' + ic('search') + '<input id="cmdkInput" value="' + esc(cmdQuery) + '" placeholder="搜索页面、配置、节点或动作…" oninput="cmdQuery=this.value;cmdIdx=0;renderCmdK();document.getElementById(\'cmdkInput\').focus()" onkeydown="cmdKey(event)"></div></div>' +
+        '<div style="max-height:320px;overflow-y:auto;padding:6px">' +
+          (items.length ? items.map((it, i) =>
+            '<button class="cmdk-item' + (i === cmdIdx ? ' active' : '') + '" onclick="' + it.act + '">' + ic(it.icon) + '<span>' + esc(it.label) + '</span><span style="margin-left:auto;font-size:11px" class="muted">' + esc(it.sub) + '</span></button>'
+          ).join('') : '<div class="empty-state" style="min-height:100px"><div class="empty-desc">没有匹配「' + esc(cmdQuery) + '」的页面或动作</div></div>') +
+        '</div>' +
+        '<div style="padding:7px 12px;border-top:1px solid var(--sep);font-size:11px;color:var(--text-3)" class="num">↑↓ 选择 · ↵ 执行 · Esc 关闭</div>' +
+      '</div></div>';
+}
+function cmdKey(e) {
+  const items = cmdItems();
+  if (e.key === 'ArrowDown') { e.preventDefault(); cmdIdx = (cmdIdx + 1) % Math.max(items.length, 1); renderCmdK(); }
+  if (e.key === 'ArrowUp') { e.preventDefault(); cmdIdx = (cmdIdx - 1 + items.length) % Math.max(items.length, 1); renderCmdK(); }
+  if (e.key === 'Enter' && items[cmdIdx]) { e.preventDefault(); eval(items[cmdIdx].act); }
+  if (e.key === 'Escape') { e.preventDefault(); closeCmdK(); }
+}
+
+
+
+
+
+// ==================== Design System Page (DS v3 Quiet Precision) ====================
+function renderDesign() {
+  toolbarWrap(
+    '<span class="pt-title">Quiet Precision</span><span class="muted" style="font-size:12.5px">DS v3 · 暖石纸感 · 墨色动作 · 品牌紫点睛</span>' +
+    '<div class="pt-spacer"></div>'
+  );
+  const swatches = [
+    ['sidebarBg', '侧栏暖石外壳', 'var(--sidebar)', '#EAE9E4', '#131313'],
+    ['windowBg / chromeBg', '画布与顶栏（同色）', 'var(--window)', '#F4F3F0', '#191919'],
+    ['surfaceBg (cardBg)', '抬升卡片 / 表格', 'var(--surface)', '#FFFFFF', '#212121'],
+    ['insetBg', '卡内浅井 / 只读分组', 'var(--inset)', '#F6F5F2', '#1B1B1B'],
+    ['controlBg', '真实输入井', 'var(--control)', '#EEEDE8', '#2D2D2B'],
+    ['ink / onInk', '墨色主 CTA', 'var(--ink)', '#1F1F1D', '#F2F1EC'],
+    ['segSelected', '中性选中胶囊', 'var(--seg-selected)', '#FFFFFF', '#3A3936'],
+    ['accent', '品牌紫（点睛/焦点环）', 'var(--accent)', '#65428A', '#C4AEF0']
+  ];
+  setPageContent(
+    '<div class="subtitle-lead">借 Claude 的暖石纸感壳层、留白呼吸与触控温度，借 Cursor 的墨色高对比 CTA、中性选中胶囊、等宽数字与键盘优先命令栏。品牌紫不再大面积刷按钮或导航，而是作为精确的信号色。</div>' +
+
+    '<div class="card mb-16">' + cardHd('layer', '核心表面与动作 Token（点击复制）') +
+      '<div class="swatch-grid">' +
+        swatches.map(s => '<button class="swatch" onclick="navigator.clipboard&&navigator.clipboard.writeText(\'' + s[3] + '\');showToast(\'已复制 ' + s[3] + '\',\'ok\')">' +
+          '<div class="swatch-color" style="background:' + s[2] + '"></div>' +
+          '<div class="swatch-meta"><div style="font-weight:600">' + s[0] + '</div><code>' + (document.documentElement.dataset.theme === 'dark' ? s[4] : s[3]) + '</code><div class="muted" style="margin-top:2px;font-size:10.5px">' + s[1] + '</div></div>' +
+        '</button>').join('') +
+      '</div></div>' +
+
+    '<div class="card mb-16">' + cardHd('layer', '真实嵌套表面剖面（sidebar → canvas → surface → inset / control / ink）') +
+      '<div style="display:grid;grid-template-columns:180px 1fr;border-radius:10px;overflow:hidden;border:1px solid var(--border);min-height:220px">' +
+        '<div style="background:var(--sidebar);padding:14px;border-right:1px solid var(--sep)">' +
+          '<div class="muted" style="font-size:10.5px;margin-bottom:10px">sidebarBg</div>' +
+          '<div class="sb-item selected" style="margin-bottom:4px">' + ic('gauge') + '<span>仪表盘</span></div>' +
+          '<div class="sb-item">' + ic('diamond') + '<span>代理节点</span></div>' +
+          '<div class="sb-item">' + ic('listRect') + '<span>规则</span></div>' +
+        '</div>' +
+        '<div style="background:var(--window);padding:18px">' +
+          '<div class="muted" style="font-size:10.5px;margin-bottom:10px">windowBg = chromeBg（顶栏与画布同色）</div>' +
+          '<div class="card" style="margin-bottom:0">' + cardHd('layer', 'surfaceBg 抬升卡片 · 发丝边 + 极弱暖影') +
+            '<div class="inset" style="margin-bottom:12px"><div class="muted" style="font-size:11px;margin-bottom:9px">insetBg 浅井 —— 只读信息分组、代码摘录、折叠行</div>' +
+              '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">' +
+                '<input class="input mono" style="max-width:230px" value="controlBg 输入井" readonly>' +
+                segControl('dsDemoSeg', ['规则','全局','直连'], '规则', "showToast('分段器切换演示','info')") +
+                '<button class="btn">次要按钮（surface + 发丝边）</button>' +
+                '<button class="btn prominent">墨色主 CTA (.prominent)</button>' +
+              '</div></div>' +
+            '<div class="inset mono" style="padding:9px 12px;font-size:11px;color:var(--text-2)">preview: DOMAIN-SUFFIX, openai.com → 节点选择</div>' +
+          '</div>' +
+        '</div>' +
+      '</div></div>' +
+
+    '<div class="grid g-2 mb-16">' +
+      '<div class="card">' + cardHd('sliders', '动作层级：一个屏幕只让一个动作喊得最大声') +
+        '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px"><button class="btn">次要动作</button><button class="btn prominent">主要动作</button><button class="btn warning">需关注</button><button class="btn destructive">删除…</button><button class="btn plain">文本链接</button></div>' +
+        '<div class="inset" style="font-size:11.5px;color:var(--text-2);line-height:1.7"><b style="color:var(--text)">契约：</b>次按钮白底发丝边；主 CTA 用墨色（Dark 象牙白）；危险按钮在列表与工具栏中默认用线框红字，仅在确认弹窗里用实心红，避免工具栏一排红按钮。</div>' +
+        '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px"><span class="badge accent">accent 轻徽标</span><span class="badge ok">运行正常</span><span class="badge warn">待应用</span><span class="badge error">目标失效</span></div>' +
+      '</div>' +
+      '<div class="card">' + cardHd('chart', '字阶与数字对齐（Cursor 式精度）') +
+        '<div style="font-size:20px;font-weight:600;letter-spacing:-0.35px;margin-bottom:8px">dsPageTitle 20 Semibold</div>' +
+        '<div style="font-size:13px;font-weight:600;margin-bottom:6px">dsCardLabel 13 Semibold 卡片标题</div>' +
+        '<div style="font-size:12px;margin-bottom:6px">dsBody 12 —— 干净克制的正文与说明</div>' +
+        '<div class="mono muted" style="margin-bottom:8px">dsMono · 192.0.2.18:7890</div>' +
+        '<div style="font-size:28px;font-weight:600;letter-spacing:-0.8px;font-variant-numeric:tabular-nums">1.24 GB <span class="muted" style="font-size:12px;font-weight:400">↓ 4.82 MB/s · tabular-nums</span></div>' +
+      '</div>' +
+    '</div>' +
+
+    '<div class="card">' + cardHd('check', '五态基线（顶栏「全局数据五态」下拉可在每个页面实时切换）') +
+      '<div class="grid g-3">' +
+        '<div class="inset"><div class="badge">1. 空状态</div><div style="margin-top:8px;font-weight:600;font-size:13px">尚未导入任何配置</div><div class="muted" style="margin:4px 0 10px;line-height:1.5">一句人话说清现状 + 一个直接可点的下一步。</div><button class="btn sm prominent" onclick="navigate(\'config\')">去导入配置</button></div>' +
+        '<div class="inset"><div class="badge">2. 加载中</div><div class="skel" style="height:11px;margin:10px 0 8px;width:75%"></div><div class="skel" style="height:11px;margin-bottom:12px;width:50%"></div><span class="muted" style="font-size:11px"><span class="spin"></span> 原位进度，不清空旧数据</span></div>' +
+        '<div class="inset"><div class="badge error">3. 出错</div><div class="banner error" style="padding:7px 9px;margin-top:8px;font-size:11px">内核连接中断，正在自动重试</div><div class="muted" style="margin-top:6px;font-size:11px">中文人话 + 保留现场，错误行固定占位</div></div>' +
+        '<div class="inset"><div class="badge">4. 禁用</div><div style="display:flex;gap:8px;align-items:center;margin:10px 0"><button class="btn sm" disabled>开启 TUN</button><span class="muted" style="font-size:11px">需先安装 Helper</span></div><div class="muted" style="font-size:11px">禁用原因紧邻控件说明</div></div>' +
+        '<div class="inset"><div class="badge ok">5. 成功</div><div class="muted" style="margin:8px 0 10px;font-size:11px">原地状态更新 + 底部唯一 Toast</div><button class="btn sm" onclick="showToast(\'已保存并应用配置\',\'ok\')">触发成功反馈</button></div>' +
+        '<div class="inset"><div class="badge accent">+ 特权预授权</div><div class="muted" style="margin:8px 0 10px;font-size:11px">先讲清为什么需要 root 与具体步骤，再弹密码框</div><button class="btn sm" onclick="openPrivilegeModal(\'tun\')">查看两段式授权</button></div>' +
+      '</div></div>'
+  );
+}
+
+// ==================== Global Events & Init ====================
+document.addEventListener('keydown', (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    if (document.getElementById('cmdkRoot').innerHTML) closeCmdK(); else openCmdK();
+    return;
+  }
+  if (e.key === 'Escape') {
+    if (document.getElementById('cmdkRoot').innerHTML) closeCmdK();
+    else closeModal();
+  }
+});
+// URL hash deep link support: preview.html#dashboard or #design
+window.addEventListener('hashchange', () => {
+  const h = location.hash.replace('#', '');
+  if (h && (NAV_GROUPS.some(g => g.items.some(i => i.id === h)) || h === 'design')) navigate(h);
+});
+(function init() {
+  const params = new URLSearchParams(location.search);
+  const h = location.hash.replace('#', '') || params.get('page') || '';
+  if (h && (NAV_GROUPS.some(g => g.items.some(i => i.id === h)) || h === 'design')) state.route = h;
+  const t = params.get('theme');
+  if (t === 'dark' || t === 'light' || t === 'system') setTheme(t);
+  const st = params.get('state');
+  if (st && ['normal','loading','error','empty'].includes(st)) { state.dataState = st; document.getElementById('stateSel').value = st; }
+  render();
+  const modal = params.get('modal');
+  if (modal === 'rule-edit') openRuleSheet('edit', 2);
+  if (modal === 'rule-add') openRuleSheet('add');
+  if (modal === 'sub-groups') openSubSheet();
+  if (modal === 'privilege') openPrivilegeModal('tun');
+  if (modal === 'wipe') openConfirmWipe();
+  if (modal === 'cmdk') openCmdK();
+})();
+
+
+</script>
+</body>
+</html>

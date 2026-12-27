@@ -2,6 +2,7 @@ import Foundation
 import Combine
 import SwiftUI
 
+@MainActor
 final class KernelManager: ObservableObject {
     static let shared = KernelManager()
     @AppStorage("kernel.channel") var channel = "stable"   // stable | alpha
@@ -22,6 +23,10 @@ final class KernelManager: ObservableObject {
     /// Last integrity outcome shown in the kernel management card.
     @Published var lastIntegrityStatus = ""
     @Published var lastKernelSource = ""
+    /// Re-entrancy guard for kernel binary swap (activateBuiltin / activate).
+    /// Protected by @MainActor; prevents two concurrent swapAndLaunch runs from
+    /// stopping the kernel and replacing bin/mihomo underneath each other.
+    private(set) var switching = false
 
     struct CustomKernelTrust: Identifiable, Equatable {
         let id = UUID()
@@ -40,7 +45,7 @@ final class KernelManager: ObservableObject {
     @AppStorage("kernel.trustedCustomHashes") private var trustedCustomHashesJSON = ""
 
     private let dir = NSHomeDirectory() + "/Library/Application Support/ClashHalo/kernels"
-    private var binPath: String { NSHomeDirectory() + "/Library/Application Support/ClashHalo/bin/mihomo" }
+    nonisolated private var binPath: String { NSHomeDirectory() + "/Library/Application Support/ClashHalo/bin/mihomo" }
     @AppStorage("kernel.active") var activeTag = "内置"
     /// Version string of the currently running `bin/mihomo` (e.g. "1.19.28"),
     /// refreshed on scan / after activate. UI uses this to decide "使用中" vs "启用".
@@ -197,7 +202,7 @@ final class KernelManager: ObservableObject {
     }
 
     /// Parse `mihomo -v` output → "1.19.28" (no leading v). nil if unreadable.
-    private static func readVersion(at path: String) -> String? {
+    nonisolated private static func readVersion(at path: String) -> String? {
         guard FileManager.default.isExecutableFile(atPath: path) else { return nil }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: path)
@@ -267,6 +272,13 @@ final class KernelManager: ObservableObject {
     /// Returns true if the new kernel is reachable after the swap.
     @discardableResult
     func activateBuiltin() async -> Bool {
+        guard !switching else {
+            note = "已有内核切换正在进行，请稍候"
+            AppModel.shared.logKernel("内核切换忽略重复请求：switching=true")
+            return false
+        }
+        switching = true
+        defer { switching = false }
         let fm = FileManager.default
         guard let bundled = bundledMihomoURL else {
             await MainActor.run { self.note = "内置内核缺失（打包未含 mihomo）" }
@@ -319,6 +331,13 @@ final class KernelManager: ObservableObject {
     @discardableResult
     func activate(_ tag: String) async -> Bool {
         if tag == "内置" { return await activateBuiltin() }
+        guard !switching else {
+            note = "已有内核切换正在进行，请稍候"
+            AppModel.shared.logKernel("内核切换忽略重复请求（\(tag)）：switching=true")
+            return false
+        }
+        switching = true
+        defer { switching = false }
         let slotName = tag == "正式版" ? "stable" : "alpha"
         let src = dir + "/\(slotName)/mihomo"
         let fm = FileManager.default
@@ -466,14 +485,15 @@ final class KernelManager: ObservableObject {
             }
         }
 
+        let destBinPath = self.binPath
         let installed = await Task.detached(priority: .userInitiated) { () -> Bool in
             do {
                 try fm.createDirectory(
-                    atPath: (self.binPath as NSString).deletingLastPathComponent,
+                    atPath: (destBinPath as NSString).deletingLastPathComponent,
                     withIntermediateDirectories: true
                 )
-                try fm.moveItem(atPath: stagedPath, toPath: self.binPath)
-                try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: self.binPath)
+                try fm.moveItem(atPath: stagedPath, toPath: destBinPath)
+                try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: destBinPath)
                 return true
             } catch {
                 try? fm.removeItem(atPath: stagedPath)

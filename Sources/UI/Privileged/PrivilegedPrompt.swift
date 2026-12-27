@@ -135,7 +135,7 @@ private struct PrivilegedPromptView: View {
             footer
         }
         .frame(width: 420)
-        .background(DS.Palette.cardBg)
+        .background(DS.Palette.surfaceBg)
     }
 
     private var header: some View {
@@ -193,7 +193,7 @@ private struct PrivilegedPromptView: View {
         .padding(.horizontal, DS.Spacing.xl)
         .padding(.vertical, DS.Spacing.l)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(DS.Palette.controlBg.opacity(0.5))
+        .background(DS.Palette.insetBg)
     }
 
     private func versionPill(_ text: String, muted: Bool) -> some View {

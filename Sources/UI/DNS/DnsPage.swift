@@ -92,7 +92,7 @@ struct DnsPage: View {
                     }
                     Spacer(minLength: 0)
                 }
-                .padding(.horizontal, DS.Spacing.xl).padding(.bottom, DS.Spacing.xxl)
+                .dsPageScrollInsets()
             }
         }
     }

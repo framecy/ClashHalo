@@ -33,7 +33,14 @@ else
 fi
 
 echo "== Top-level card chrome (must use dsCardChrome) =="
-echo "OK"
+if rg -n --glob '*.swift' --glob '!Sources/UI/DesignTokens.swift' \
+    'Palette\.cardBg' \
+    Sources | rg -v ':\s*//' ; then
+    echo "FAIL: legacy cardBg token reference found; use DS.Palette.surfaceBg (elevated surface) / insetBg / overlayBg / dsCardChrome"
+    fail=1
+else
+    echo "OK"
+fi
 
 echo "== Deprecated single-parameter onChange in UI =="
 if rg -n --glob '*.swift' '\.onChange\(of: [^)]+\) \{ [^_][^,]* in' Sources/UI Sources/App; then
@@ -41,6 +48,31 @@ if rg -n --glob '*.swift' '\.onChange\(of: [^)]+\) \{ [^_][^,]* in' Sources/UI S
     fail=1
 else
     echo "OK"
+fi
+
+echo "== Shared static JSONDecoder instances (not thread-safe) =="
+if rg -n --glob '*.swift' 'static (let|var) \w+[^=]*= JSONDecoder\(' Sources; then
+    echo "FAIL: static JSONDecoder cache is unsafe across threads; instantiate JSONDecoder() per decode inside autoreleasepool"
+    fail=1
+else
+    echo "OK"
+fi
+
+
+echo "== KernelManager @MainActor & switch guard =="
+if rg -q -U '@MainActor\s*final class KernelManager' Sources/XPC/KernelManager.swift && rg -q 'guard !switching' Sources/XPC/KernelManager.swift; then
+    echo "OK"
+else
+    echo "FAIL: KernelManager must remain @MainActor and keep switching re-entrancy guard"
+    fail=1
+fi
+
+echo "== TunnelDNSLedger transaction lock =="
+if rg -q 'txnLock.acquire\(\)' Sources/Model/TunnelDNSLedger.swift && rg -q 'stateLock' Sources/Model/TunnelDNSLedger.swift; then
+    echo "OK"
+else
+    echo "FAIL: TunnelDNSLedger must serialize cross-await transactions via txnLock and protect snapshots with stateLock"
+    fail=1
 fi
 
 exit $fail

@@ -2,10 +2,6 @@ import Foundation
 import Combine
 import SwiftUI
 
-private struct SafeDecoder: @unchecked Sendable {
-    static let shared = JSONDecoder()
-}
-
 @MainActor final class MihomoClient: ObservableObject {
     static let shared = MihomoClient()
 
@@ -124,7 +120,10 @@ private struct SafeDecoder: @unchecked Sendable {
         let (data, resp) = try await session.data(for: req)
         try ensure2xx(resp, data: data)
         return try autoreleasepool {
-            try SafeDecoder.shared.decode(T.self, from: data)
+            // Per-call JSONDecoder: JSONDecoder is NOT thread-safe. Never cache one
+            // in a global static — HTTP responses and nonisolated WebSocket receive
+            // callbacks decode concurrently on different threads.
+            try JSONDecoder().decode(T.self, from: data)
         }
     }
 
@@ -300,9 +299,9 @@ private struct SafeDecoder: @unchecked Sendable {
         // Largest and most frequent decode in the app (every 1.5 s, one object
         // per live connection). Pool it like the generic `get` path already does
         // so JSONDecoder's temporaries drain here instead of piling up in the
-        // caller's run-loop pool.
+        // caller's run-loop pool. Local decoder only (thread-safe).
         return try autoreleasepool {
-            try SafeDecoder.shared.decode(ConnectionsSnapshot.self, from: data)
+            try JSONDecoder().decode(ConnectionsSnapshot.self, from: data)
         }
     }
 
@@ -345,7 +344,9 @@ private struct SafeDecoder: @unchecked Sendable {
             if let h = resp as? HTTPURLResponse, h.statusCode != 200 {
                 throw MihomoError.http(h.statusCode)
             }
-            let v = try SafeDecoder.shared.decode(MihomoVersion.self, from: data)
+            let v = try autoreleasepool {
+                try JSONDecoder().decode(MihomoVersion.self, from: data)
+            }
             version = v.version
             reachable = true
             lastProbeError = nil
@@ -441,7 +442,7 @@ private struct SafeDecoder: @unchecked Sendable {
             case .success(let msg):
                 autoreleasepool {
                     if case .string(let s) = msg, let data = s.data(using: .utf8),
-                       let v = try? SafeDecoder.shared.decode(T.self, from: data) {
+                       let v = try? JSONDecoder().decode(T.self, from: data) {
                         onValue(v)   // onValue hops to @MainActor itself
                     }
                 }

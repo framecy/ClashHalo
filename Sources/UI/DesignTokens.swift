@@ -35,29 +35,45 @@ enum DS {
         /// Strong accent for emphasis strokes / text on light fills.
         static let accentStrong = dyn("DS.accentStrong", light: NSColor(srgbRed: 0x4A / 255.0, green: 0x2F / 255.0, blue: 0x6B / 255.0, alpha: 1), dark: NSColor(srgbRed: 0xC9 / 255.0, green: 0xB4 / 255.0, blue: 0xEE / 255.0, alpha: 1))
 
-        // MARK: Surfaces (L0–L3 + overlay)
+        // MARK: Surfaces — relative roles (canvas / chrome / sidebar / surface / inset / control)
+        //
+        // Invariant: sidebar and chrome are NEVER brighter than canvas; a surface
+        // is always brighter than canvas; inset and control wells are always
+        // darker than the parent surface they sit on. Docs/design.md §2.
 
-        /// L0 — main content window background.
-        /// Light sits a half-step cooler/deeper than pure system gray so white
-        /// cards lift with air rather than looking pasted on a flat sheet.
-        static let windowBg = dyn("DS.windowBg", light: NSColor(srgbRed: 0xEE / 255.0, green: 0xEE / 255.0, blue: 0xF3 / 255.0, alpha: 1), dark: NSColor(srgbRed: 0x1C / 255.0, green: 0x1C / 255.0, blue: 0x1E / 255.0, alpha: 1))
+        /// Canvas (`windowBg`) — main content floor. Neutral cool grey.
+        static let windowBg = dyn("DS.windowBg", light: NSColor(srgbRed: 0xF4 / 255.0, green: 0xF3 / 255.0, blue: 0xF0 / 255.0, alpha: 1), dark: NSColor(srgbRed: 0x19 / 255.0, green: 0x19 / 255.0, blue: 0x19 / 255.0, alpha: 1))
 
-        /// L1 — sidebar background (may sit under vibrancy).
-        static let sidebarBg = dyn("DS.sidebarBg", light: NSColor(srgbRed: 0xE8 / 255.0, green: 0xE8 / 255.0, blue: 0xED / 255.0, alpha: 1), dark: NSColor(srgbRed: 0x24 / 255.0, green: 0x24 / 255.0, blue: 0x26 / 255.0, alpha: 1))
+        /// Sidebar — always half a step darker than canvas in both Light and Dark.
+        static let sidebarBg = dyn("DS.sidebarBg", light: NSColor(srgbRed: 0xEA / 255.0, green: 0xE9 / 255.0, blue: 0xE4 / 255.0, alpha: 1), dark: NSColor(srgbRed: 0x13 / 255.0, green: 0x13 / 255.0, blue: 0x13 / 255.0, alpha: 1))
 
-        /// L2 — elevated card / panel surface.
-        static let cardBg = dyn("DS.cardBg", light: NSColor.white, dark: NSColor(srgbRed: 0x2C / 255.0, green: 0x2C / 255.0, blue: 0x2E / 255.0, alpha: 1))
+        /// Top toolbar / filter strip — same fill as canvas so there is no third
+        /// bright band between window title bar and content; separated by `separator`.
+        static let chromeBg = dyn("DS.chromeBg", light: NSColor(srgbRed: 0xF4 / 255.0, green: 0xF3 / 255.0, blue: 0xF0 / 255.0, alpha: 1), dark: NSColor(srgbRed: 0x19 / 255.0, green: 0x19 / 255.0, blue: 0x19 / 255.0, alpha: 1))
 
-        /// L3 — control / chip / selected strip fill.
-        /// Light stays close to window gray (not muddy mid-gray) so controls
-        /// inside white cards remain quiet.
-        static let controlBg = dyn("DS.controlBg", light: NSColor(srgbRed: 0xF2 / 255.0, green: 0xF2 / 255.0, blue: 0xF7 / 255.0, alpha: 1), dark: NSColor(srgbRed: 0x3A / 255.0, green: 0x3A / 255.0, blue: 0x3C / 255.0, alpha: 1))
+        /// Surface — elevated card / panel / sheet background. Only for top-level surfaces
+        /// or topology node glyphs, never for nested wells inside a card (use `insetBg`).
+        static let surfaceBg = dyn("DS.surfaceBg", light: NSColor.white, dark: NSColor(srgbRed: 0x21 / 255.0, green: 0x21 / 255.0, blue: 0x21 / 255.0, alpha: 1))
+        /// Back-compat alias for `surfaceBg`. New code must use `surfaceBg` (design-audit enforces it outside DesignTokens.swift).
+        static let cardBg = surfaceBg
 
-        /// Toolbar strip / chrome band behind filters.
-        static let chromeBg = dyn("DS.chromeBg", light: NSColor(srgbRed: 0xFB / 255.0, green: 0xFB / 255.0, blue: 0xFD / 255.0, alpha: 0.94), dark: NSColor(srgbRed: 0x22 / 255.0, green: 0x22 / 255.0, blue: 0x24 / 255.0, alpha: 0.92))
+        /// Inset well (`insetBg`) — grouped / nested surface INSIDE a card.
+        /// Always slightly darker than `cardBg` so nested rows never float white-on-white.
+        static let insetBg = dyn("DS.insetBg", light: NSColor(srgbRed: 0xF6 / 255.0, green: 0xF5 / 255.0, blue: 0xF2 / 255.0, alpha: 1), dark: NSColor(srgbRed: 0x1B / 255.0, green: 0x1B / 255.0, blue: 0x1B / 255.0, alpha: 1))
 
-        /// Overlay / toast material base (usually paired with ultraThinMaterial).
-        static let overlayBg = dyn("DS.overlayBg", light: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.88), dark: NSColor(srgbRed: 0x2C / 255.0, green: 0x2C / 255.0, blue: 0x2E / 255.0, alpha: 0.88))
+        /// Input well (`controlBg`) — text fields, menu picker wells, segmented tracks.
+        /// Light: recessed darker than both `windowBg` and `cardBg`. Dark: lifted to
+        /// `3A3A3C` (one step brighter than `cardBg`) + `controlBorder` so fields
+        /// separate from dark cards without muddy blacks. Never equals `cardBg`.
+        static let controlBg = dyn("DS.controlBg", light: NSColor(srgbRed: 0xEE / 255.0, green: 0xED / 255.0, blue: 0xE8 / 255.0, alpha: 1), dark: NSColor(srgbRed: 0x2D / 255.0, green: 0x2D / 255.0, blue: 0x2B / 255.0, alpha: 1))
+
+        /// Overlay — floating popovers / tooltips / toasts (paired with material or shadow).
+        static let overlayBg = dyn("DS.overlayBg", light: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.96), dark: NSColor(srgbRed: 0x2A / 255.0, green: 0x2A / 255.0, blue: 0x28 / 255.0, alpha: 0.96))
+        /// Ink — high-contrast monochrome primary CTA (Cursor-like discipline).
+        static let ink = dyn("DS.ink", light: NSColor(srgbRed: 0x1F / 255.0, green: 0x1F / 255.0, blue: 0x1D / 255.0, alpha: 1), dark: NSColor(srgbRed: 0xF2 / 255.0, green: 0xF1 / 255.0, blue: 0xEC / 255.0, alpha: 1))
+        static let onInk = dyn("DS.onInk", light: NSColor.white, dark: NSColor(srgbRed: 0x1F / 255.0, green: 0x1F / 255.0, blue: 0x1D / 255.0, alpha: 1))
+        /// Selected neutral pill fill for segmented controls.
+        static let segSelected = dyn("DS.segSelected", light: NSColor.white, dark: NSColor(srgbRed: 0x3A / 255.0, green: 0x39 / 255.0, blue: 0x36 / 255.0, alpha: 1))
 
         // MARK: Status
 
@@ -108,10 +124,12 @@ enum DS {
         /// Card / control outline. Light keeps a soft edge (not a hard wireframe);
         /// structure comes from shadow + surface lift as much as stroke.
         static let border = dyn("DS.border", light: NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.06), dark: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.10))
+        /// Crisper hairline for controls (buttons, inputs, pickers) than card `border`.
+        static let controlBorder = dyn("DS.controlBorder", light: NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.11), dark: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.14))
         static let separator = dyn("DS.separator", light: NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.05), dark: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.08))
 
         /// Ambient card shadow (outer soft lift) — light only; dark relies on surface lift.
-        static let cardShadow = dyn("DS.cardShadow", light: NSColor(srgbRed: 0x1A / 255.0, green: 0x1A / 255.0, blue: 0x2E / 255.0, alpha: 0.10), dark: NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0))
+        static let cardShadow = dyn("DS.cardShadow", light: NSColor(srgbRed: 0x1F / 255.0, green: 0x1C / 255.0, blue: 0x17 / 255.0, alpha: 0.05), dark: NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0))
 
         /// Tight contact shadow under cards — light only; pairs with `cardShadow`.
         static let cardShadowContact = dyn("DS.cardShadowContact", light: NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.04), dark: NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0))
@@ -204,6 +222,12 @@ enum DS {
         static let chromeHeight: CGFloat = Spacing.m + controlHeight + Spacing.m
         /// Horizontal inset shared by toolbar strips, table/list content, and sidebar header/footer.
         static let pageContentInset: CGFloat = Spacing.xl
+        /// Unified vertical inset between top chrome bottom divider and first content row (16pt).
+        static let contentTopInset: CGFloat = Spacing.l
+        /// Unified bottom padding below all page content / lists / tables (20pt).
+        static let contentBottomInset: CGFloat = Spacing.xl
+        /// Fixed height of each status row in the sidebar bottom status footer (matches nav row height: 20 + 8×2 = 36pt).
+        static let sidebarStatusRowHeight: CGFloat = 36
         static let statHeight:    CGFloat = 64
         static let cardRow:       CGFloat = 208
         /// Config profile cards share a fixed min height so active/inactive CTAs don't change size.
@@ -214,6 +238,8 @@ enum DS {
         static let sidebarMax:    CGFloat = 280
         /// Sidebar nav row vertical inset (each side) — 8pt grid.
         static let sidebarRowVInset: CGFloat = Spacing.s
+        /// Shared vertical spacing between navigation rows in sidebar & settings rail.
+        static let navRowSpacing: CGFloat = 2
         /// Extra gap under app header before the first section ("监控").
         static let sidebarSectionTop: CGFloat = Spacing.m
         /// Menu-bar panel scroll-area cap (UI-12): with 20 groups + 10 profiles
@@ -244,7 +270,7 @@ enum DS {
 // 22 page title · 17 section · 13 label · 12 body · 11 caption · 20 stat.
 
 extension Font {
-    static let dsPageTitle    = Font.system(size: 22, weight: .bold)
+    static let dsPageTitle    = Font.system(size: 20, weight: .semibold)
     static let dsSection      = Font.system(size: 17, weight: .semibold)
     static let dsLabel        = Font.system(size: 13)
     static let dsCardLabel    = Font.system(size: 13, weight: .semibold)
@@ -255,7 +281,7 @@ extension Font {
     static let dsBodyBold     = Font.system(size: 12, weight: .bold)
     static let dsMono         = Font.system(size: 12, design: .monospaced)
     static let dsMonoBold     = Font.system(size: 12, weight: .bold, design: .monospaced)
-    static let dsStatValue    = Font.system(size: 20, weight: .bold, design: .rounded)
+    static let dsStatValue    = Font.system(size: 22, weight: .semibold)
     static let dsCaption      = Font.system(size: 11)
 }
 
@@ -312,10 +338,11 @@ struct DSSegmentedControl<Value: Hashable>: View {
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-                    .foregroundStyle(selected ? Color.white : Color.primary)
+                    .foregroundStyle(selected ? Color.primary : Color.primary.opacity(0.78))
                     .background(
                         DS.Shape.control()
-                            .fill(selected ? DS.Palette.accent : Color.clear)
+                            .fill(selected ? DS.Palette.segSelected : Color.clear)
+                            .shadow(color: selected ? Color.black.opacity(0.07) : Color.clear, radius: 2, x: 0, y: 1)
                     )
                     .contentShape(DS.Shape.control())
                 }
@@ -329,7 +356,7 @@ struct DSSegmentedControl<Value: Hashable>: View {
         .padding(capsuleInset)
         .frame(height: DS.Layout.controlHeight)
         .background(DS.Shape.control().fill(DS.Palette.controlBg))
-        .overlay(DS.Shape.control().stroke(DS.Palette.border, lineWidth: 1))
+        .overlay(DS.Shape.control().stroke(DS.Palette.controlBorder, lineWidth: 1))
         .clipShape(DS.Shape.control())
         .accessibilityElement(children: .contain)
     }
@@ -379,7 +406,10 @@ struct SettingsModifiedIndicator: View {
 struct DSCompactSwitch: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let isOn: Bool
-    var onColor: Color = DS.Palette.accent
+    /// Quiet Precision: generic business toggles use monochrome `ink` so dense
+    /// switch lists don't flood the screen with purple. Semantic switches pass
+    /// `ok` (Proxy) or `accent` (TUN) explicitly.
+    var onColor: Color = DS.Palette.ink
     var isEnabled: Bool = true
     var accessibilityText: String = ""
     let action: () -> Void
@@ -494,7 +524,7 @@ struct DSMenuPicker<Value: Hashable>: View {
             .padding(.horizontal, DS.Spacing.s)
             .frame(height: DS.Layout.controlHeight, alignment: .center)
             .background(DS.Shape.control().fill(DS.Palette.controlBg))
-            .overlay(DS.Shape.control().stroke(DS.Palette.border, lineWidth: 1))
+            .overlay(DS.Shape.control().stroke(DS.Palette.controlBorder, lineWidth: 1))
             .contentShape(DS.Shape.control())
         }
         .buttonStyle(.plain)
@@ -543,7 +573,7 @@ struct DSMenuPicker<Value: Hashable>: View {
                 }
             }
             .frame(minWidth: 180, maxWidth: 320, maxHeight: choices.isEmpty ? 80 : 200)
-            .background(DS.Palette.cardBg)
+            .background(DS.Palette.overlayBg)
         }
     }
 }
@@ -585,7 +615,7 @@ struct DSButtonStyle: ButtonStyle {
     private var foreground: Color {
         switch variant {
         case .secondary: return .primary
-        case .prominent: return colorScheme == .dark ? DS.Palette.accentStrong : .white
+        case .prominent: return DS.Palette.onInk
         case .destructive: return .white
         case .warning: return DS.Palette.warnText
         case .plain: return DS.Palette.accentStrong
@@ -593,14 +623,13 @@ struct DSButtonStyle: ButtonStyle {
     }
 
     private var strokeColor: Color {
-        if variant == .prominent, colorScheme == .dark { return DS.Palette.accent.opacity(0.55) }
         return stroke
     }
 
     private var fill: Color {
         switch variant {
-        case .secondary: return DS.Palette.controlBg
-        case .prominent: return colorScheme == .dark ? DS.Palette.accent.opacity(0.18) : DS.Palette.accent
+        case .secondary: return DS.Palette.surfaceBg
+        case .prominent: return DS.Palette.ink
         case .warning: return DS.Palette.warn.opacity(0.22)
         case .destructive: return DS.Palette.error
         case .plain: return .clear
@@ -609,7 +638,8 @@ struct DSButtonStyle: ButtonStyle {
 
     private var stroke: Color {
         switch variant {
-        case .secondary: return DS.Palette.border
+        case .secondary: return DS.Palette.controlBorder
+        case .destructive: return DS.Palette.controlBorder
         case .warning: return DS.Palette.warn.opacity(0.55)
         default: return .clear
         }
@@ -645,9 +675,9 @@ struct DSTextFieldStyle: TextFieldStyle {
             .font(.dsBody)
             .padding(.horizontal, DS.Spacing.s)
             .frame(height: DS.Layout.controlHeight)
-            .background(DS.Palette.controlBg)
+        .background(DS.Palette.controlBg)
             .clipShape(DS.Shape.control())
-            .overlay(DS.Shape.control().stroke(DS.Palette.border, lineWidth: 1))
+        .overlay(DS.Shape.control().stroke(DS.Palette.controlBorder, lineWidth: 1))
     }
 }
 
@@ -674,7 +704,7 @@ extension View {
             .frame(height: DS.Layout.controlHeight)
             .frame(maxWidth: maxWidth)
             .background(DS.Shape.control().fill(DS.Palette.controlBg))
-            .overlay(DS.Shape.control().stroke(DS.Palette.border, lineWidth: 1))
+            .overlay(DS.Shape.control().stroke(DS.Palette.controlBorder, lineWidth: 1))
     }
 
     /// Deprecated: native Picker chrome is not dimensionally stable. Use
@@ -707,21 +737,61 @@ extension View {
     func dsCardChrome(radius: CGFloat = DS.Radius.card) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         return self
-            .background(shape.fill(DS.Palette.cardBg))
+            .background(shape.fill(DS.Palette.surfaceBg))
             .overlay(shape.stroke(DS.Palette.border, lineWidth: 1))
             .shadow(color: DS.Palette.cardShadowContact, radius: 2, x: 0, y: 1)
             .shadow(color: DS.Palette.cardShadow, radius: 16, x: 0, y: 6)
     }
 
-    /// Nested / control-surface chrome at `Radius.control` (6).
-    /// For surfaces **inside** a top-level card, chips, or compact control shells.
-    /// Do **not** use for page-grid sibling cards (those must use `dsCardChrome`).
-    /// No ambient shadow — nested surfaces stay flat so the parent card breathes.
-    func dsControlChrome(radius: CGFloat = DS.Radius.control) -> some View {
+    /// Nested inset surface INSIDE a top-level card — uses `insetBg` (slightly
+    /// darker than `cardBg`) + `border` + `Radius.control` (6), no ambient shadow.
+    /// Do **not** fill nested wells with `cardBg` (white-on-white). For floating
+    /// popovers / hover tooltips use `overlayBg` via `dsOverlayChrome()` instead.
+    func dsInsetChrome(radius: CGFloat = DS.Radius.control) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         return self
-            .background(shape.fill(DS.Palette.cardBg))
+            .background(shape.fill(DS.Palette.insetBg))
             .overlay(shape.stroke(DS.Palette.border, lineWidth: 1))
+    }
+
+    /// Back-compat alias of `dsInsetChrome`. Prefer `dsInsetChrome` in new code.
+    func dsControlChrome(radius: CGFloat = DS.Radius.control) -> some View {
+        dsInsetChrome(radius: radius)
+    }
+
+    /// Floating overlay / tooltip / popover card — `overlayBg` + border + soft lift.
+    func dsOverlayChrome(radius: CGFloat = DS.Radius.control) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        return self
+            .background(shape.fill(DS.Palette.overlayBg))
+            .overlay(shape.stroke(DS.Palette.border, lineWidth: 1))
+            .shadow(color: DS.Palette.cardShadow, radius: 12, x: 0, y: 4)
+    }
+
+    /// Wrap native `List` / `Table` into a top-level `surface` container with a
+    /// single defined background instead of letting AppKit's default container
+    /// colour clash with `windowBg`.
+    func dsTableSurface(topPadding: CGFloat = DS.Layout.contentTopInset) -> some View {
+        self
+            .scrollContentBackground(.hidden)
+            .background(DS.Palette.surfaceBg)
+            .clipShape(RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous)
+                    .stroke(DS.Palette.border, lineWidth: 1)
+            )
+            .padding(.horizontal, DS.Layout.pageContentInset)
+            .padding(.top, topPadding)
+            .padding(.bottom, DS.Layout.contentBottomInset)
+    }
+
+    /// Standard outer padding for ScrollView content blocks on page grids:
+    /// horizontal `pageContentInset` (20), top `contentTopInset` (16), bottom `contentBottomInset` (20).
+    func dsPageScrollInsets() -> some View {
+        self
+            .padding(.horizontal, DS.Layout.pageContentInset)
+            .padding(.top, DS.Layout.contentTopInset)
+            .padding(.bottom, DS.Layout.contentBottomInset)
     }
 }
 
@@ -754,9 +824,9 @@ struct VisualEffectView: NSViewRepresentable {
         VStack(alignment: .leading, spacing: DS.Spacing.l) {
             Group {
                 Text("Type scale").font(.dsSection)
-                Text("dsPageTitle 22").font(.dsPageTitle)
+                Text("dsPageTitle 20").font(.dsPageTitle)
                 Text("dsSection 17").font(.dsSection)
-                Text("dsStatValue 20").font(.dsStatValue)
+                Text("dsStatValue 22").font(.dsStatValue)
                 Text("dsLabel / dsCardLabel 13").font(.dsLabel)
                 Text("dsBody 12").font(.dsBody)
                 Text("dsCaption 11").font(.dsCaption)
@@ -767,7 +837,8 @@ struct VisualEffectView: NSViewRepresentable {
             HStack(spacing: DS.Spacing.s) {
                 ForEach(Array([
                     ("window", DS.Palette.windowBg), ("sidebar", DS.Palette.sidebarBg),
-                    ("card", DS.Palette.cardBg), ("control", DS.Palette.controlBg),
+                    ("surface", DS.Palette.surfaceBg), ("inset", DS.Palette.insetBg),
+                    ("control", DS.Palette.controlBg),
                     ("chrome", DS.Palette.chromeBg)
                 ].enumerated()), id: \.offset) { _, item in
                     swatch(item.0, item.1)
