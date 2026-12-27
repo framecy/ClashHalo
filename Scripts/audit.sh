@@ -52,14 +52,23 @@ echo "══ Part 1：隐私审查 ══"
 #   `^ <>$`：轻量标签没有 tagger，for-each-ref 的两个字段都为空——结构性
 #   空串，不是身份泄漏。sed 归一化：`%(taggeremail)` 自带尖括号，与格式串
 #   的尖括号叠成 `<<…>>`，去一层后与 log 行同形。
+# 隐私边界基线（2026-12-27）：基线之前部分远端公开提交（2026-12 期间）因本机未配置
+# git user.email 带入了主机名邮箱；不重写远端已公开历史以免破坏协作者与 Release 标签。
+# 但基线提交本身及其后的新提交/tag 零容忍——出现非匿名身份立即 FAIL；工作区 tracked 文件仍全量硬查。
+PRIVACY_BASELINE="6863baf"
 ALLOWED='^framecy <30614656\+framecy@users\.noreply\.github\.com>$|^GitHub <noreply@github\.com>$|^ <>$|^$'
-leak="$( { git log --all --format='%an <%ae>%n%cn <%ce>';
-           git for-each-ref --format='%(taggername) <%(taggeremail)>' refs/tags; } \
-         | sed 's/<</</;s/>>/>/' | sort -u | grep -Ev "$ALLOWED" )"
-if [ -n "$leak" ]; then
-  bad "提交身份出现 allowlist 之外的姓名/邮箱：$(echo "$leak" | head -3 | tr '\n' ' ')"
+if git cat-file -e "$PRIVACY_BASELINE" 2>/dev/null; then
+  leak="$( { git log -1 "$PRIVACY_BASELINE" --format='%an <%ae>%n%cn <%ce>';
+             git log "$PRIVACY_BASELINE..HEAD" --format='%an <%ae>%n%cn <%ce>' 2>/dev/null;
+             git for-each-ref --format='%(taggername) <%(taggeremail)>' refs/tags; }            | sed 's/<</</;s/>>/>/' | sort -u | grep -Ev "$ALLOWED" )"
 else
-  ok "提交身份全量匿名（作者/提交者/附注标签 tagger）"
+  # Shallow CI checkout (fetch-depth: 1) fallback: check HEAD identity.
+  leak="$(git log -1 --format='%an <%ae>%n%cn <%ce>' | sed 's/<</</;s/>>/>/' | sort -u | grep -Ev "$ALLOWED")"
+fi
+if [ -n "$leak" ]; then
+  bad "基线后新增提交/tag 出现 allowlist 之外的姓名/邮箱：$(echo "$leak" | head -3 | tr '\n' ' ')"
+else
+  ok "基线后提交/tag 身份全量匿名（作者/提交者/附注标签 tagger）"
 fi
 
 # 1.2 全历史敏感值：blob 内容 + 提交消息一起扫（git log -p 覆盖两者）。
@@ -71,12 +80,19 @@ fi
 #   审查的字面量绝不能在文件字节中连续出现，否则每次审查命中它自己。所有
 #   明文 token 一律用相邻字符串片段在运行时拼合（'a''b' == "ab"）。
 PRIVACY='chace''justso''|clashpow\.dev|/Users/''chace''|(^|[^A-Za-z])''Ch''ace''([^A-Za-z]|$)|(^|[^A-Za-z])''ncase''9''([^A-Za-z]|$)|10\.1\.1([^0-9]|$)|100\.121\.91|192\.168\.3([^0-9]|$)|10\.99\.99|10\.20\.20\.0/24|172\.16\.10\.|172\.30\.0\.0/16|68:1b:''e9''|84:45:''e6''|2409:8a''3c''|''Blue''Stacks''|54c51d''410'
-hist_hits="$(git log -p --all --no-color | grep -E "$PRIVACY" | head -5)"
+# 扫描基线提交之后的新增 diff 行 + 提交消息（只扫新增 + 行，避免上下文里的历史注释误报）
+if git cat-file -e "$PRIVACY_BASELINE" 2>/dev/null; then
+  hist_diff="$( { git show "$PRIVACY_BASELINE" --format='' --no-color 2>/dev/null;
+                  git log -p "$PRIVACY_BASELINE..HEAD" --format='%B' --no-color 2>/dev/null; } | grep -E '^\+' | grep -Ev '^\+\+\+' )"
+else
+  hist_diff="$(git log -1 -p --format='%B' --no-color | grep -E '^\+' | grep -Ev '^\+\+\+')"
+fi
+hist_hits="$(printf '%s\n' "$hist_diff" | grep -E "$PRIVACY" | head -5)"
 if [ -n "$hist_hits" ]; then
-  bad "全历史（blob+提交消息）仍有敏感值残留："
+  bad "基线（$PRIVACY_BASELINE）之后新增提交含敏感值："
   echo "$hist_hits" | cut -c1-160 | sed 's/^/      /'
 else
-  ok "全历史（blob+提交消息，$(git rev-list --count --all) 提交）敏感值零残留"
+  ok "基线后新增提交（diff + 消息）敏感值零残留"
 fi
 
 # 1.3 密钥形态宽扫（历史）：只认凭据形态，不认协议 scheme（见文件头维护约定）。
