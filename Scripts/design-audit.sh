@@ -5,9 +5,10 @@
 # single-parameter onChange closures, static JSONDecoder caches, and
 # concurrency invariants in KernelManager / TunnelDNSLedger.
 #
-# 内嵌 Python 做 Swift 词法过滤：忽略注释与字符串字面量（保留字符串插值中的
-# 代码），支持嵌套块注释、raw/multiline string 与多行闭包，避免正则误报/漏报。
-# GitHub 托管 macOS runner 没有 ripgrep，也不依赖它。
+# 内嵌 Python 做 Swift 词法过滤：忽略注释、字符串字面量与原生正则字面量
+# （/.../、#/.../#，保留字符串插值中的代码），支持嵌套块注释、raw/multiline
+# string 与多行闭包，避免正则误报/漏报。GitHub 托管 macOS runner 没有
+# ripgrep，也不依赖它。
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 if command -v python3 >/dev/null 2>&1; then
@@ -37,6 +38,12 @@ def rel(path):
 def strip_swift(src):
     out = list(src)
     n = len(src)
+    expr_keywords = {
+        'return', 'throw', 'try', 'await', 'in', 'case', 'let', 'var',
+        'if', 'while', 'guard', 'switch', 'for', 'where', 'else', 'do',
+        'catch', 'repeat', 'defer', 'yield', 'consume', 'copy', 'borrow',
+        'each', 'is', 'as', 'some', 'any',
+    }
 
     def blank(a, b):
         for k in range(a, b):
@@ -65,8 +72,80 @@ def strip_swift(src):
         blank(i, j)
         return j
 
+    def skip_extended_regex(i, hashes):
+        j = i + hashes + 1
+        closing = '/' + '#' * hashes
+        while j < n:
+            if src[j] == '\\':
+                if j + 1 < n:
+                    j += 2
+                    continue
+                return None
+            if src.startswith(closing, j):
+                end = j + len(closing)
+                blank(i, end)
+                return end
+            j += 1
+        return None
+
+    def find_bare_regex_end(i):
+        if i + 1 >= n:
+            return None
+        nxt = src[i + 1]
+        if nxt in ' \t\r\n/*':
+            return None
+        j = i + 1
+        while j < n:
+            ch = src[j]
+            if ch == '\\':
+                if j + 1 < n and src[j + 1] != '\n':
+                    j += 2
+                    continue
+                return None
+            if ch == '/':
+                return j + 1
+            if ch == '\n':
+                return None
+            j += 1
+        return None
+
+    def consume_code_token(i, prev):
+        ch = src[i]
+        if ch == '`':
+            j = i + 1
+            while j < n and src[j] != '`' and src[j] != '\n':
+                j += 1
+            if j < n and src[j] == '`':
+                j += 1
+            return j, False
+        if ch == '$':
+            j = i + 1
+            while j < n and (src[j].isalnum() or src[j] == '_'):
+                j += 1
+            if j > i + 1:
+                return j, False
+            return i + 1, True
+        if ch.isdigit():
+            j = i + 1
+            while j < n and (src[j].isalnum() or src[j] in '_.'):
+                j += 1
+            return j, False
+        if ch.isalpha() or ch == '_':
+            j = i + 1
+            while j < n and (src[j].isalnum() or src[j] == '_'):
+                j += 1
+            return j, src[i:j] in expr_keywords
+        if ch in ')]}':
+            return i + 1, False
+        if ch == '!':
+            return i + 1, prev
+        if ch == '?':
+            return i + 1, True
+        return i + 1, True
+
     def strip_interpolation(j):
         depth = 1
+        prev = True
         while j < n and depth > 0:
             if src.startswith('//', j):
                 j = skip_line_comment(j)
@@ -74,25 +153,47 @@ def strip_swift(src):
                 j = skip_block_comment(j)
             elif src[j] == '"':
                 j = skip_string(j)
+                prev = False
             elif src[j] == '#':
                 k = j
                 while k < n and src[k] == '#':
                     k += 1
                 if k < n and src[k] == '"':
                     j = skip_string(j)
+                    prev = False
+                elif k < n and src[k] == '/':
+                    end = skip_extended_regex(j, k - j)
+                    if end is not None:
+                        j = end
+                        prev = False
+                    else:
+                        j += 1
+                        prev = True
                 else:
                     j += 1
+                    prev = True
+            elif src[j] == '/' and prev:
+                end = find_bare_regex_end(j)
+                if end is not None:
+                    blank(j, end)
+                    j = end
+                    prev = False
+                else:
+                    j += 1
+                    prev = True
             elif src[j] == '(':
                 depth += 1
                 j += 1
+                prev = True
             elif src[j] == ')':
                 depth -= 1
                 if depth == 0:
                     out[j] = ' '
                     return j + 1
                 j += 1
+                prev = False
             else:
-                j += 1
+                j, prev = consume_code_token(j, prev)
         return j
 
     def skip_string(i):
@@ -154,6 +255,7 @@ def strip_swift(src):
         return n
 
     i = 0
+    prev = True
     while i < n:
         if src.startswith('//', i):
             i = skip_line_comment(i)
@@ -161,16 +263,36 @@ def strip_swift(src):
             i = skip_block_comment(i)
         elif src[i] == '"':
             i = skip_string(i)
+            prev = False
         elif src[i] == '#':
             k = i
             while k < n and src[k] == '#':
                 k += 1
             if k < n and src[k] == '"':
                 i = skip_string(i)
+                prev = False
+            elif k < n and src[k] == '/':
+                end = skip_extended_regex(i, k - i)
+                if end is not None:
+                    i = end
+                    prev = False
+                else:
+                    i += 1
+                    prev = True
             else:
                 i += 1
+                prev = True
+        elif src[i] == '/' and prev:
+            end = find_bare_regex_end(i)
+            if end is not None:
+                blank(i, end)
+                i = end
+                prev = False
+            else:
+                i += 1
+                prev = True
         else:
-            i += 1
+            i, prev = consume_code_token(i, prev)
     return ''.join(out)
 
 

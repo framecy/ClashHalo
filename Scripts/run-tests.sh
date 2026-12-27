@@ -545,6 +545,30 @@ preflight_kernel_defaults() {
   return 0
 }
 
+# design-audit 自测：Swift 词法过滤（注释/字符串/原生正则字面量）与各门禁边界。
+preflight_design_audit() {
+  local py out
+  if command -v python3 >/dev/null 2>&1; then
+    py="$(command -v python3)"
+  elif [ -x /usr/bin/python3 ]; then
+    py="/usr/bin/python3"
+  else
+    echo "PREFLIGHT FAIL：design-audit 需要 python3"
+    return 1
+  fi
+  if [ ! -f "$ROOT/Tests/DesignAudit/main.py" ]; then
+    echo "PREFLIGHT FAIL：缺少 Tests/DesignAudit/main.py"
+    return 1
+  fi
+  if out="$("$py" "$ROOT/Tests/DesignAudit/main.py" 2>&1)"; then
+    echo "preflight design-audit       OK    $(printf '%s\n' "$out" | grep -c '✓') 个用例"
+    return 0
+  fi
+  printf '%s\n' "$out" | sed 's/^/    /'
+  echo "PREFLIGHT FAIL：design-audit 回归用例失败"
+  return 1
+}
+
 # ── 执行 ───────────────────────────────────────────────────────────────
 
 FILTER=""
@@ -572,6 +596,13 @@ if [ -z "$FILTER" ] || case "$FILTER" in *kernel*) true ;; *) false ;; esac; the
   if ! preflight_kernel_defaults; then
     fail=$((fail+1))
     RESULTS+=("FAIL    kernel-defaults  预检：界面开关未登记或缺省值未核实")
+  fi
+fi
+
+if [ -z "$FILTER" ] || case "$FILTER" in *design*) true ;; *) false ;; esac; then
+  if ! preflight_design_audit; then
+    fail=$((fail+1))
+    RESULTS+=("FAIL    design-audit  预检：扫描脚本回归用例失败")
   fi
 fi
 
