@@ -778,6 +778,7 @@ struct QRShareSheet: View {
                     .resizable()
                     .frame(width: 220, height: 220)
                     .padding(DS.Spacing.s)
+                    // QR 码需保持纯白底，Dark 模式也不反转（design-audit-allow: raw-color）
                     .background(Color.white, in: RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous).stroke(DS.Palette.border))
                     .clipShape(RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous))
