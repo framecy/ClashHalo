@@ -104,6 +104,8 @@ def strip_swift(src):
                     continue
                 return None
             if ch == '/':
+                if j + 1 < n and src[j + 1] == '/':
+                    return None
                 return j + 1
             if ch == '\n':
                 return None
@@ -246,6 +248,10 @@ def strip_swift(src):
                     j += 1
                     state_punct(st)
             elif src[j] == '/':
+                if src.startswith('//', j):
+                    j = skip_line_comment(j)
+                    state_ws(st, False)
+                    continue
                 if can_start_bare_regex(st):
                     end = find_bare_regex_end(j)
                     if end is not None:
@@ -360,6 +366,10 @@ def strip_swift(src):
                 i += 1
                 state_punct(st)
         elif src[i] == '/':
+            if src.startswith('//', i):
+                i = skip_line_comment(i)
+                state_ws(st, False)
+                continue
             if can_start_bare_regex(st):
                 end = find_bare_regex_end(i)
                 if end is not None:

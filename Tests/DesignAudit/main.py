@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+import os
+import random
+import re
 import shutil
 import subprocess
 import sys
@@ -20,6 +23,12 @@ RAW_COLOR = 'raw color literal found'
 MOTION = 'withAnimation bypasses DS.Motion.resolve'
 ONCHANGE = 'deprecated single-parameter onChange closure'
 JSONDECODER = 'static JSONDecoder cache is unsafe'
+
+REGEX_LINE_RE = re.compile(r'regex_literal_expr[^\n]*?text="((?:\\.|[^"\\])*)"')
+MARK_NUM_RE = re.compile(r'MARK(\d+)')
+
+FUZZ_OPERANDS = ['a', '10', 'a[0]', '(a)', 'foo()', '$0', '`return`', '变量', 'a!', 'a?', 'Array<Int>', 'g<Int>', 'true', '"txt"']
+FUZZ_OPS = ['=', '+', '-', '==', '>=', '>', '!', '?', '??', '&&', '||', '>>', '~', '*', '%', '+=', '!=']
 
 CASES = [
     ('baseline valid repo', {}, False, None),
@@ -96,6 +105,10 @@ CASES = [
     ('block comment newline regex', {'Sources/UI/Bad.swift': 'let x = 1 /*\n*/ /Palette.cardBg/\n'}, False, None),
     ('block comment same line regex', {'Sources/UI/Bad.swift': 'let x = 1 /* c */ /Palette.cardBg/\n'}, False, None),
     ('line comment newline regex', {'Sources/UI/Bad.swift': 'let x = 1 // c\n/Palette.cardBg/\n'}, False, None),
+    ('bare regex double slash falls back to division operand', {'Sources/UI/Bad.swift': 'let x = /Palette.cardBg//\n'}, True, CARD_BG),
+    ('double slash before body falls back to line comment', {'Sources/UI/Bad.swift': 'let x = a //Palette.cardBg/ b\n'}, False, None),
+    ('escaped slash pair in bare regex is valid', {'Sources/UI/Bad.swift': 'let r = /a\\/\\/Palette.cardBg/\n'}, False, None),
+    ('double slash newline then slash is regex', {'Sources/UI/Bad.swift': 'let x = a // c\n/Palette.cardBg/\n'}, False, None),
     ('backtick division', {'Sources/UI/Bad.swift': 'let `return` = 10\nlet x = `return` / Palette.cardBg / b\n'}, True, CARD_BG),
     ('dollar shorthand division', {'Sources/UI/Bad.swift': 'let x = $0 / Palette.cardBg / 2\n'}, True, CARD_BG),
     ('unicode identifier division', {'Sources/UI/Bad.swift': 'let 变量 = 10\nlet x = 变量 / Palette.cardBg / b\n'}, True, CARD_BG),
@@ -142,6 +155,173 @@ def prepare_repo():
     return root
 
 
+def extract_strip_swift():
+    script = AUDIT.read_text(encoding='utf-8')
+    body = script.split("<<'PY'\n", 1)[1].rsplit('\nPY\n', 1)[0]
+    ns = {'__name__': 'design_audit_embedded'}
+    exec(body, ns)
+    return ns['strip_swift']
+
+
+def gen_fuzz_cases(rng, total):
+    out = []
+    mid = 0
+    for _ in range(total):
+        mode = rng.randrange(14)
+
+        def mk_body():
+            nonlocal mid
+            extra = rng.choice(['', 'abc', 'Palette\\.cardBg', 'x\\/y', '[a-z]+', '=z', '.*+', '\\n', 'a\\\\b', '\\/'])
+            s = f'MARK{mid}{extra}'
+            mid += 1
+            return s
+
+        rb = mk_body()
+        if mode == 0:
+            op = rng.choice(FUZZ_OPS)
+            ws_b = rng.choice(['', ' ', '\n', '\t'])
+            ws_a = rng.choice(['', ' ', '\n', '\t'])
+            src = f'let x = {rng.choice(FUZZ_OPERANDS)}{ws_b}{op}/{rb}/{ws_a}b\n'
+        elif mode == 1:
+            ws_b = rng.choice(['', ' ', '\n', '  ', '\t'])
+            ws_a = rng.choice(['', ' ', '\n'])
+            src = f'let x = {rng.choice(FUZZ_OPERANDS)}{ws_b}/{rb}/{ws_a}b\n'
+        elif mode == 2:
+            ws = rng.choice(['\n', '\n ', '\n  ', '; ', '\n/*c*/\n', '\n//c\n', '\r\n', '\n//comment\n'])
+            tail = rng.choice(['let y = 1\n', '', ' / b\n', '\n/other/\n'])
+            src = f'func f() {{\nlet a = 10{ws}/{rb}/{tail}}}\n'
+        elif mode == 3:
+            gen = rng.choice(['g<Int>', 'g<Array<Int>>', 'Array<Int>?', 'Array<Int>!', 'g< Int >', 'g<A, B>', 'foo() as? Array<Int>', 'Array<Dictionary<String, Int>>'])
+            ws_b = rng.choice(['', ' ', '\n'])
+            ws_a = rng.choice(['', ' '])
+            tail = rng.choice(['b', '/b', 'b / c', 'b / 2'])
+            src = f'let x = {gen}{ws_b}/{rb}/{ws_a}{tail}\n'
+        elif mode == 4:
+            post = rng.choice(['!', '?', '!!', '??', '!?', '?!', '!\n'])
+            ws_b = rng.choice(['', ' ', '\n'])
+            ws_a = rng.choice(['', ' '])
+            src = f'let x = {rng.choice(FUZZ_OPERANDS)}{post}{ws_b}/{rb}/{ws_a}b\n'
+        elif mode == 5:
+            pre = rng.choice(['!!', '!-', '-!', 'try!', 'try?', '!~', '-', '+', '!', 'try', 'await', 'return'])
+            ws = rng.choice(['', ' ', '\n'])
+            src = f'let x = {pre}{ws}/{rb}/\n'
+        elif mode == 6:
+            tern = rng.choice(['? /', '?/', '?  /', '\n?\n/', '??/', '?? /'])
+            tail = rng.choice([' : /z/', '', '/z/'])
+            src = f'let x = cond {tern} {rb}/ {tail}\n'
+        elif mode == 7:
+            kw = rng.choice(['return', 'in', 'case', 'throw', 'try', 'await', 'else', 'let', 'var', 'as', 'is'])
+            ws = rng.choice(['', ' ', '\n'])
+            src = f'let x = {kw}{ws}/{rb}/\n'
+        elif mode == 8:
+            hashes = rng.choice(['#', '##', '###'])
+            close = '/' + hashes
+            inner = rng.choice([rb, f'{rb}//', f'{rb}/*c*/', f'//{rb}', f'{rb}/'])
+            ws = rng.choice([' ', '\n', ''])
+            src = f'let x = {rng.choice(FUZZ_OPERANDS)}{ws}{hashes}/{inner}{close}\n'
+        elif mode == 9:
+            src = rng.choice([
+                f'let s = "\\( /{rb}/ + 2 )"\n',
+                f'let s = "\\( #/{rb}/# )"\n',
+                f'let s = "\\( /{rb}/ )"\n',
+            ])
+        elif mode == 10:
+            pre_c = rng.choice(['/*c*/', '/* c\n d */', '// comment\n', '/**/'])
+            src = f'let x = a {pre_c}/{rb}/\n'
+        elif mode == 11:
+            src = rng.choice([
+                f'let r = /{rb}//\n',
+                f'let r = a /{rb}// b\n',
+                f'let r = /{rb}/ // comment\n',
+                f'let r = a // comment\n /{rb}/\n',
+            ])
+        elif mode == 12:
+            parts = [rng.choice(['/', '+', '-', '*', '==', '?', ':']) for _ in range(rng.randint(2, 5))]
+            ws1 = rng.choice(['', ' '])
+            ws2 = rng.choice(['', ' '])
+            s = 'let x = a'
+            for op in parts:
+                operand = rng.choice(['a', 'b', '/' + rb + '/'])
+                ws2_use = ' ' if (ws2 == '' and operand.startswith('/') and op.endswith('/')) else ws2
+                s += f'{ws1}{op}{ws2_use}{operand}'
+            src = s + '\n'
+        else:
+            src = rng.choice([
+                f'func f() -> Regex<Substring> {{ return /{rb}/ }}\n',
+                f'let f = {{ (x: Int) in /{rb}/ }}\n',
+                f'if true {{ }} else {{ }}\n/{rb}/\n',
+                f'let arr = [{rng.choice(FUZZ_OPERANDS)}]\n/{rb}/\n',
+            ])
+        out.append(src)
+    return out
+
+
+def parse_frontend_batch(paths, timeout=20):
+    cmd = ['xcrun', 'swift-frontend', '-dump-parse', '-enable-bare-slash-regex']
+    for p in paths:
+        cmd += ['-primary-file', str(p)]
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    out = {}
+    matches = list(re.finditer(r'\(source_file "([^"]+)"', r.stdout))
+    for idx, m in enumerate(matches):
+        end = matches[idx + 1].start() if idx + 1 < len(matches) else len(r.stdout)
+        block = r.stdout[m.end():end]
+        fn = Path(m.group(1)).name
+        markers = set()
+        for line in block.splitlines():
+            if 'regex_literal_expr' in line:
+                markers.update(MARK_NUM_RE.findall(line))
+        err = any(f'{fn}:' in line and ': error:' in line for line in r.stderr.splitlines())
+        out[fn] = None if err else markers
+    return out
+
+
+def run_compiler_fuzz():
+    if sys.platform != 'darwin' or shutil.which('xcrun') is None:
+        print('✓ 编译器 fuzz（非 macOS 或缺 xcrun，跳过编译器对拍）')
+        return True
+    strip_swift = extract_strip_swift()
+    total = int(os.environ.get('DESIGN_AUDIT_FUZZ_COUNT', '4000'))
+    seed = int(os.environ.get('DESIGN_AUDIT_FUZZ_SEED', '20261228'))
+    rng = random.Random(seed)
+    cases = gen_fuzz_cases(rng, total)
+    tmp = Path(tempfile.mkdtemp(prefix='design-audit-fuzz-'))
+    valid = 0
+    mismatches = []
+    try:
+        for start in range(0, len(cases), 200):
+            batch = cases[start:start + 200]
+            paths = []
+            for i, src in enumerate(batch):
+                p = tmp / f'f{i}.swift'
+                p.write_text(src, encoding='utf-8')
+                paths.append(p)
+            try:
+                parsed = parse_frontend_batch(paths)
+            except subprocess.TimeoutExpired:
+                mismatches.append(('BATCH TIMEOUT', set(), set(), ''))
+                continue
+            for src, p in zip(batch, paths):
+                comp = parsed.get(p.name)
+                if comp is None:
+                    continue
+                valid += 1
+                markers_all = set(MARK_NUM_RE.findall(src))
+                stripped = strip_swift(src)
+                ours = markers_all - set(MARK_NUM_RE.findall(stripped))
+                if comp != ours:
+                    mismatches.append((src, comp, ours, stripped))
+        if not mismatches and valid > 0:
+            print(f'✓ 编译器随机 fuzz 对拍（生成 {len(cases)} 条 / 语法合法 {valid} 条 / seed={seed}）')
+            return True
+        print(f'✗ 编译器随机 fuzz 对拍失败：生成 {len(cases)} 条，合法 {valid} 条，不一致 {len(mismatches)} 条（seed={seed}）')
+        for src, comp, ours, stripped in mismatches[:10]:
+            print(f'    compiler={comp} ours={ours}\n    src={src!r}\n    stripped={stripped!r}')
+        return False
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
     if not AUDIT.is_file():
         print(f'✗ 缺少扫描脚本：{AUDIT}')
@@ -178,6 +358,10 @@ def main():
                 print(f'✗ {name}（rc={proc.returncode}，期望失败={expect_fail}）{detail}')
         finally:
             shutil.rmtree(root, ignore_errors=True)
+    if not run_compiler_fuzz():
+        failed += 1
+    else:
+        passed += 1
     print(f'设计审计回归：{passed} 通过 / {failed} 失败')
     return 1 if failed else 0
 
