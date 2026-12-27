@@ -717,10 +717,14 @@ struct TrafficLiveBody: View {
         let count = max(live.downSeries.count, live.upSeries.count)
         guard count > 1 else { return liveSamples }
         let now = Date()
-        return (0..<count).map { i in
-            TrafficSample(at: now.addingTimeInterval(-Double(count - 1 - i) * 2),
-                          up: i < live.upSeries.count ? live.upSeries[i] : 0,
-                          down: i < live.downSeries.count ? live.downSeries[i] : 0)
+        let ups = live.upSeries
+        let downs = live.downSeries
+        let interval: TimeInterval = 2
+        return (0..<count).map { (i: Int) -> TrafficSample in
+            let age: TimeInterval = Double(count - 1 - i) * interval
+            let up: Double = i < ups.count ? ups[i] : 0
+            let down: Double = i < downs.count ? downs[i] : 0
+            return TrafficSample(at: now.addingTimeInterval(-age), up: up, down: down)
         }
     }
 
