@@ -7,7 +7,7 @@
 # 仓库重新推导全部事实，而不是引用某次审查的输出。
 #
 # 用法：
-#   bash Scripts/audit.sh               # 隐私五段 + 36 套全量回归
+#   bash Scripts/audit.sh               # 隐私五段 + 全量回归
 #   bash Scripts/audit.sh --no-tests    # 只做隐私部分（秒级）
 #   bash Scripts/audit.sh --build       # 追加 Debug 编译验证
 #

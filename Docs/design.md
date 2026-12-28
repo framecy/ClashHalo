@@ -4,7 +4,7 @@
 
 - **目标平台**：macOS 14+ 原生 SwiftUI，现代 macOS 工具型密度，支持 Light / Dark 跟随系统（禁止页面级 `preferredColorScheme`）。
 - **设计主张 — Quiet Precision（Claude 纸感温度 + Cursor 工程精度）**：暖石纸感壳层 + 墨色高对比 CTA（`ink`）+ 中性选中胶囊（`segSelected`）。品牌紫（Medium Purple U，`#65428A`）退居点睛色：焦点环、当前生效描边、轻量状态徽标与 TUN 专属状态，不做主 CTA 底色、不铺满业务开关。
-- **推翻的旧规则**：废弃 L0–L3 数字编号；废弃 `cardBg` 作为主名（仅保留为 `surfaceBg` 的兼容别名，业务代码禁用）；废弃常驻第二筛选横条（`PageFilterStrip` 已删除）；废弃主按钮品牌紫实心、侧栏与分段器实心紫胶囊、近白 `chromeBg` 横带、卡内白套白，以及原生窗口顶部冗余的「ClashHalo」名称栏。
+- **已废弃的旧样式**：L0–L3 数字层级编号、`cardBg` 主名（仅保留兼容别名）、常驻第二筛选横条（`PageFilterStrip` 已删除）、实心品牌紫主按钮/侧栏胶囊/分段器、亮色 `chromeBg` 横带、卡内白套白，以及原生窗口顶部的「ClashHalo」名称横带。
 
 ---
 
@@ -98,7 +98,7 @@ ClashHalo 是**网络运维工具**。先让人看懂「现在通没通、卡在
 
 - `NavigationSplitView` + 自绘侧栏；侧栏头 `controlHeight`(32) icon + 名称 + 版本，高 `chromeHeight` = `12 + 32 + 12 = 56`，与右侧 `PageToolbar` 底部分割线像素级对齐。
 - `PageToolbar` 是全站唯一一级顶栏：`title`（可选）→ `leading`（分段器/搜索）→ `Spacer` → `actions`（右对齐按钮组）。高 56、`chromeBg` 底、底部通栏 `separator`。所有标准控件高 32、圆角 6。
-- **一级页顶栏高度锁死契约**：全部一级页面（仪表盘/设置保留各自标题，其余一律补 `title` 为页面名：代理节点、配置、订阅、规则、连接、日志、网络、网络拓扑）必须带 `title`，高 `chromeHeight = 56` 且不写 `padding(.vertical:)`（由 `.frame(height: 56)` 锁死 + `.clipped()` 防溢出）。`actions` 与 `leading` 内所有控件必须 `fixedSize` 或 32pt 固定高，裸 `Text` 计数需 `.frame(height: DS.Layout.controlHeight)` 对齐基线。
+- **一级页顶栏高度锁死契约**：10 个一级页面全部传非空 `title`（仪表盘用 `greeting()` 问候语，其余 9 页用页面名：代理节点、配置、订阅、规则、连接、日志、网络、网络拓扑、设置），高 `chromeHeight = 56` 且不写 `padding(.vertical:)`（由 `.frame(height: 56)` 锁死 + `.clipped()` 防溢出）。`actions` 与 `leading` 内控件使用 32pt 固定高或 `fixedSize()`，裸 `Text` 计数设 `.frame(height: DS.Layout.controlHeight)` 对齐基线。
 - **单一顶栏公理（第一性原理）**：每个一级页面从窗口内容顶边往下**只有一条** 56 + 1pt 分割线 = **57pt** 的顶栏，**彻底禁止在顶栏下方常驻第二条筛选/操作 chrome 横条**（原 `PageFilterStrip` 已废止删除）。原因：筛选条与顶栏同色、只隔一条浅线，视觉上是同一个顶栏，常驻 49pt 第二横条会让规则/连接页的「顶栏」变成 106pt，而代理/仪表盘只有 57pt。
   - 高频筛选（如规则的类型/动作、代理的过滤/排序、连接的协议）直接放进 `PageToolbar` 的 `leading`（与搜索框并排，全站同一位置语法）。
   - 低频或高级筛选（如连接的 来源/类别/策略组/进程、规则的 仅启用/按类型分组）收进顶栏右侧的 **「筛选 N / 视图 N」按钮 Popover**（`activeFilterCount` 徽标显示生效筛选数）。
@@ -202,11 +202,13 @@ ClashHalo 是**网络运维工具**。先让人看懂「现在通没通、卡在
 
 - 真相源：`Sources/UI/DesignTokens.swift` + `Docs/design.md` + 共享壳（`dsCardChrome` / `dsInsetChrome` / `dsOverlayChrome` / `dsTableSurface` / `dsPageScrollInsets` / `SidebarStatusRow`）。
 - `Scripts/design-audit.sh`（CI `.github/workflows/ci.yml` 执行）硬拦：
-  1. `Sources/UI`（除 `DesignTokens.swift`）的 raw 颜色字面量、`withAnimation` 绕过 `DS.Motion.resolve`、`repeatForever`；
-  2. **旧名 `Palette.cardBg` 零豁免扫描**：扫描 `Sources/` 下全部 `.swift`（除定义处 `DesignTokens.swift` 自身及注释行），任何代码引用 `DS.Palette.cardBg` 一律 FAIL（必须改用 `surfaceBg` / `insetBg` / `overlayBg` / `dsCardChrome`），不再给拓扑页或弹窗开任何整文件豁免；
-  3. 旧版单参数 `onChange(of:)` 闭包。
+  1. `Sources/UI`（除 `DesignTokens.swift`）的原始颜色字面量（`Color.red`、`Color.white` 等命名色与 `Color(red:)`/`NSColor(...)`/`#colorLiteral` 等构造；`Color.clear` 与语义色放行）、绕过 `DS.Motion.resolve` 的 `withAnimation` / `.animation`、`repeatForever`；
+  2. `Sources/` 内旧名 `Palette.cardBg` 引用（除 `DesignTokens.swift` 定义处，无业务文件豁免，必须改用 `surfaceBg` / `insetBg` / `overlayBg` / `dsCardChrome`）；
+  3. 旧版单参数 `onChange(of:)` 闭包、跨线程共享的静态 `JSONDecoder`、`KernelManager` 的 `@MainActor` 与 `switching` 互斥、`TunnelDNSLedger` 的 `txnLock` 与 `stateLock`。
+  - 扫描器内嵌 Python 做 Swift 词法过滤（忽略注释、字符串字面量与 `/.../`、`#/.../#` 正则字面量，保留字符串插值代码），不依赖 `rg`；缺失目录或读取失败一律 fail-closed。
+  - `Tests/DesignAudit/main.py` 已作为 `Scripts/run-tests.sh` 的 `design-audit` 预检执行，包含 105 个固定边界用例与基于 `swift-frontend -dump-parse` AST 的随机 fuzz 对拍（`DESIGN_AUDIT_FUZZ_COUNT` 可调整样本数）。
 - 预览验收：每次改色阶或卡片壳，在浏览器打开 `preview.html`，切换 Light / Dark 与「DS v3 设计规范」页核对表面剖面；改动一级页或壳组件后，重新构建并用 computeruse 在真实窗口核验。
 
 ---
 
-*最后更新：2026-12-27 · `surfaceBg` 主名归一与 `cardBg` 零豁免门禁收口*
+*最后更新：2026-12-28 · 对齐 v1.7.0 构建号、8 项设计门禁与编译器 fuzz 对拍*

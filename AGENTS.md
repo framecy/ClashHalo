@@ -2,7 +2,7 @@
 
 本文件给后续 AI 编码代理使用。进入本仓库后，先读本文件，再按需读 `README.md`、`CHANGELOG.md` 和相关源码。
 
-当前主干：`main`，产品版本 **v1.7.0**（`MARKETING_VERSION`，与 `Sources/Info.plist` 的 `CFBundleShortVersionString` 同源），Helper **1.0.36**（`kSharedHelperVersion`，`Helper-Info.plist` 的 `CFBundleVersion` 同值）。当前构建号 **169**（`CURRENT_PROJECT_VERSION`，`make.sh` 每次打包自增）。
+当前主干：`main`，产品版本 **v1.7.0**（`MARKETING_VERSION`，与 `Sources/Info.plist` 的 `CFBundleShortVersionString` 同源），构建号 **169**（`CURRENT_PROJECT_VERSION`），Helper **1.0.36**（`kSharedHelperVersion`，`Helper-Info.plist` 的 `CFBundleVersion` 同值）。当前 Release tag `v1.7.0` 指向发布构建提交 `6863baf`；`main` 上的后续 CI/扫描脚本提交不 bump 产品版本，`make.sh` 打包时才自增 `CURRENT_PROJECT_VERSION`。
 
 ## 项目概览
 
@@ -37,6 +37,7 @@
   - `MihomoClient.swift` / `KernelManager.swift`
 - `Sources/Helper/main.swift`：特权 Helper 入口、客户端鉴权、`routesLock` 保护的路由状态
 - `Sources/UI/`：SwiftUI 页面；`DesignTokens.swift` 是设计系统真相源；侧栏「网络拓扑」对应 `UI/SDWAN/SdwanPage.swift`
+- `.github/workflows/ci.yml`：CI 在 push 到 `main` 或 PR 时于 `macos-15` 执行 Debug/Release 构建（`CODE_SIGNING_ALLOWED=NO`）、`run-tests.sh`、`audit.sh --no-tests` 与 `design-audit.sh`
 - `Sources/Core/RuleValidator/`、`Sources/Core/YamlEditor/`：规则编辑与行扫描 YAML
 - `Resources/Panels/zashboard/dist/`：内置 Zashboard
 - `Resources/Kernel/mihomo`：**内置 mihomo 内核的真相源**（arm64，版本由 `make.sh` 的 `MIHOMO_VERSION` pin）。`make.sh` 与 `Scripts/build-debug.sh` 都从此处复制到 `Contents/MacOS/mihomo`，离线构建可复现；升内核时替换本文件并同步 `MIHOMO_VERSION` / `MIHOMO_SHA256`
@@ -62,18 +63,20 @@ bash make.sh
 ### 回归测试
 
 ```bash
-bash Scripts/run-tests.sh                # 全部套件（当前 56 套，含 kernel-defaults 预检）
+bash Scripts/run-tests.sh                # 56 套 Swift 套件 + kernel-defaults 与 design-audit 两项预检
 bash Scripts/run-tests.sh --only tun     # 只跑名字含 tun 的
+bash Scripts/design-audit.sh             # 8 项设计/并发门禁扫描
+bash Tests/DesignAudit/main.py           # 105 个固定边界用例 + swift-frontend AST 随机 fuzz 对拍（默认 4000 条）
 bash Scripts/tun-exclusion-test.sh       # L1：排除表多源合并 + 归属记录（--apply 会真实 PATCH 一轮并还原）
-bash Scripts/audit.sh                    # 独立审查：隐私（全历史身份/敏感值/凭据形态）+ 全量回归；--no-tests 秒级只查隐私
+bash Scripts/audit.sh                    # 独立审查：基线后身份/敏感值 + 全历史凭据 + 全量回归；--no-tests 只查隐私
 ```
 
-原则是**直接编译生产源码**，绝不在测试里重新实现一遍规则——复刻逻辑只会让产品坏掉时测试照样通过。每套是一个独立可执行的 `Tests/<名>/main.swift`，用 `swiftc -O` 连同它要钉住的那几个 `Sources/` 文件编成二进制运行。
+原则：Swift 套件**直接编译生产源码**，绝不在测试里重新实现规则。每个 `Tests/<名>/main.swift` 用 `swiftc -O` 连同对应 `Sources/` 文件编译运行；`design-audit` 预检是 `Tests/DesignAudit/main.py` 脚本自测（测试对象就是扫描器本身，含对真实 `swift-frontend` AST 的随机对拍）。
 
-- **`Scripts/audit.sh` 是独立审查入口**（2026-11-21 历史脱敏后新增）：不信任任何前序审查结论，从当前仓库重新推导五件事——提交身份匿名（作者/提交者/附注标签 tagger）、全历史 blob+提交消息敏感值、凭据形态、工作区、对象库健康，再接全量回归。旧机器克隆是否仍是脱敏前的脏历史，`--no-tests` 三秒即知。发现新的敏感值形态时把模式追加进脚本头部的 `PRIVACY`/`SECRET`（可移植 ERE，禁用 `\b` 与前瞻；被审查字面量必须碎片拼接防自匹配，见脚本内注释）
-- 退出码：全绿 0，任何 FAIL / COMPILE-ERROR / 缺文件都是 1。**一套红了不会中止其余**（旧版 `set -e` 一红全断，"跑过回归"实际只覆盖了排在最前面那套）。
-- `Tests/` **已重新纳入版本管理**（历史提交 `291a239` 曾短暂移出，`Scripts/restore-tests.sh` 仅作历史应急恢复脚本保留）；新克隆仓库可直接运行 `bash Scripts/run-tests.sh`，不得再将 `Tests/` 加回 `.gitignore`（仅忽略误留的编译产物）。
-- 新增可测的纯逻辑半边（无 UI、无进程管理、无 MainActor）时，**必须**在 `Scripts/run-tests.sh` 里 `add_suite` 登记一条：未登记的套件等于不存在的套件。`TUNLoopSentinel` 就长期漏登记、从未被跑过。
+- **`Scripts/audit.sh` 是独立审查入口**：扫描基线 `PRIVACY_BASELINE`（当前 `6863baf`）之后的提交/tag 身份与新增 diff 敏感值（shallow checkout 回退检查 HEAD），并全量扫描历史凭据形态、工作区 tracked 文件敏感值与 `git fsck` 对象健康，再接全量回归。`--no-tests` 只跑隐私段。发现新敏感值形态时追加到脚本头部 `PRIVACY`/`SECRET`（可移植 ERE，禁用 `\b` 与前瞻；被审查字面量碎片拼接防自匹配）。
+- 退出码：全绿 0，任何 FAIL / COMPILE-ERROR / 缺文件都是 1；单套失败不中止其余套件。
+- `Tests/` 纳入版本管理；不得把 `Tests/` 加回 `.gitignore`（仅忽略误留的编译产物）。
+- 新增纯逻辑模块（无 UI、无进程管理、无 MainActor）必须在 `Scripts/run-tests.sh` 里用 `add_suite` 登记，未登记的套件不会被执行。
 - 断言不得依赖开发机的实时状态（网卡、网段、路由、已装应用）。`RouteGuard` 里那条「识别出 en0 的 10.123.0.0/24」曾让整套测试在换网络后必红——测的是笔记本，不是产品。
 - 规则编辑相关的两套：`rulevalidator-tests` 钉住目标存在性校验的三种状态（存在则放行 / 不存在则中文拦住并带上原目标名 / 拿不到数据必须放行）；`providerusage-tests` 同时钉住 `ProviderUsage.groupNames` 的扫描口径（只认 `proxy-groups:` 块里 2 空格缩进的 `- name:`，不把 provider/rules 里的同名文本算进来）。
 
@@ -111,8 +114,8 @@ bash Scripts/audit.sh                    # 独立审查：隐私（全历史身�
 
 ## 性能 / 动效 / 反馈约定
 
-- 动效常量走 `DS.Motion`（`press` / `toast` / `micro` / `toastHold`）；禁止页面内魔法数 duration；禁止装饰性 `repeatForever`
-- 路由与 `DSSegmentedControl` 不加自定义大动画 / 弹簧滑块（见 `Docs/design.md` §10 / §6.8）
+- 动效常量走 `DS.Motion`（`press` / `toast` / `micro` / `hover` / `numeric` / `chart` / `flow` / `toastHold`）并经 `DS.Motion.resolve(..., reduce:)`；禁止页面内魔法数 duration 与装饰性 `repeatForever`
+- 路由与 `DSSegmentedControl` 不加自定义大动画 / 弹簧滑块（见 `Docs/design.md` §7）
 - Toast 唯一通道：`showToast(_:kind:)`；单条替换 + dismiss Task 取消，防止连弹被旧 timer 清掉
 - 主窗口 toast 在 detail overlay；菜单栏顶栏副标题行复用 `AppModel.toast`（主窗口不可见时仍可见）
 - `engine.isBusy` 必须可感知：主开关 Toggle busy 时 disabled；不要只靠 toast 解释
@@ -212,7 +215,8 @@ bash Scripts/audit.sh                    # 独立审查：隐私（全历史身�
 - 主题跟随系统 Appearance，完整 Light/Dark；禁止页面级 `preferredColorScheme`
 - 侧栏：自绘导航（不用 `List(.sidebar)`）；图标一律 outline + `monochrome` + 固定 `lg` 槽；导航与 footer 共用 `pageContentInset` + 同结构图标列
 - 网络拓扑角色色用 `rolePhysical` / `roleTailscale` / `roleZerotier` / `roleOray` / `roleOther`（`proxyTun` 用 `accent`）
-- 复用 `PageToolbar`（全站唯一一级顶栏实现，固定 56+1=57pt，**10 个一级页全部带 `title`**；**严禁在顶栏下方常驻第二条筛选 chrome 横条**——高频筛选放 `leading` 下拉，高级筛选放 `actions` 的「筛选 N / 视图 N」Popover；表格统一 `.dsTableSurface()`，滚动页统一 `.dsPageScrollInsets()`，底部留白统一 `contentBottomInset`(20)、首行顶距 `contentTopInset`(16)）；侧栏底部状态栏统一 `SidebarStatusRow`（行高 `sidebarStatusRowHeight`=36、行距 `navRowSpacing`=2）
+- 复用 `PageToolbar`（唯一一级顶栏，固定 56+1=57pt，10 个一级页全部传非空 `title`，仪表盘为问候语；严禁顶栏下常驻第二条筛选横条：高频筛选放 `leading`，高级筛选放 `actions` 的 Popover；表格统一 `.dsTableSurface()`，滚动页统一 `.dsPageScrollInsets()`，首行顶距 `contentTopInset`=16、底部留白 `contentBottomInset`=20）；侧栏底部状态栏统一 `SidebarStatusRow`（行高 `sidebarStatusRowHeight`=36、行距 `navRowSpacing`=2）；主窗口使用 `.windowStyle(.hiddenTitleBar)`，不再显示原生名称横带
+- `Scripts/design-audit.sh` 在 CI 硬拦 8 项规则（原始颜色、动效绕过、`repeatForever`、`Palette.cardBg`、单参 `onChange`、静态 `JSONDecoder`、`KernelManager` 隔离、`TunnelDNSLedger` 锁），依赖 Python 3.9+ 词法扫描，不依赖 `rg`；改动消歧或匹配规则时同步补 `Tests/DesignAudit/main.py` 用例
 - **带初值的表单弹窗必须用 `.sheet(item:)`**：`RuleFormView` 之类把 `@State` 初值写在 `init` 里，而 SwiftUI 只在**视图身份首次出现**时采用初值；用 `.sheet(isPresented:)` 复用同一身份时，第一次若开的是「添加」（空值），之后每次「编辑」都会沿用那次空值——这正是 2026-10-20 规则页「编辑弹窗没带入原匹配内容」的根因。结构体既是弹窗目标就顺手带上 `Identifiable`（每次展示生成新 `UUID()`）。弹窗若要传「打开那一刻的快照」（如 `knownTargets`），放这个目标结构里，别在 content 闭包里现算
 - **`Table` 的单元格与表格本体都要拆出去**：列构造器是一个巨型表达式，连接表加到第 8 列时编译器直接报 `unable to type-check this expression in reasonable time`。做法是每格一个 `@ViewBuilder` 方法、整表一个 `private var connTable: some View`；改表格结构时保持这个形状，别把单元格写回 `TableColumn` 闭包里
 - **可切换的 `Table` 列在这个工程里做不到**：`TableColumnBuilder` 的条件分支（`if`）要 **macOS 14.4+**（`buildIf`），部署目标是 14.0；`TableColumnCustomization` 虽可用，但会在表头右键多出一条控制路径，与自绘开关不同步。要加列就直接加（压窄列宽），不要让「可选列」变成第二份列定义

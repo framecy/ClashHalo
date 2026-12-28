@@ -15,7 +15,7 @@
 
 少一层中间件，少一层不稳定。ClashHalo 用纯 Swift 原生编排：应用层负责界面与状态，独立签名的 Helper 处理特权操作，内核层直接驱动 `mihomo`。
 
-> 当前版本 **v1.7.0**（build 169）。历史变更见 [CHANGELOG.md](CHANGELOG.md)。
+> 当前版本 **v1.7.0**（build 169，Helper 1.0.36），仅支持 Apple Silicon（arm64）。历史变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 目录
 
@@ -46,7 +46,7 @@
 几点说明：
 
 - **局域网网关**：把 Mac 变成局域网网关和 DNS 接管点，适合旁路由、家庭设备统一接管。
-- **Tailnet**：v1.6.0 起移除内置 Tailnet 节点，请安装系统 Tailscale 客户端配合使用。
+- **Tailnet**：使用系统 Tailscale 客户端；内置 Tailnet 节点已于 v1.6.0 移除。
 - **网络面板**：内建 Zashboard，可查看内核面板与运行状态。
 
 ## 架构
@@ -109,9 +109,8 @@ xattr -dr com.apple.quarantine /Applications/ClashHalo.app
 
 ## 自动更新
 
-1. 打开「设置 → 关于」，点击「检查更新」。
-2. 若有新版本，点击「下载更新」。
-3. 下载完成后自动打开 DMG 安装包。
+1. 打开「设置 → 关于 ClashHalo」，点击「检查更新」。
+2. 发现新版本后点击「下载更新」，下载完成后自动打开 DMG。
 
 > 需要能访问 GitHub API（`api.github.com`）。
 
@@ -119,10 +118,9 @@ xattr -dr com.apple.quarantine /Applications/ClashHalo.app
 
 ClashHalo 用特权服务管理系统代理和 TUN 模式：
 
-- **自动升级**：App 升级后自动检测并升级 Helper（启动后约 2 秒）。
-- **手动管理**：在「设置 → 权限」可安装 / 卸载 / 升级。
-- **版本检查**：点击「检查」验证连接状态与版本信息。
-- **故障恢复**：如遇问题，可在「设置 → 权限」卸载后重新安装。
+- **自动升级**：启动时自动检测并在需要时升级 Helper。
+- **手动管理**：在「设置 → 权限与 Helper」可安装、升级或卸载，也可点击「检查」验证连接与版本。
+- **故障恢复**：卸载 Helper 需二次确认；异常时可卸载后重新安装。
 
 ## 从源码构建
 
@@ -135,6 +133,11 @@ bash Scripts/build-debug.sh
 
 # 或直接 xcodebuild（纯 Debug 不会嵌入 Helper 与内置内核）
 xcodebuild -project ClashHalo.xcodeproj -scheme ClashHalo -configuration Debug build
+
+# 纯逻辑回归与设计门禁（CI 在 push 到 main 或 PR 时自动执行）
+bash Scripts/run-tests.sh
+bash Scripts/design-audit.sh
+bash Scripts/audit.sh --no-tests
 ```
 
 ## 项目结构

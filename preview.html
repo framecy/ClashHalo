@@ -700,7 +700,7 @@ body { background: #E3E2DD; letter-spacing: 0.005em; }
       <aside class="sidebar" id="sidebar">
         <div class="sb-header">
           <div class="app-icon">C</div>
-          <div><div class="sb-title">ClashHalo</div><div class="sb-ver">v1.6.2 · 162</div></div>
+          <div><div class="sb-title">ClashHalo</div><div class="sb-ver">v1.7.0 · 169</div></div>
         </div>
         <nav class="sb-nav" id="sbNav"></nav>
         <div class="sb-footer" id="sbFooter"></div>
@@ -1986,13 +1986,13 @@ function renderGeneral() {
 
   let privPane =
     '<div class="card">' + cardHd('shield', '特权 Helper 服务') +
-      '<div class="inset mb-16" style="margin-bottom:12px;display:flex;align-items:center;gap:12px"><span class="status-dot ok"></span><div style="flex:1"><div style="font-weight:600">Helper 已安装并运行 · v1.0.35</div><div class="muted" style="font-size:11px;margin-top:2px">签名与 Bundle ID 校验通过 · root 属主 LaunchDaemon</div></div><span class="badge ok">正常</span></div>' +
+      '<div class="inset mb-16" style="margin-bottom:12px;display:flex;align-items:center;gap:12px"><span class="status-dot ok"></span><div style="flex:1"><div style="font-weight:600">Helper 已安装并运行 · v1.0.36</div><div class="muted" style="font-size:11px;margin-top:2px">签名与 Bundle ID 校验通过 · root 属主 LaunchDaemon</div></div><span class="badge ok">正常</span></div>' +
       '<div class="muted" style="line-height:1.6;margin-bottom:12px">开启 TUN、修复共存路由、以 root 身份运行内核需要此后台服务。任何提权操作前都会先展示中文预授权说明。</div>' +
       '<div style="display:flex;gap:8px"><button class="btn" onclick="openPrivilegeModal(\'helper\')">演示：重新安装 Helper 预授权</button><button class="btn" onclick="showToast(\'Helper 完整性自检通过\',\'ok\')">运行自检</button></div>' +
     '</div>';
 
   let aboutPane =
-    '<div class="card" style="align-items:flex-start;gap:14px"><div style="display:flex;align-items:center;gap:14px"><div class="app-icon" style="width:48px;height:48px;font-size:22px;border-radius:12px">C</div><div><div style="font-size:18px;font-weight:600;letter-spacing:-0.2px">ClashHalo</div><div class="muted" style="margin-top:2px">版本 1.6.2 (162) · mihomo v1.19.34</div></div></div><div class="inset" style="width:100%;line-height:1.7">本页为 ClashHalo Quiet Precision 设计规范原型（v3）。<br>所有页面数据均为离线 Mock，不会修改本机网络、DNS、代理或 Helper。</div><button class="btn" onclick="navigate(\'design\')">查看 DS v3 变量与组件规范</button></div>';
+    '<div class="card" style="align-items:flex-start;gap:14px"><div style="display:flex;align-items:center;gap:14px"><div class="app-icon" style="width:48px;height:48px;font-size:22px;border-radius:12px">C</div><div><div style="font-size:18px;font-weight:600;letter-spacing:-0.2px">ClashHalo</div><div class="muted" style="margin-top:2px">v1.7.0 · build 169 · mihomo v1.19.34</div></div></div><div class="inset" style="width:100%;line-height:1.7">本页为 ClashHalo Quiet Precision 设计规范原型（v3）。<br>所有页面数据均为离线 Mock，不会修改本机网络、DNS、代理或 Helper。</div><button class="btn" onclick="navigate(\'design\')">查看 DS v3 变量与组件规范</button></div>';
 
   const panes = { general: generalPane, engine: enginePane, backup: backupPane, advanced: advPane, privilege: privPane, about: aboutPane };
   let mainPane = panes[MOCK.genTab] || generalPane;
@@ -2266,9 +2266,9 @@ function doImportProfile(kind) {
 // ==================== Privilege Pre-Authorization ====================
 function openPrivilegeModal(kind) {
   const info = {
-    tun: { title: '开启 TUN 模式需要管理员权限', why: 'TUN 通过创建虚拟网卡并接管系统路由表来接管所有应用的流量，macOS 要求 root 身份执行这些系统级写操作。', steps: ['安装 / 校验后台特权服务 Helper（LaunchDaemon）', '以 root 启动 mihomo 内核并创建 utun 接口', '写入 TUN 路由与 DNS 重定向，退出时自动还原'], version: 'Helper 1.0.35' },
+    tun: { title: '开启 TUN 模式需要管理员权限', why: 'TUN 通过创建虚拟网卡并接管系统路由表来接管所有应用的流量，macOS 要求 root 身份执行这些系统级写操作。', steps: ['安装 / 校验后台特权服务 Helper（LaunchDaemon）', '以 root 启动 mihomo 内核并创建 utun 接口', '写入 TUN 路由与 DNS 重定向，退出时自动还原'], version: 'Helper 1.0.36' },
     route: { title: '修复 Tailscale 子网绕行需要管理员权限', why: '需要向系统路由表添加静态路由，让 Tailscale 子网不进入 ClashHalo 隧道，避免双隧道互抢。', steps: ['向路由表添加 4 条指向 utun4 的静态路由', '记录归属关系，关闭或退出时自动撤回这些路由'], version: '路由写入 (route add)' },
-    helper: { title: '安装并启动特权 Helper 服务', why: 'Helper 是以 root 运行的系统守护进程，只接受来自 ClashHalo 本体的签名连接，用于执行提权网络操作。', steps: ['校验 Helper 二进制签名与哈希', '向 /Library/LaunchDaemons 写入服务清单并加载', '通过 XPC 握手验证服务版本 1.0.35'], version: 'Helper 1.0.35' }
+    helper: { title: '安装并启动特权 Helper 服务', why: 'Helper 是以 root 运行的系统守护进程，只接受来自 ClashHalo 本体的签名连接，用于执行提权网络操作。', steps: ['校验 Helper 二进制签名与哈希', '向 /Library/LaunchDaemons 写入服务清单并加载', '通过 XPC 握手验证服务版本 1.0.36'], version: 'Helper 1.0.36' }
   }[kind] || {};
   document.getElementById('modalRoot').innerHTML =
     '<div class="modal-backdrop" onclick="if(event.target===this)closeModal()">' +
