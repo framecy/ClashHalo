@@ -36,18 +36,43 @@ ClashHalo 是**网络运维工具**。先让人看懂「现在通没通、卡在
 - **动作与输入分离**：按钮是「把手」，不是「凹槽」。次要按钮 `.dsButton(.secondary)` 用 `surfaceBg` + `controlBorder` 细描边，与输入框的 `controlBg` 井色明确区分。
 - **浮层 `overlayBg`**：Toast、图表 hover 提示、popover 列表、命令面板、拓扑角标一律用 `overlayBg`（或 `dsOverlayChrome()`）。
 
-### 2.2 色板（Light / Dark 标定值 · Quiet Precision 标定）
+### 2.2 完整色板映射（唯一真相源 `DesignTokens.swift` DS.Palette，本表与 `preview.html` 变量逐值对齐）
 
-| 角色 | 唯一主名 Token | Light | Dark | 相对关系与气质 |
-|---|---|---|---|---|
-| 侧栏外壳 | `DS.Palette.sidebarBg` | `#EAE9E4` | `#131313` | 暖石米灰，恒比画布深半档 |
-| 画布 / 一级顶栏 | `DS.Palette.windowBg` / `chromeBg` | `#F4F3F0` | `#191919` | 温润暖纸色；顶栏与画布完全同色 |
-| 抬升面 | **`DS.Palette.surfaceBg`** | `#FFFFFF` | `#212121` | 干净白卡浮在暖纸上，仅靠 6% 发丝边 + 极弱暖影（`cardBg` 仅为兼容别名，禁用） |
-| 卡内浅井 | `DS.Palette.insetBg` | `#F6F5F2` | `#1B1B1B` | 卡内信息分组，不与输入框混淆 |
-| 输入井 | `DS.Palette.controlBg` | `#EEEDE8` | `#2D2D2B` | 温润内凹色，聚焦时 `accent` 外发光环 |
-| 墨色主 CTA / 通用开关 | `DS.Palette.ink` / `onInk` | `#1F1F1D` / `#FFFFFF` | `#F2F1EC` / `#1F1F1D` | 近黑墨底白字（Dark 为象牙白底墨字） |
-| 中性选中胶囊 | `DS.Palette.segSelected` | `#FFFFFF` | `#3A3936` | 分段器与侧栏/设置左导航选中 |
-| 浮层 | `DS.Palette.overlayBg` | `#FFFFFF` @ 0.96 | `#2A2A28` @ 0.96 | 配 `dsOverlayChrome()` 柔阴影 |
+> 修改任何一项颜色时，**三处必须同改**：`Sources/UI/DesignTokens.swift`、`Docs/design.md` 本表、`preview.html` 的 `:root` / `[data-theme="dark"]` CSS 变量。
+
+| 角色类别 | Token | Light 值 | Dark 值 | 对比度（在白卡 `#FFF` / 深灰卡 `#212121` 上实测） | 用途边界 |
+|---|---|---|---|---|---|
+| 品牌图形色 | `accent` | `#65428A` | `#B396E0` | L 7.78 / D 6.41 | 图标、焦点环、当前描边、**选中 chip 描边**；不可直接写在 `Text` 上 |
+| 品牌文字色 | `accentText` | `#5B3A7D` | `#C9B4EE` | L 8.95 / D 8.62（在 `accentSoft` 底上 L 7.19 / D 6.01） | 所有品牌强调文字（选中节点名、链路名、生效中标签） |
+| 品牌深强调 | `accentStrong` | `#4A2F6B` | `#C9B4EE` | L 10.99 / D 8.62 | 徽标/链接深强调文字、`.plain` 按钮字 |
+| 品牌浅底 | `accentSoft` | `rgba(101,66,138,0.14)` | `rgba(179,150,224,0.20)` | 浅井底（非文字色） | 计数胶囊底，配 `accentStrong` 或 `accentText` |
+| 侧栏 | `sidebarBg` | `#EAE9E4` | `#131313` | 恒比画布深半档 | 侧栏外壳 |
+| 画布 / 顶栏 | `windowBg` / `chromeBg` | `#F4F3F0` | `#191919` | — | 画布与一级顶栏同色 |
+| 抬升面 | `surfaceBg` | `#FFFFFF` | `#212121` | — | 顶层卡片、表格容器、次要按钮底 |
+| 卡内浅井 | `insetBg` | `#F6F5F2` | `#1B1B1B` | — | `dsInsetChrome()` 分组块、只读预览 |
+| 输入井 | `controlBg` | `#EEEDE8` | `#2D2D2B` | 配 `controlBorder` | 输入框、下拉、分段器轨道、代码井 |
+| 浮层底 / 边 / 影 | `overlayBg` / `overlayBorder` / `overlayShadow` | `rgba(255,255,255,0.96)` / `rgba(0,0,0,0.12)` / `rgba(0,0,0,0.12)` | `rgba(42,42,40,0.96)` / `rgba(255,255,255,0.18)` / `rgba(0,0,0,0.45)` | 配 `dsOverlayChrome()` | 浮层、Toast、详情浮卡、命令面板 |
+| 墨色主 CTA | `ink` / `onInk` | `#1F1F1D` / `#FFFFFF` | `#F2F1EC` / `#1F1F1D` | 文字 L 16.51 / D 14.24 | `.prominent` 底与字；默认开态开关轨道与滑块 |
+| 中性分段选中 | `segSelected` | `#FFFFFF` | `#3A3936` | — | 分段器胶囊、左导航选中底 |
+| 开关关态轨 | `switchOff` | `rgba(0,0,0,0.16)` | `rgba(255,255,255,0.22)` | — | `DSCompactSwitch` 关态轨道（配白滑块） |
+| 中性徽标 | `neutralBadge` / `badgeText` | `rgba(0,0,0,0.09)` / `rgba(0,0,0,0.72)` | `rgba(255,255,255,0.12)` / `rgba(255,255,255,0.78)` | 字底对比 L 9.2 / D 10.2 | 类型/数量/本地标签 |
+| 选中行文字 / 徽标底 | `selectionText` / `selectionBadge` | `#FFFFFF` / `rgba(255,255,255,0.22)` | `#FFFFFF` / `rgba(255,255,255,0.22)` | 在系统蓝底上文字 5.47–6.36 | 选中 Table/List 行内所有自设色文字 |
+
+**状态色与角色色（严格区分「图形色」与「文字色」两列）**：
+
+| 语义 | 图形色 Token（图标 / 圆点 / 描边 / 图表线） | Light / Dark 图形色 | 文字色 Token（用于一切 `Text` / 徽标字） | Light / Dark 文字色 | 文字色在 `*Text` + 14% 浅底上对比 |
+|---|---|---|---|---|---|
+| 正常/可用 | `ok` | `#28C840` / `#32D74B` | `okText` | `#1B7F2A` / `#4ADE80` | L 4.53–5.10 / D 7.06–9.24 |
+| 警告 | `warn` | `#E6A000` / `#FFD60A` | `warnText` | `#8A5A00` / `#FFD60A` | L 5.32–5.93 / D 8.08–11.41 |
+| 错误/危险 | `error` | `#E0352B` / `#FF453A` | `errorText` | `#B42318` / `#FF6B6B` | L 5.38–6.57 / D 4.98–6.34 |
+| 信息/直连 | `info` | `#007AFF` / `#64D2FF` | `infoText` | `#005FCC` / `#64D2FF` | L 4.99–5.98 / D 6.88–9.36 |
+| 下载序列 | `download` | `#16B372` / `#30D198` | `downloadText` | `#0B6B45` / `#30D198` | L 6.56 / D 8.20（在白底上） |
+| 上传序列 | `upload` | `#E04545` / `#FF6B6B` | `uploadText` | `#B42318` / `#FF6B6B` | L 6.57 / D 5.80（在白底上） |
+| 角色：物理口 | `rolePhysical` | `#007AFF` / `#5AC8FA` | `rolePhysicalText`（= `infoText`） | `#005FCC` / `#64D2FF` | >4.99 |
+| 角色：Tailscale | `roleTailscale` | `#0A84FF` / `#64D2FF` | `roleTailscaleText`（= `infoText`） | `#005FCC` / `#64D2FF` | >4.99 |
+| 角色：ZeroTier | `roleZerotier` | `#F58B00` / `#FF9F0A` | `roleZerotierText` | `#9A4E00` / `#FF9F0A` | L 6.06 / D 5.99 |
+| 角色：向日葵 | `roleOray` | `#AF52DE` / `#BF5AF2` | `roleOrayText` | `#7D2CB5` / `#D884FF` | L 7.24 / D 5.59 |
+| 角色：其它 | `roleOther` | `#8E8E93` / `#98989D` | `badgeText`（或 `.secondary`） | `rgba(0,0,0,0.72)` / `rgba(255,255,255,0.78)` | L 9.23 / D 10.25 |
 
 ### 2.3 放置矩阵（强制）
 
@@ -73,7 +98,7 @@ ClashHalo 是**网络运维工具**。先让人看懂「现在通没通、卡在
    - **选中态中性化**：分段器选中 = `segSelected` 白胶囊 + 接触微影 + primary 字；侧栏选中 = segSelected 石墨底 + primary 半粗字。位置指针不抢品牌动作的颜色。
    - **主按钮墨色契约**：`.dsButton(.prominent)` 一律用 `DS.Palette.ink` 底 + onInk 字（Light 近黑白字，Dark 暖白墨字），不再用 accent 实心紫。
 3. 数据可视化色独立于品牌色：下载/代理 `download`（绿 `#16B372`）、上传 `upload`（红 `#E04545`）、直连 `info`（蓝 `#007AFF`）、未归属 `roleOther` 灰；正文色一律用 `downloadText` / `uploadText` / `errorText` 等 `*Text` 变体。
-4. 状态图形用 `ok` / `warn` / `error` / `info`；状态文字用 `okText` / `warnText` / `infoText` / `errorText`。
+4. **图形/文字双轨铁律（由 CI 第 9 项门禁硬拦）**：`Text` 与 `Label` 的 `foregroundColor` / `foregroundStyle` **禁止直接出现** `DS.Palette.accent` 或任何 `ok` / `warn` / `error` / `info` / `upload` / `download` / `role*` 图形色令牌（包括三元表达式的某一个分支；`accent.opacity(...)` 仅允许用作填充/背景）。普通文字在选中行（`Table` / `List` 的 `selection` 命中）上用 `.dsSelectable(isSelected)` 自动切 `selectionText`，未选中时保持 `accentText` / `*Text` / `primary` / `secondary`。未选中行上的品牌文字一律 `accentText`（不要 `accent`），状态文字一律 `*Text`（不要 `ok`/`warn`/`error`/`info`）。图标（`Image`）可以用图形色。
 5. 中性叠色：`track`（进度/热力格底，primary 6%）、`fillFaint`（极弱行底 4%）、`fill`（行 hover 7%）、`hairline`（8%）。
 
 ---
@@ -121,7 +146,8 @@ ClashHalo 是**网络运维工具**。先让人看懂「现在通没通、卡在
 
 ### 5.3 按钮与禁用态
 
-- `.dsButton()` 变体：`.secondary`（默认，白底细边）、`.prominent`（实心 `accent` 白字，**每个工具栏最多一个主 CTA**）、`.warning`（`warn.opacity(0.22)` 底 + `warnText` 字）、`.destructive`（`error` 底白字实心红，**仅用于确认弹窗内的最终不可逆按钮**，例如「清空全部」确认弹窗里的最终按钮；普通列表里的清理/重置动作用 `.secondary` + 确认弹窗，不在工具栏摆一排红按钮）、`.plain`（纯文字链接色）。
+- `.dsButton()` 变体：`.secondary`（默认，`surfaceBg` 底 + `controlBorder` 细边）、`.prominent`（实心 `ink` 底 + `onInk` 字，**每个工具栏最多一个主 CTA**）、`.warning`（`warn.opacity(0.22)` 底 + `warnText` 字）、`.destructive`（`error` 底白字实心红，**仅用于确认弹窗内的最终不可逆按钮**，例如「清空全部」确认弹窗里的最终按钮；普通列表里的清理/重置动作用 `.secondary` + 确认弹窗，不在工具栏摆一排红按钮）、`.plain`（纯文字链接色）。按钮图标固定 16×16 图标槽（`DS.Icon.md`），避免 SF Symbol 字形高度差异把文字基线顶偏；描边一律 `strokeBorder`（`stroke` 会被 `clipShape` 裁掉外半，只剩 0.5pt）。
+- **禁用态全控件契约（明暗双主题实测修订）**：`.disabled()` 只拦截点击，不会自动压暗自绘 `.plain` 皮肤。`DSButtonStyle`（0.45）、`DSSegmentedControl`（0.45，且分段点击回调内部再判 `isEnabled`）、`DSMenuPicker`（0.45）、`inputStyle()`（0.45）都必须各自读 `@Environment(\.isEnabled)` 压暗，禁止依赖 SwiftUI 自动行为。离屏像素核验基线：Dark 分段器轨道亮度启用 0.157 / 禁用 0.102，Light 禁用文字笔画 0.794 → 0.532。
 - 所有用户触发的长耗时内核操作走 `withEngineBusy` / `engine.isBusy` 串行化：busy 时开关/提交按钮 `disabled` 并在原位显示 `dsMiniProgress()` 或 `controlSize(.small)` spinner + 当前正在做什么的文案（如「正在切换配置…」「正在开启 TUN…」）。**只靠 toast 解释 busy 视为缺陷**。
 
 ### 5.4 表单与校验（Sheet 弹窗）
@@ -134,8 +160,18 @@ ClashHalo 是**网络运维工具**。先让人看懂「现在通没通、卡在
 
 ### 5.5 开关与徽章
 
-- 开关唯一实现 `DSCompactSwitch`（32×18，滑块 14、内缩 2）；开态色：普通业务开关默认墨色 `ink`，系统代理显式传 `ok`、TUN 显式传 `accent`；关态轨道 `secondary.opacity(0.22)`。busy 时 disabled 且透明度 0.55。
+- 开关唯一实现 `DSCompactSwitch`（32×18，滑块 14、内缩 2）；普通业务开关 `onColor` 传 `nil`（默认）：开态轨道 `ink` + 滑块 `onInk`（Light 墨底白滑块 / Dark 象牙白轨道墨滑块，禁止白滑块配白轨道），关态轨道 `DS.Palette.switchOff` + 白滑块；语义色开关显式传 `ok`（系统代理）或 `accent`（TUN），开态彩色轨道配白滑块。设置页开关行统一走 `SettingsSwitchRow`（标签 `dsBody` + 开关行内垂直居中）。disabled 时轨道使用专用 `switchOffDisabled`（Light 28% 黑 / Dark 28% 白固定中灰，不做 opacity 叠乘）、滑块保持不透明原色（禁止整颗 ZStack 一起降 opacity——白滑块透出浅灰轨道会让禁用开关在 Light 下糊成一团、看不出开关位置；已实机截图核验修订）。
 - 计数/状态徽章：`Capsule` 或圆角 6 小标签，`tint.opacity(0.12–0.14)` 浅底 + `*Text` 深字，禁止大面积实心高饱和色块当普通标签。
+  - **文字必须用 `*Text` 令牌，禁止拿图形色直接当文字色**：`info`、`accent`、`roleZerotier` 等图形色在自己的 14% 浅底上对比度只有 2.5–3.4:1（实测 `info` Light 为 3.34:1）；对应文字色用 `infoText` / `errorText` / `warnText` / `okText` / `accentText` 或 `role*Text`（`rolePhysicalText`/`roleTailscaleText` = `infoText`，`roleZerotierText` 实测 L5.35/D5.99，`roleOrayText` L6.08/D5.59）。
+  - **中性徽标（类型/数量/本地标签）**：底用 `DS.Palette.neutralBadge`（Light 9% 黑 / Dark 12% 白），字用 `DS.Palette.badgeText`（Light 72% 黑 / Dark 78% 白）。旧的 `hairline` 底 + `.secondary` 字实测只有 3.98（Light）/ 3.76（Dark），低于 WCAG 4.5:1，新代码不再用。`hairline` 仅用于进度轨道与细描边，不作徽标填充。
+
+### 5.5.1 分割线、卡片浅井与弹窗浮层（明暗双主题实测修订）
+
+- **分割线唯一标准**：业务界面所有 `Divider()` 统一写 `Divider().overlay(DS.Palette.separator)`（1pt，Light 5% 黑 / Dark 8% 白；已全站清扫，例外仅系统 `CommandMenu` 菜单内分隔线与 `DesignTokens` Token 预览脚手架）。**禁止在 `Divider()` 或 `separator` 上再叠 `.opacity(0.25)` 之类的透明度**——`separator` 本身已是低透明度色，叠乘后亮度差只剩 0.004（对比度 ~1.03），在白卡和深灰卡上都等于隐形。原生裸 `Divider()` 在白卡上偏重，卡内列表分隔统一改用上述标准写法。
+- **卡片与卡内浅井**：顶层兄弟卡只用 `dsCardChrome()`（`surfaceBg` + `border` + Light 专属暖影）；卡内分组/只读预览用 `dsInsetChrome()`（`insetBg` + `border`），禁止白套白或用 `controlBg` 冒充分组井。
+- **弹窗与浮层分离**：
+  - `.sheet` 模态弹窗是独立 AppKit 窗口，自带系统底材与阴影；根视图不再叠 `surfaceBg`/`overlayBg` 背景（避免与系统底材抢色阶），卡内分组统一用 `insetBg` 浅井或 `Card`（面板内嵌套时组块改用 `dsInsetChrome()`，`PrivilegedPrompt` 这类独立面板可保留 `surfaceBg` 根底）。
+  - 应用内浮层（Toast、hover 提示、命令面板、审批浮层、MCP banner）统一 `dsOverlayChrome()`：它使用 `overlayBorder`（Light 12% 黑 / Dark 18% 白，`strokeBorder` 完整 1pt）和双主题 `overlayShadow`（Light 12% 黑 blur 16 y6 / Dark 45% 黑 blur 16 y6）。旧实现用 6% `border` + 5% `cardShadow`（Dark 为 0）导致 Light 下浮层落在白卡上对比度 1.000「白套白」、Dark 下完全无投影，已废弃。禁止手写裸 `.background(DS.Palette.overlayBg)` 代替 `dsOverlayChrome()`。
 
 ### 5.6 五态契约（Empty / Loading / Error / Disabled / Success）
 
@@ -147,7 +183,7 @@ ClashHalo 是**网络运维工具**。先让人看懂「现在通没通、卡在
 | 加载中 Loading | 首屏骨架条（`insetBg` 呼吸块）或居中原位 Progress；指标数字不闪 0。后台静默轮询保留旧数据，不清空列表。 |
 | 出错 Error | 页内横幅（浅 `error.opacity(0.10)` 底 + 中文人话原因 + 影响范围说明 + 「重试」按钮）。区分**数据过期（stale）**与**完全无数据**：有旧数据时顶部标「上次更新于 HH:mm:ss · 连接中断」，不抹掉旧数据。 |
 | 禁用 Disabled | 控件 `opacity 0.45`（开关 0.55）+ `disabled`；成组禁用时在附近给一行 `dsCaption` 说明原因（如「内核未连接，开启系统代理不可用」）。 |
-| 成功 Success | 全局唯一 Toast（底部居中 `ultraThinMaterial` capsule + 6pt `kind` 色点），文案与动作动词一致（「已保存并应用配置」「已切换到 香港 03」）；同时原地状态立即反映结果。 |
+| 成功 Success | 全局唯一 Toast（底部居中 `Capsule` 胶囊，不透明 `overlayBg` 底 + `overlayBorder` 描边 + `overlayShadow` 阴影 + 状态色图标，文案 `primary`；不再用半透明 `ultraThinMaterial` 以免背后高对比画面透上来冲淡文字），文案与动作动词一致（「已保存并应用配置」「已切换到 香港 03」）；同时原地状态立即反映结果。 |
 
 ---
 
@@ -178,6 +214,13 @@ ClashHalo 是**网络运维工具**。先让人看懂「现在通没通、卡在
 
 原生 `GeneralPage` 与原型一致采用 **6 分区左侧内联导航**（宽 208，`sidebarBg` 底，选中 `segSelected` + `primary` 半粗字）+ 右侧卡片流：通用与外观、内核与路由、备份与同步、高级与诊断、权限与 Helper、关于 ClashHalo。顶栏只放 `PageToolbar(title: "设置")` 与全局设置搜索框；搜索时左栏分区行尾显示命中卡片计数胶囊，当前分区 0 命中时用 `dsInsetChrome` 浅井块展示其它分区的一键跳转按钮。卸载特权 Helper 必须经 `.confirmationDialog` 二次确认，确认弹窗内的「卸载」用实心红 destructive。
 
+### 5.5.2 表格、列表、日志与 Tooltip 色阶契约
+
+- **表格与列表**：容器统一 `.dsTableSurface()`（`surfaceBg` + 10pt 圆角 + 20/16/20 外边距）；`List` 在斑马纹样式下需同时 `.scrollContentBackground(.hidden)`（由 `dsTableSurface()` 承担），斑马纹与行 hover 由系统绘制；次级列文本用 `.secondary`（在白卡上对比约 4.7:1），不得再叠 `opacity`。
+  - **选中行反白契约（实机 Computer Use 像素核验修订）**：SwiftUI `Table` / `List` 获焦选中行画的是**系统强调色蓝底**（不受 `.tint(accent)` 影响），而单元格里显式写了 `.foregroundColor(accent / .secondary)` 的文字**不会自动反白**。实测在蓝底上：Light 紫色 `accent` 文字对比只有 **1.31:1**、Dark 浅紫 `accent` 只有 **2.51:1**，`.secondary` 也只有 3.55–4.0:1，直接融进选中底。因此**所有给单元格显式设了 `foregroundColor` 的列表/表格（如 `ConnectionsPage` 各 cell、`RulesPage` 的 `row`）必须读取当前行是否在 `selection` 里，选中时把文字切成 `DS.Palette.selectionText`（恒白令牌，避免在业务代码里写 raw `Color.white` 触发门禁）（不要用 `white.opacity(0.85)`，1px 笔画抗锯齿后只有 3.6–4.3:1）**，层级靠 `dsBodyMedium` / `dsBodySemibold` 与 `dsBody` / `dsMono` 的字重区分。徽标底在选中行改为 `DS.Palette.selectionBadge`（恒白 22%）+ `selectionText` 白字。实现后用真窗口获焦截图对拍（Computer Use / 测试窗口 `makeKeyAndOrderFront` + `makeFirstResponder(NSTableView)`）验证，离屏 `NSHostingView` 快照不会加载 `NSTableView` 行视图，测不出真实选中色。
+- **文字着色与图形着色的边界**：凡是 `Text`（日志级别、SDWAN 路径标签、状态标签）一律走 `*Text` / `role*Text` 令牌。反例已实修：日志页 `warn` / `info` / `error` 图形色在 Light 画布对比度仅 **2.01 / 3.62 / 4.02:1**，换 `warnText` / `infoText` / `errorText` 后为 **5.34 / 5.39 / 5.92:1**。图标（`Image`）可继续用图形色。
+- **Tooltip**：原生悬停提示统一 `.help("...")` 交给系统弹窗（系统已按 Light/Dark 自动配色，不手写浮窗）；应用内常驻信息浮层（如 `TrafficSparkline` hover 十字线标签、连接详情浮卡 `ConnDetailCard`）用 `overlayBg` 或 `dsOverlayChrome()`，浮卡统一 `dsOverlayChrome(radius:)`，禁止手写 6% 弱边 + Dark 零阴影。
+
 ## 6. 关键业务交互与高风险确认契约
 
 1. **配置切换（`ConfigPage`）**：切换不是静默写文件——在按钮原位进入 busy（进度条/spinner + 「正在切换…」），成功后 Toast「已应用配置「X」」，失败回滚运行配置并保留弹窗。当运行配置与活动 profile 分叉时，顶部显示 `insetBg` 浅井横幅「运行配置已偏离当前配置」，同时给出**双向选择**（「把运行配置存回配置」与「以配置为准（覆盖运行配置）」），不得默认把运行态当脏数据。
@@ -204,11 +247,12 @@ ClashHalo 是**网络运维工具**。先让人看懂「现在通没通、卡在
 - `Scripts/design-audit.sh`（CI `.github/workflows/ci.yml` 执行）硬拦：
   1. `Sources/UI`（除 `DesignTokens.swift`）的原始颜色字面量（`Color.red`、`Color.white` 等命名色与 `Color(red:)`/`NSColor(...)`/`#colorLiteral` 等构造；`Color.clear` 与语义色放行）、绕过 `DS.Motion.resolve` 的 `withAnimation` / `.animation`、`repeatForever`；
   2. `Sources/` 内旧名 `Palette.cardBg` 引用（除 `DesignTokens.swift` 定义处，无业务文件豁免，必须改用 `surfaceBg` / `insetBg` / `overlayBg` / `dsCardChrome`）；
-  3. 旧版单参数 `onChange(of:)` 闭包、跨线程共享的静态 `JSONDecoder`、`KernelManager` 的 `@MainActor` 与 `switching` 互斥、`TunnelDNSLedger` 的 `txnLock` 与 `stateLock`。
+  3. 旧版单参数 `onChange(of:)` 闭包、跨线程共享的静态 `JSONDecoder`、`KernelManager` 的 `@MainActor` 与 `switching` 互斥、`TunnelDNSLedger` 的 `txnLock` 与 `stateLock`；
+  4. **`Text` / `Label` 使用图形色令牌**（`accent`、`ok`、`warn`、`error`、`info`、`upload`、`download`、`role*` 出现在其 `foregroundColor` / `foregroundStyle` 参数中；经词法剥离注释、字符串与正则字面量后扫描，支持多行修饰链与三元分支）。
   - 扫描器内嵌 Python 做 Swift 词法过滤（忽略注释、字符串字面量与 `/.../`、`#/.../#` 正则字面量，保留字符串插值代码），不依赖 `rg`；缺失目录或读取失败一律 fail-closed。
-  - `Tests/DesignAudit/main.py` 已作为 `Scripts/run-tests.sh` 的 `design-audit` 预检执行，包含 105 个固定边界用例与基于 `swift-frontend -dump-parse` AST 的随机 fuzz 对拍（`DESIGN_AUDIT_FUZZ_COUNT` 可调整样本数）。
+  - `Tests/DesignAudit/main.py` 已作为 `Scripts/run-tests.sh` 的 `design-audit` 预检执行，包含 115 个固定边界用例与基于 `swift-frontend -dump-parse` AST 的随机 fuzz 对拍（`DESIGN_AUDIT_FUZZ_COUNT` 可调整样本数）。
 - 预览验收：每次改色阶或卡片壳，在浏览器打开 `preview.html`，切换 Light / Dark 与「DS v3 设计规范」页核对表面剖面；改动一级页或壳组件后，重新构建并用 computeruse 在真实窗口核验。
 
 ---
 
-*最后更新：2026-12-28 · 对齐 v1.7.0 构建号、8 项设计门禁与编译器 fuzz 对拍*
+*最后更新：2026-12-28 · 对齐完整 Light/Dark 色板映射（文字/图形双轨）、9 项设计门禁（新增 Text 图形色硬拦）与 preview.html 令牌同步*

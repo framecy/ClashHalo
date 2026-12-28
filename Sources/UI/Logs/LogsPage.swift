@@ -180,7 +180,8 @@ struct LogsPage: View {
         return attr
     }
     private func logColor(_ l: String) -> Color {
-        switch l { case "warning": return DS.Palette.warn; case "error": return DS.Palette.error; case "debug": return .secondary; default: return DS.Palette.info }
+        // 级别文字用 *Text 令牌：图形色 warn/info 在 Light 只有 2.01 / 3.62:1。
+        switch l { case "warning": return DS.Palette.warnText; case "error": return DS.Palette.errorText; case "debug": return .secondary; default: return DS.Palette.infoText }
     }
 }
 

@@ -174,17 +174,17 @@ struct SubscriptionsPage: View {
                     Text(p.name).font(.dsBodySemibold)
                     // 失败订阅的节点数是 0，但那是「没拉到」而不是「拉到了空订阅」：
                     // 有失败原因时显示「未加载」，避免把失败读成订阅真的没有节点。
-                    Text(nodeCountLabel(p)).font(.dsBody)
+                    Text(nodeCountLabel(p)).font(.dsBody).foregroundColor(DS.Palette.badgeText)
                         .padding(.horizontal, DS.Spacing.xs)
                         .padding(.vertical, 1)
-                        .background(Capsule().fill(DS.Palette.hairline))
+                        .background(Capsule().fill(DS.Palette.neutralBadge))
                         .help(M.providerIssues[p.name] ?? "内核返回的节点数")
                     if localFileProviders.contains(p.name) {
                         Text("本地")
-                            .font(.dsCaption)
+                            .font(.dsCaption).foregroundColor(DS.Palette.badgeText)
                             .padding(.horizontal, DS.Spacing.xs)
                             .padding(.vertical, 1)
-                            .background(Capsule().fill(DS.Palette.hairline))
+                            .background(Capsule().fill(DS.Palette.neutralBadge))
                             .help("节点由 App 下载并转换成本地文件，内核直接读取")
                     }
                     Spacer(minLength: 0)
@@ -731,7 +731,7 @@ private struct SubscriptionSheet: View {
                          ? "至少选择一个策略组；不选的话订阅节点不会出现在「代理节点」页。"
                          : " ")
                         .font(.dsCaption)
-                        .foregroundColor(chosenCount == 0 ? DS.Palette.error : .clear)
+                        .foregroundColor(chosenCount == 0 ? DS.Palette.errorText : .clear)
                         .frame(minHeight: 14, alignment: .leading)
                 }
             }

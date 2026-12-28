@@ -56,36 +56,47 @@ struct ProxiesPage: View {
         VStack(spacing: 0) {
             PageToolbar(title: "代理节点") {
                 DSSearchField("搜索节点或策略组", text: $query, maxWidth: 150)
+                    .frame(height: DS.Layout.controlHeight)
 
                 DSMenuPicker(selection: $filter, choices: ProxyFilter.allCases.map {
                     DSChoice($0.label, $0)
                 })
-                .frame(width: 80)
+                .frame(width: 80, height: DS.Layout.controlHeight)
 
                 DSMenuPicker(selection: $sort, choices: ProxySort.allCases.map {
                     DSChoice($0.label, $0)
                 })
-                .frame(width: 100)
+                .frame(width: 100, height: DS.Layout.controlHeight)
 
                 DSSegmentedControl(selection: $displayMode, choices: [
                     DSChoice("", "list", systemImage: "list.bullet"),
                     DSChoice("", "grid", systemImage: "square.grid.2x2")
                 ])
-                .frame(width: 64)
+                .frame(width: 64, height: DS.Layout.controlHeight)
 
                 if displayMode == "list" {
                     Button {
                         collapsed = collapsed.count == M.groups.count ? [] : Set(M.groups.map(\.id))
                     } label: { Label(collapsed.count == M.groups.count ? "展开" : "折叠", systemImage: "rectangle.expand.vertical") }
                     .dsButton()
-
+                    .frame(height: DS.Layout.controlHeight)
                 }
 
                 Button {
                     M.closeOnSwitch.toggle()
                     } label: { Label("断连", systemImage: "bolt.horizontal.circle") }
-                .dsButton(M.closeOnSwitch ? .prominent : .secondary)
-                .help("切换节点时自动断开所有现有连接，使流量立即走新节点")
+                .dsButton(.secondary)
+                .help("切换节点时自动断开所有现有连接，使流量立即走新节点" + (M.closeOnSwitch ? "（当前已开启）" : ""))
+                .overlay(alignment: .topTrailing) {
+                    if M.closeOnSwitch {
+                        Circle()
+                            .fill(DS.Palette.ok)
+                            .frame(width: 6, height: 6)
+                            .offset(x: -5, y: 5)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .accessibilityValue(M.closeOnSwitch ? "已开启" : "已关闭")
 
                 Button { M.testAll() } label: { Label("全部测速", systemImage: "bolt.fill") }
                     .dsButton(.prominent)
@@ -292,13 +303,13 @@ struct ProxiesPage: View {
                                 Text(g.name).font(.dsBodySemibold)
                                     .lineLimit(1)
                                     .truncationMode(.middle)
-                                Text(g.type).font(.dsBody).foregroundColor(.secondary)
+                                Text(g.type).font(.dsBody).foregroundColor(DS.Palette.badgeText)
                                     .padding(.horizontal, DS.Spacing.xs)
                                     .padding(.vertical, 1)
-                                    .background(Capsule().fill(DS.Palette.hairline))
+                                    .background(Capsule().fill(DS.Palette.neutralBadge))
                             }
                             HStack(spacing: DS.Spacing.xs) {
-                                Text(cur).font(.dsBody).foregroundColor(DS.Palette.accent).lineLimit(1)
+                                Text(cur).font(.dsBody).foregroundColor(DS.Palette.accentText).lineLimit(1)
                                 if curNode != nil {
                                     Text(nodeDelayText(for: curNode)).font(.dsMono).foregroundColor(nodeDelayTextColor(for: curNode))
                                     if let last = curNode?.lastTestedAt {
@@ -356,7 +367,7 @@ struct ProxiesPage: View {
             VStack(alignment: .leading, spacing: DS.Spacing.xs) {
                 HStack(spacing: DS.Spacing.s) {
                     Text(name).font(on ? .dsBodySemibold : .dsBody)
-                        .foregroundColor(on ? DS.Palette.accent : .primary).lineLimit(1)
+                        .foregroundColor(on ? DS.Palette.accentText : .primary).lineLimit(1)
                     if favorite {
                         Image(systemName: "star.fill").font(.dsCaption).foregroundColor(DS.Palette.warn)
                     }
@@ -376,30 +387,48 @@ struct ProxiesPage: View {
                         Image(systemName: "chevron.right.circle").font(.dsBody).foregroundColor(.secondary)
                     }
                 }
-                if !isGroup, !busy {
-                    if let last = node?.lastTestedAt {
-                        Text("最近测速 \(last.formatted(.relative(presentation: .named)))")
-                            .font(.dsCaption).foregroundColor(.secondary).lineLimit(1)
-                    } else if node?.delayStatus == .untested {
-                        Text("未测").font(.dsCaption).foregroundColor(.secondary)
+                // 底部元信息固定两行高度：可选行（最近测速 / 上次成功 / sparkline）
+                // 有无数据都不再改变 chip 高度，避免同一组内卡片高矮不一。
+                VStack(alignment: .leading, spacing: DS.Spacing.xs / 2) {
+                    Group {
+                        if !isGroup, !busy {
+                            if let last = node?.lastTestedAt {
+                                Text("最近测速 \(last.formatted(.relative(presentation: .named)))")
+                                    .font(.dsCaption).foregroundColor(.secondary).lineLimit(1)
+                            } else if node?.delayStatus == .untested {
+                                Text("未测").font(.dsCaption).foregroundColor(.secondary)
+                            } else {
+                                Text(" ").font(.dsCaption)
+                            }
+                        } else {
+                            Text(" ").font(.dsCaption)
+                        }
                     }
-                    if let lastKnown = node?.lastKnownDelay, lastKnown > 0,
-                       node?.delayStatus != .ok {
-                        Text("上次成功 \(lastKnown)ms").font(.dsCaption).foregroundColor(.secondary).lineLimit(1)
+                    .frame(height: 13, alignment: .leading)
+
+                    Group {
+                        if !isGroup, !busy, let lastKnown = node?.lastKnownDelay, lastKnown > 0,
+                           node?.delayStatus != .ok {
+                            Text("上次成功 \(lastKnown)ms").font(.dsCaption).foregroundColor(.secondary).lineLimit(1)
+                        } else if !isGroup, !busy, let history = node?.delayState.history, history.count >= 2 {
+                            MiniDelaySparkline(values: history)
+                                .frame(height: 10)
+                                .accessibilityHidden(true)
+                        } else {
+                            Text(" ").font(.dsCaption)
+                        }
                     }
-                }
-                if !isGroup, let history = node?.delayState.history, history.count >= 2 {
-                    MiniDelaySparkline(values: history)
-                        .frame(height: 10)
-                        .accessibilityHidden(true)
+                    .frame(height: 13, alignment: .leading)
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .padding(.horizontal, DS.Spacing.m)
             .padding(.vertical, DS.Spacing.s)
             .background(RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous).fill(on ? DS.Palette.accent.opacity(0.12) : DS.Palette.fillFaint))
             .overlay(RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous).stroke(on ? DS.Palette.accent.opacity(0.45) : Color.clear, lineWidth: 1))
             .contentShape(Rectangle())
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .buttonStyle(.plain)
         .disabled(!group.selectable)
         .contextMenu {
@@ -410,7 +439,7 @@ struct ProxiesPage: View {
                 Button { toggleFavorite(name) } label: {
                     Label(favorite ? "取消收藏" : "收藏", systemImage: favorite ? "star.slash" : "star")
                 }
-                Divider()
+                Divider().overlay(DS.Palette.separator)
                 Button {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(name, forType: .string)

@@ -72,6 +72,23 @@ enum DS {
         /// Ink — high-contrast monochrome primary CTA (Cursor-like discipline).
         static let ink = dyn("DS.ink", light: NSColor(srgbRed: 0x1F / 255.0, green: 0x1F / 255.0, blue: 0x1D / 255.0, alpha: 1), dark: NSColor(srgbRed: 0xF2 / 255.0, green: 0xF1 / 255.0, blue: 0xEC / 255.0, alpha: 1))
         static let onInk = dyn("DS.onInk", light: NSColor.white, dark: NSColor(srgbRed: 0x1F / 255.0, green: 0x1F / 255.0, blue: 0x1D / 255.0, alpha: 1))
+        /// Off-state switch track: clearly legible against both light cards and dark `surfaceBg`
+        /// (old `secondary.opacity(0.22)` washed out in Dark mode).
+        static let switchOff = dyn("DS.switchOff", light: NSColor(white: 0, alpha: 0.16), dark: NSColor(white: 1, alpha: 0.22))
+        /// Disabled switch track (off): fixed mid-grey fill (never opacity-stacked)
+        /// so the opaque white thumb stays legible against it on white cards.
+        static let switchOffDisabled = dyn("DS.switchOffDisabled", light: NSColor(white: 0, alpha: 0.28), dark: NSColor(white: 1, alpha: 0.28))
+        /// Neutral badge capsule fill (count / type tags). Slightly stronger than `hairline`
+        /// so a capsule reads as a chip rather than a faint smudge.
+        static let neutralBadge = dyn("DS.neutralBadge", light: NSColor(white: 0, alpha: 0.09), dark: NSColor(white: 1, alpha: 0.12))
+        /// Text color on a focused system Table/List selection row (always white in both themes).
+        static let selectionText = dyn("DS.selectionText", light: NSColor.white, dark: NSColor.white)
+        /// Badge capsule fill on a selection row (22% white over the blue highlight).
+        static let selectionBadge = dyn("DS.selectionBadge", light: NSColor(white: 1, alpha: 0.22), dark: NSColor(white: 1, alpha: 0.22))
+        /// Secondary-toned text that stays legible ON a badge fill (plain `.secondary` on
+        /// `neutralBadge` measures ~3.8:1 — below WCAG 4.5:1). Use with `neutralBadge` or
+        /// `accentSoft` capsules.
+        static let badgeText = dyn("DS.badgeText", light: NSColor(white: 0, alpha: 0.72), dark: NSColor(white: 1, alpha: 0.78))
         /// Selected neutral pill fill for segmented controls.
         static let segSelected = dyn("DS.segSelected", light: NSColor.white, dark: NSColor(srgbRed: 0x3A / 255.0, green: 0x39 / 255.0, blue: 0x36 / 255.0, alpha: 1))
 
@@ -115,6 +132,15 @@ enum DS {
 
         static let roleOther = dyn("DS.roleOther", light: NSColor(srgbRed: 0x8E / 255.0, green: 0x8E / 255.0, blue: 0x93 / 255.0, alpha: 1), dark: NSColor(srgbRed: 0x98 / 255.0, green: 0x98 / 255.0, blue: 0x9D / 255.0, alpha: 1))
 
+        /// Text-safe counterparts for tinted badges / labels. Role and brand graphic
+        /// colors (`accent`, `info`, `roleZerotier`, …) are tuned for strokes/dots and
+        /// fail 4.5:1 when used as text on a 14% tint of themselves.
+        static let accentText = dyn("DS.accentText", light: NSColor(srgbRed: 0x5B / 255.0, green: 0x3A / 255.0, blue: 0x7D / 255.0, alpha: 1), dark: NSColor(srgbRed: 0xC9 / 255.0, green: 0xB4 / 255.0, blue: 0xEE / 255.0, alpha: 1))
+        static let rolePhysicalText = infoText
+        static let roleTailscaleText = infoText
+        static let roleZerotierText = dyn("DS.roleZerotierText", light: NSColor(srgbRed: 0x9A / 255.0, green: 0x4E / 255.0, blue: 0x00 / 255.0, alpha: 1), dark: NSColor(srgbRed: 0xFF / 255.0, green: 0x9F / 255.0, blue: 0x0A / 255.0, alpha: 1))
+        static let roleOrayText = dyn("DS.roleOrayText", light: NSColor(srgbRed: 0x7D / 255.0, green: 0x2C / 255.0, blue: 0xB5 / 255.0, alpha: 1), dark: NSColor(srgbRed: 0xD8 / 255.0, green: 0x84 / 255.0, blue: 0xFF / 255.0, alpha: 1))
+
         // MARK: Neutrals
 
         static let track     = Color.primary.opacity(0.06)
@@ -133,6 +159,14 @@ enum DS {
 
         /// Tight contact shadow under cards — light only; pairs with `cardShadow`.
         static let cardShadowContact = dyn("DS.cardShadowContact", light: NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.04), dark: NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0))
+
+        /// Floating overlay shadow (`dsOverlayChrome`): visible in BOTH themes —
+        /// Light needs lift to separate from white `surfaceBg`; Dark needs real
+        /// drop shadow since `cardShadow` is transparent there.
+        static let overlayShadow = dyn("DS.overlayShadow", light: NSColor(white: 0, alpha: 0.12), dark: NSColor(white: 0, alpha: 0.45))
+
+        /// Stronger stroke for floating overlays (1pt `strokeBorder`, never clipped).
+        static let overlayBorder = dyn("DS.overlayBorder", light: NSColor(white: 0, alpha: 0.12), dark: NSColor(white: 1, alpha: 0.18))
     }
 
     // MARK: Spacing — 8pt grid
@@ -269,6 +303,17 @@ enum DS {
 //
 // 22 page title · 17 section · 13 label · 12 body · 11 caption · 20 stat.
 
+extension Color {
+    /// On a focused system Table/List selection row the background is the system
+    /// accent blue, which does NOT invert explicitly colored text. Wrap any custom
+    /// `foregroundColor` inside a selectable row with `.dsSelectable(selected:)` so
+    /// the text switches to `selectionText` (white) when selected. For graphic or
+    /// status text on unselected rows prefer the `*Text` variants anyway.
+    func dsSelectable(_ selected: Bool) -> Color {
+        selected ? DS.Palette.selectionText : self
+    }
+}
+
 extension Font {
     static let dsPageTitle    = Font.system(size: 20, weight: .semibold)
     static let dsSection      = Font.system(size: 17, weight: .semibold)
@@ -309,6 +354,10 @@ struct DSChoice<Value: Hashable>: Identifiable {
 struct DSSegmentedControl<Value: Hashable>: View {
     @Binding var selection: Value
     let choices: [DSChoice<Value>]
+    /// `.disabled()` only blocks hits — it does NOT dim custom `.plain` chrome.
+    /// Read the environment here so the five-state contract (§5.6, opacity 0.45)
+    /// also holds for segmented controls rendered outside DSButtonStyle.
+    @Environment(\.isEnabled) private var isEnabled
 
     /// Inset between track edge and selected capsule (all sides).
     private let capsuleInset: CGFloat = 2
@@ -324,7 +373,7 @@ struct DSSegmentedControl<Value: Hashable>: View {
         HStack(spacing: 0) {
             ForEach(choices) { choice in
                 let selected = selection == choice.value
-                Button { selection = choice.value } label: {
+                Button { if isEnabled { selection = choice.value } } label: {
                     HStack(spacing: DS.Spacing.xs) {
                         if let image = choice.systemImage {
                             Image(systemName: image)
@@ -358,6 +407,7 @@ struct DSSegmentedControl<Value: Hashable>: View {
         .background(DS.Shape.control().fill(DS.Palette.controlBg))
         .overlay(DS.Shape.control().stroke(DS.Palette.controlBorder, lineWidth: 1))
         .clipShape(DS.Shape.control())
+        .opacity(isEnabled ? 1 : 0.45)
         .accessibilityElement(children: .contain)
     }
 }
@@ -406,10 +456,12 @@ struct SettingsModifiedIndicator: View {
 struct DSCompactSwitch: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let isOn: Bool
-    /// Quiet Precision: generic business toggles use monochrome `ink` so dense
-    /// switch lists don't flood the screen with purple. Semantic switches pass
-    /// `ok` (Proxy) or `accent` (TUN) explicitly.
-    var onColor: Color = DS.Palette.ink
+    /// Quiet Precision: nil = generic business switch using monochrome `ink` track
+    /// paired with `onInk` thumb (Light: dark track + light thumb; Dark: light track
+    /// + dark thumb — previously hardcoded white thumb blended into the white Dark
+    /// track). Semantic switches pass `ok` (Proxy) or `accent` (TUN) and get a white
+    /// thumb on the colored track.
+    var onColor: Color? = nil
     var isEnabled: Bool = true
     var accessibilityText: String = ""
     let action: () -> Void
@@ -418,13 +470,25 @@ struct DSCompactSwitch: View {
     private let height: CGFloat = 18
     private let inset: CGFloat = 2
 
+    private var trackColor: Color {
+        if !isEnabled { return isOn ? (onColor ?? DS.Palette.ink).opacity(0.4) : DS.Palette.switchOffDisabled }
+        return isOn ? (onColor ?? DS.Palette.ink) : DS.Palette.switchOff
+    }
+
+    private var thumbColor: Color {
+        (isOn && onColor == nil) ? DS.Palette.onInk : Color.white
+    }
+
     var body: some View {
         Button(action: action) {
             ZStack(alignment: isOn ? .trailing : .leading) {
+                // Dim ONLY the track when disabled — dimming the whole ZStack made
+                // the white thumb translucent over a light track, so a disabled
+                // switch in Light mode looked like a solid grey blob (position unreadable).
                 Capsule(style: .continuous)
-                    .fill(isOn ? onColor : Color.secondary.opacity(0.22))
+                    .fill(trackColor)
                 Circle()
-                    .fill(Color.white)
+                    .fill(thumbColor)
                     .shadow(color: Color.black.opacity(0.18), radius: 1, x: 0, y: 0.5)
                     .frame(width: height - inset * 2, height: height - inset * 2)
                     .padding(inset)
@@ -435,12 +499,46 @@ struct DSCompactSwitch: View {
         }
         .buttonStyle(.plain)
         .disabled(!isEnabled)
-        .opacity(isEnabled ? 1 : 0.55)
         .accessibilityElement()
         .accessibilityLabel(accessibilityText)
         .accessibilityValue(isOn ? "已开启" : "已关闭")
         .accessibilityAddTraits(.isToggle)
         .help(accessibilityText.isEmpty ? "" : (isOn ? "\(accessibilityText)：已开启" : "\(accessibilityText)：已关闭"))
+    }
+}
+
+/// 设置页标准开关行：左侧 `dsBody` 标签（可带「已修改」徽标），右侧开关槽固定在
+/// `DS.Layout.fieldTrailing` 宽并垂直居中。外层 HStack 显式 `height: 34`（18pt 开关
+/// + 上下 8pt）并默认 `alignment: .center`，避免 `SettingsModifiedIndicator` 的
+/// borderless 按钮把行撑高后导致文字与开关中心错位。
+struct SettingsSwitchRow<LabelExtra: View>: View {
+    let label: String
+    let isOn: Bool
+    var isEnabled: Bool = true
+    var onColor: Color? = nil
+    var accessibilityText: String = ""
+    @ViewBuilder var labelExtra: () -> LabelExtra
+    let action: () -> Void
+
+    var body: some View {
+        HStack(alignment: .center, spacing: DS.Spacing.s) {
+            HStack(spacing: DS.Spacing.xs) {
+                Text(label).font(.dsBody).lineLimit(1)
+                labelExtra()
+            }
+            Spacer(minLength: DS.Spacing.s)
+            DSCompactSwitch(isOn: isOn, onColor: onColor, isEnabled: isEnabled,
+                            accessibilityText: accessibilityText.isEmpty ? label : accessibilityText, action: action)
+        }
+        .frame(maxWidth: .infinity, minHeight: DS.Layout.controlHeight, alignment: .center)
+    }
+}
+
+extension SettingsSwitchRow where LabelExtra == EmptyView {
+    init(_ label: String, isOn: Bool, isEnabled: Bool = true, onColor: Color? = nil,
+         accessibilityText: String = "", action: @escaping () -> Void) {
+        self.init(label: label, isOn: isOn, isEnabled: isEnabled, onColor: onColor,
+                  accessibilityText: accessibilityText, labelExtra: { EmptyView() }, action: action)
     }
 }
 
@@ -496,6 +594,8 @@ struct DSMenuPicker<Value: Hashable>: View {
     @Binding var selection: Value
     let choices: [DSChoice<Value>]
     var accessibilityLabel: String = ""
+    /// Same as DSSegmentedControl: `.disabled()` does not dim `.plain` chrome.
+    @Environment(\.isEnabled) private var isEnabled
     @State private var isPresented = false
 
     private var current: DSChoice<Value>? {
@@ -532,7 +632,8 @@ struct DSMenuPicker<Value: Hashable>: View {
         .accessibilityValue(current?.title ?? "未选择")
         .accessibilityHint(choices.isEmpty ? "暂无选项" : "点击展开选项列表")
         .accessibilityAddTraits(.isButton)
-        .disabled(choices.isEmpty)
+        .disabled(choices.isEmpty || !isEnabled)
+        .opacity(isEnabled ? 1 : 0.45)
         .popover(isPresented: $isPresented, arrowEdge: .bottom) {
             Group {
                 if choices.isEmpty {
@@ -594,6 +695,8 @@ private struct DSButtonLabelStyle: LabelStyle {
     func makeBody(configuration: Configuration) -> some View {
         HStack(spacing: DS.Spacing.xs) {
             configuration.icon
+                .font(DS.Icon.font(DS.Icon.sm, weight: .medium))
+                .frame(width: DS.Icon.md, height: DS.Icon.md, alignment: .center)
                 .symbolRenderingMode(.monochrome)
             configuration.title
                 .lineLimit(1)
@@ -639,6 +742,7 @@ struct DSButtonStyle: ButtonStyle {
     private var stroke: Color {
         switch variant {
         case .secondary: return DS.Palette.controlBorder
+        case .prominent: return DS.Palette.ink.opacity(0.12)
         case .destructive: return DS.Palette.controlBorder
         case .warning: return DS.Palette.warn.opacity(0.55)
         default: return .clear
@@ -657,7 +761,9 @@ struct DSButtonStyle: ButtonStyle {
             .frame(height: DS.Layout.controlHeight, alignment: .center)
             .fixedSize(horizontal: true, vertical: false)
             .background(DS.Shape.control().fill(fill))
-            .overlay(DS.Shape.control().stroke(strokeColor, lineWidth: 1))
+            // strokeBorder keeps the full 1pt inside the 32pt bounds (stroke() was
+            // half-clipped by clipShape, leaving secondary buttons at 0.5pt).
+            .overlay(DS.Shape.control().strokeBorder(strokeColor, lineWidth: 1))
             .clipShape(DS.Shape.control())
             .contentShape(DS.Shape.control())
             .opacity(isEnabled ? 1 : 0.45)
@@ -681,10 +787,20 @@ struct DSTextFieldStyle: TextFieldStyle {
     }
 }
 
+/// `.disabled()` does not dim plain-style text fields. Applied by `inputStyle()`
+/// so every input well honors the §5.6 disabled contract (opacity 0.45) in both themes.
+private struct DSInputDisabledDim: ViewModifier {
+    @Environment(\.isEnabled) private var isEnabled
+    func body(content: Content) -> some View {
+        content.opacity(isEnabled ? 1 : 0.45)
+    }
+}
+
 extension View {
     /// Apply standard input field styling (fixed height, matches menu pickers).
     func inputStyle() -> some View {
         self.textFieldStyle(DSTextFieldStyle())
+            .modifier(DSInputDisabledDim())
     }
 
     /// Dense chrome spinner (sidebar / menu-bar busy rows). Prefer this over
@@ -764,8 +880,9 @@ extension View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         return self
             .background(shape.fill(DS.Palette.overlayBg))
-            .overlay(shape.stroke(DS.Palette.border, lineWidth: 1))
-            .shadow(color: DS.Palette.cardShadow, radius: 12, x: 0, y: 4)
+            .overlay(shape.strokeBorder(DS.Palette.overlayBorder, lineWidth: 1))
+            .clipShape(shape)
+            .shadow(color: DS.Palette.overlayShadow, radius: 16, x: 0, y: 6)
     }
 
     /// Wrap native `List` / `Table` into a top-level `surface` container with a

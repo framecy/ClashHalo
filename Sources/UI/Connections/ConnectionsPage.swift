@@ -350,7 +350,7 @@ struct ConnectionsPage: View {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(c.host, forType: .string)
                 }
-                Divider()
+                Divider().overlay(DS.Palette.separator)
                 Button("添加/修改分流规则...") {
                     prepareRuleEdit(for: c)
                 }
@@ -358,11 +358,11 @@ struct ConnectionsPage: View {
                 // 一键「独立制裁」：写规则 → 校验 → reload → 断开。
                 // 决策（写哪种规则、能不能写）在 `QuickRule`（纯逻辑、有回归套件），
                 // 这里只把结果交给既有事务，不另起保存路径。
-                Divider()
+                Divider().overlay(DS.Palette.separator)
                 quickRuleSection(for: c)
 
                 if selectedTab == 0 {
-                    Divider()
+                    Divider().overlay(DS.Palette.separator)
                     Button("断开连接", role: .destructive) {
                         M.closeConnection(id: c.id)
                     }
@@ -377,13 +377,19 @@ struct ConnectionsPage: View {
     // 单元格写在里面时再加一列就会「unable to type-check in reasonable time」。
     // 拆出来之后每个单元格各自推导，列定义只剩 `TableColumn(...) { cell(c) }`。
 
+    /// 系统 Table 的选中行是蓝色实心高亮（系统强调色），显式设置了
+    /// `.foregroundColor(accent / .secondary)` 的文字不会自动反白——
+    /// 实测浅紫 accent 压在蓝底上对比只有 1.31:1（Light）/ 2.51:1（Dark）。
+    /// 统一在选中行切到纯白字（层级靠字重区分），在蓝底上对比 5.47–6.36:1。
+    private func isRowSelected(_ c: Conn) -> Bool { selection == c.id }
+
     @ViewBuilder
     private func targetCell(_ c: Conn) -> some View {
         VStack(alignment: .leading, spacing: 1) {
-            Text(c.host).font(.dsBodyMedium).lineLimit(1)
+            Text(c.host).font(.dsBodyMedium).foregroundColor(Color.primary.dsSelectable(isRowSelected(c))).lineLimit(1)
             Text("\(c.dstIP):\(c.port)")
                 .font(.dsMono)
-                .foregroundColor(.secondary)
+                .foregroundColor(Color.secondary.dsSelectable(isRowSelected(c)))
                 .lineLimit(1)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -393,7 +399,7 @@ struct ConnectionsPage: View {
     private func processCell(_ c: Conn) -> some View {
         Text(c.process)
             .font(.dsBody)
-            .foregroundColor(.secondary)
+            .foregroundColor(Color.secondary.dsSelectable(isRowSelected(c)))
             .lineLimit(1)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -402,7 +408,7 @@ struct ConnectionsPage: View {
     private func ruleCell(_ c: Conn) -> some View {
         Text(c.rule)
             .font(.dsMono)
-            .foregroundColor(.secondary)
+            .foregroundColor(Color.secondary.dsSelectable(isRowSelected(c)))
             .lineLimit(1)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -412,11 +418,11 @@ struct ConnectionsPage: View {
         HStack(spacing: DS.Spacing.xs) {
             Text(c.chain)
                 .font(.dsBodySemibold)
-                .foregroundColor(c.category == "proxy" ? DS.Palette.accent : .secondary)
+                .foregroundColor(DS.Palette.accentText.dsSelectable(isRowSelected(c)))
                 .lineLimit(1)
             Text(c.node)
                 .font(.dsMono)
-                .foregroundColor(.secondary)
+                .foregroundColor(Color.secondary.dsSelectable(isRowSelected(c)))
                 .lineLimit(1)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -426,6 +432,7 @@ struct ConnectionsPage: View {
     private func downCell(_ c: Conn) -> some View {
         Text(fmtRate(Double(c.downRate)))
             .font(.dsMono)
+            .foregroundColor(Color.primary.dsSelectable(isRowSelected(c)))
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -433,7 +440,7 @@ struct ConnectionsPage: View {
     private func upCell(_ c: Conn) -> some View {
         Text(fmtRate(Double(c.upRate)))
             .font(.dsMono)
-            .foregroundColor(.secondary)
+            .foregroundColor(Color.secondary.dsSelectable(isRowSelected(c)))
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -442,7 +449,7 @@ struct ConnectionsPage: View {
         if selectedTab == 0 {
             Button { M.closeConnection(id: c.id) } label: { Image(systemName: "xmark.circle") }
                 .buttonStyle(.borderless)
-                .foregroundColor(.secondary)
+                .foregroundColor(Color.secondary.dsSelectable(isRowSelected(c)))
                 .help("断开此连接")
                 .accessibilityLabel("断开连接 \(c.host)")
         }
@@ -455,7 +462,7 @@ struct ConnectionsPage: View {
         let o = origin(for: c)
         Text(o.shortLabel)
             .font(.dsBody)
-            .foregroundColor(.secondary)
+            .foregroundColor(Color.secondary.dsSelectable(isRowSelected(c)))
             .lineLimit(1)
             .frame(maxWidth: .infinity, alignment: .leading)
             .help(sourceHelp(c, o))
@@ -840,11 +847,12 @@ private struct ConnAggregateRow: View {
                 // UI-15：host 是行的身份，窄窗口下优先保它。
                 .layoutPriority(1)
 
-            // 计数胶囊：14% 着色底 + 着色文字（§6.9），不是实心高饱和徽章。
+            // 计数胶囊：14% 着色底 + 文字安全色（§6.9），不是实心高饱和徽章，
+            // 也不把图形色 tint 直接当文字色（Light 下 info 只有 3.34:1）。
             if group.count > 1 {
                 Text("\(group.count)")
                     .font(.dsMono)
-                    .foregroundColor(tint)
+                    .foregroundColor(group.isDirect ? DS.Palette.infoText : DS.Palette.accentText)
                     .padding(.horizontal, DS.Spacing.s)
                     .padding(.vertical, 1)
                     .background(Capsule().fill(tint.opacity(0.14)))
@@ -870,7 +878,7 @@ private struct ConnAggregateRow: View {
 
             Text(group.chain)
                 .font(.dsBodySemibold)
-                .foregroundColor(group.isDirect ? .secondary : DS.Palette.accent)
+                .foregroundColor((group.isDirect ? Color.secondary : DS.Palette.accentText))
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .frame(minWidth: 60, maxWidth: 160, alignment: .leading)
@@ -967,7 +975,7 @@ struct ConnDetailCard: View {
                     .buttonStyle(.plain)
             }
 
-            Divider()
+            Divider().overlay(DS.Palette.separator)
 
             // 四段式「决策链」：来源 → 解析 → 规则 → 出口。
             // 此前是 12 行扁平 Grid（ID / 域名 / IP / 源 IP / 网络 / 进程 / 规则 /
@@ -979,7 +987,7 @@ struct ConnDetailCard: View {
             section("规则", primary: conn.rule.isEmpty ? "未命中规则" : conn.rule, mono: true)
             section("出口", primary: exitText, secondary: exitNote, color: exitColor)
 
-            Divider()
+            Divider().overlay(DS.Palette.separator)
 
             VStack(alignment: .leading, spacing: DS.Spacing.xs) {
                 metaRow("目标", endpointText)
@@ -993,14 +1001,7 @@ struct ConnDetailCard: View {
         }
         .padding(DS.Spacing.xl)
         .frame(width: 380)
-        .background(DS.Palette.overlayBg)
-        .clipShape(RoundedRectangle(cornerRadius: DS.Radius.panel, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: DS.Radius.panel, style: .continuous)
-                .stroke(DS.Palette.border, lineWidth: 1)
-        )
-        .shadow(color: DS.Palette.cardShadowContact, radius: 2, x: 0, y: 1)
-        .shadow(color: DS.Palette.cardShadow, radius: 20, x: 0, y: 8)
+        .dsOverlayChrome(radius: DS.Radius.panel)
     }
 
     // MARK: - 四段式辅助

@@ -178,7 +178,7 @@ struct ConfigPage: View {
                 if active {
                     Text("生效中")
                         .font(.dsBodyBold)
-                        .foregroundColor(DS.Palette.accent)
+                        .foregroundColor(DS.Palette.accentText)
                         .padding(.horizontal, DS.Spacing.xs)
                         .padding(.vertical, DS.Spacing.xs / 2)
                         .background(Capsule().fill(DS.Palette.accent.opacity(0.12)))
@@ -210,7 +210,7 @@ struct ConfigPage: View {
                 Spacer(minLength: 0)
                 if active {
                     Image(systemName: "checkmark.circle.fill")
-                        .foregroundColor(DS.Palette.accent)
+                        .foregroundColor(DS.Palette.accentText)
                         .font(.dsLabel)
                 } else if draft {
                     Button { M.selectForApply(p.id) } label: { Text("应用此配置") }
@@ -270,7 +270,7 @@ struct ConfigPage: View {
                 }
                 .disabled(M.engine.isBusy)
             }
-            Divider()
+            Divider().overlay(DS.Palette.separator)
             Button(role: .destructive) { confirmDeleteProfile = p } label: { Label("删除", systemImage: "trash") }
                 .disabled(active || draft || M.engine.isBusy)
         }
@@ -629,7 +629,7 @@ struct AddLocalSheet: View {
         HStack(alignment: .firstTextBaseline, spacing: DS.Spacing.s) {
             Text(err ?? " ")
                 .font(.dsBody)
-                .foregroundColor(err == nil ? .clear : DS.Palette.error)
+                .foregroundColor(err == nil ? .clear : DS.Palette.errorText)
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
             if diagnosis != nil {
@@ -887,12 +887,12 @@ struct ProfileEditSheet: View {
             // 错误行固定占位（§6.4）：出现/消失不挤动编辑器与按钮。
             Text(saveError ?? " ")
                 .font(.dsBody)
-                .foregroundColor(saveError == nil ? .clear : DS.Palette.error)
+                .foregroundColor(saveError == nil ? .clear : DS.Palette.errorText)
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, DS.Spacing.m)
 
-            Divider()
+            Divider().overlay(DS.Palette.separator)
             // 输入过程中只清除错误，不新报错（§6.4）。
             YAMLEditor(text: $text, onChange: { saveError = nil })
         }

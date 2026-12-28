@@ -324,7 +324,7 @@ struct SdwanPage: View {
                         } else {
                             VStack {
                                 Text("0").font(.dsStatValue)
-                                    .foregroundColor(DS.Palette.accent)
+                                    .foregroundColor(DS.Palette.accentText)
                                 Text("路由冲突").font(.dsBody).foregroundColor(.secondary)
                             }
                         }
@@ -350,7 +350,7 @@ struct SdwanPage: View {
                                         Text("已改回").font(.dsBody)
                                             .padding(.horizontal, DS.Spacing.s - 2).padding(.vertical, 2)
                                             .background(Capsule().fill(DS.Palette.accent.opacity(0.15)))
-                                            .foregroundColor(DS.Palette.accent)
+                                            .foregroundColor(DS.Palette.accentText)
                                     }
                                 }
                                 ForEach(r.remaining, id: \.self) { line in
@@ -419,7 +419,7 @@ struct SdwanPage: View {
                                         Image(systemName: "point.3.connected.trianglepath.dotted")
                                             .foregroundColor(DS.Palette.roleTailscale).font(.dsBody).frame(width: 20)
                                         VStack(alignment: .leading, spacing: 2) {
-                                            Text("\(c.sdwanIface) → \(c.sdwanRoute)").font(.dsMono).foregroundColor(DS.Palette.roleTailscale)
+                                            Text("\(c.sdwanIface) → \(c.sdwanRoute)").font(.dsMono).foregroundColor(DS.Palette.roleTailscaleText)
                                             Text("被 \(c.tunIface) 的 \(c.tunRoute) 遮蔽")
                                                 .font(.dsBody).foregroundColor(DS.Palette.warnText)
                                         }
@@ -430,7 +430,7 @@ struct SdwanPage: View {
                                             .foregroundColor(DS.Palette.warnText)
                                     }
                                     .padding(.vertical, DS.Spacing.xs)
-                                    if idx < conflicts.count - 1 { Divider() }
+                                    if idx < conflicts.count - 1 { Divider().overlay(DS.Palette.separator) }
                                 }
                                 Text("建议：点击\u{201C}一键修复\u{201D}将上述网络拓扑前缀注入 tun.route-exclude-address，防止 TUN 抢占。")
                                     .font(.dsBody).foregroundColor(.secondary).padding(.top, DS.Spacing.xs)
@@ -876,7 +876,7 @@ struct SdwanAggregateRow<Dest: View>: View {
             if group.dests.count > 0 {
                 Text("\(group.dests.count)")
                     .font(.dsMono)
-                    .foregroundColor(tint)
+                    .foregroundColor(group.kind.topologyTextColor)
                     .padding(.horizontal, DS.Spacing.s)
                     .padding(.vertical, 1)
                     .background(Capsule().fill(tint.opacity(0.14)))
@@ -942,6 +942,19 @@ private extension IfaceKind {
         case .zerotier: return DS.Palette.roleZerotier
         case .oray: return DS.Palette.roleOray
         case .otherTun: return DS.Palette.roleOther
+        default: return .secondary
+        }
+    }
+
+    /// Text-safe counterpart for badges (never use bright role graphic colors as text).
+    var topologyTextColor: Color {
+        switch self {
+        case .physical: return DS.Palette.rolePhysicalText
+        case .proxyTun: return DS.Palette.accentText
+        case .tailscale: return DS.Palette.roleTailscaleText
+        case .zerotier: return DS.Palette.roleZerotierText
+        case .oray: return DS.Palette.roleOrayText
+        case .otherTun: return DS.Palette.badgeText
         default: return .secondary
         }
     }

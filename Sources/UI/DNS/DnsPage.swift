@@ -78,7 +78,7 @@ struct DnsPage: View {
                                     HStack {
                                         Text(c.host).font(.dsBody).lineLimit(1)
                                         Spacer(minLength: 0)
-                                        Text(c.dstIP).font(.dsMono).foregroundColor(DS.Palette.accent)
+                                        Text(c.dstIP).font(.dsMono).foregroundColor(DS.Palette.accentText)
                                     }
                                 }
                                 // P3：截断必须说出来，否则用户以为映射只有 50 条。

@@ -339,8 +339,10 @@ struct ContentView: View {
         }
         .padding(.horizontal, DS.Spacing.l)
         .padding(.vertical, DS.Spacing.s)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().stroke(DS.Palette.accent.opacity(0.35)))
+        .background(Capsule(style: .continuous).fill(DS.Palette.overlayBg))
+        .overlay(Capsule(style: .continuous).strokeBorder(DS.Palette.accent.opacity(0.45), lineWidth: 1))
+        .clipShape(Capsule(style: .continuous))
+        .shadow(color: DS.Palette.overlayShadow, radius: 12, x: 0, y: 4)
     }
 
     private func toastBanner(_ t: ToastPayload) -> some View {
@@ -371,8 +373,10 @@ struct ContentView: View {
         }
         .padding(.horizontal, DS.Spacing.l)
         .padding(.vertical, DS.Spacing.s)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().stroke(DS.Palette.border))
+        .background(Capsule(style: .continuous).fill(DS.Palette.overlayBg))
+        .overlay(Capsule(style: .continuous).strokeBorder(DS.Palette.overlayBorder, lineWidth: 1))
+        .clipShape(Capsule(style: .continuous))
+        .shadow(color: DS.Palette.overlayShadow, radius: 16, x: 0, y: 6)
     }
 }
 
@@ -663,7 +667,7 @@ struct CommandPaletteView: View {
         }
         .padding(DS.Spacing.l)
         .frame(width: 560, height: 420)
-        .background(DS.Palette.overlayBg)
+        .dsOverlayChrome(radius: DS.Radius.panel)
         .onAppear { searchFocused = true }
     }
 }

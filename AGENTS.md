@@ -66,8 +66,8 @@ bash make.sh
 ```bash
 bash Scripts/run-tests.sh                # 56 套 Swift 套件 + kernel-defaults 与 design-audit 两项预检
 bash Scripts/run-tests.sh --only tun     # 只跑名字含 tun 的
-bash Scripts/design-audit.sh             # 8 项设计/并发门禁扫描
-bash Tests/DesignAudit/main.py           # 105 个固定边界用例 + swift-frontend AST 随机 fuzz 对拍（默认 4000 条）
+bash Scripts/design-audit.sh             # 9 项设计/并发门禁扫描
+bash Tests/DesignAudit/main.py           # 115 个固定边界用例 + swift-frontend AST 随机 fuzz 对拍（默认 4000 条）
 bash Scripts/tun-exclusion-test.sh       # L1：排除表多源合并 + 归属记录（--apply 会真实 PATCH 一轮并还原）
 bash Scripts/audit.sh                    # 独立审查：基线后身份/敏感值 + 全历史凭据 + 全量回归；--no-tests 只查隐私
 ```
@@ -210,14 +210,14 @@ bash Scripts/audit.sh                    # 独立审查：基线后身份/敏感
 
 规范：`Docs/design.md`。实现真相源：`Sources/UI/DesignTokens.swift` + 共享组件（`PageToolbar` / `Card` / `ContentUnavailable`）。
 
-- 颜色/间距/圆角/图标一律走 `DS.Palette`、`DS.Spacing`、`DS.Radius`、`DS.Icon`、`Font.ds*`
+- 颜色/间距/圆角/图标一律走 `DS.Palette`、`DS.Spacing`、`DS.Radius`、`DS.Icon`、`Font.ds*`；**Light/Dark 色板映射的完整对照表在 `Docs/design.md` §2.2（须与 `DesignTokens.swift`、`preview.html` CSS 变量三处逐值一致）**。文字颜色严格双轨：品牌文字用 `accentText`、状态文字用 `*Text`（CI 硬拦 `Text`/`Label` 直接用 `accent`/`ok`/`warn`/`error`/`info`/`role*` 图形色），选中行（`Table`/`List` 的 `selection` 命中）自设色文字用 `.dsSelectable(isSelected)` 切 `selectionText`
 - 品牌 accent：PANTONE Medium Purple U（`#65428A`）；数据可视化用 `upload`/`download`/`info`/`error`，**不要**把图表系列绑到 brand accent
 - 表面层级唯一主名（Quiet Precision，详见 `Docs/design.md` §2）：抬升面用 `surfaceBg`（**业务代码禁用旧名 `cardBg`**，仅保留兼容别名，`design-audit.sh` 对 `Sources/**` 零豁免硬拦 `Palette.cardBg`）；画布 `windowBg` 与顶栏 `chromeBg` 同色；侧栏 `sidebarBg` 恒比画布暗半档；卡内嵌套/只读分组用 `insetBg` / `dsInsetChrome()`；浮层用 `overlayBg` / `dsOverlayChrome()`；输入井 `controlBg` 只给真实输入面；主 CTA `.dsButton(.prominent)` 与通用开关默认用墨色 `ink`；表格用 `.dsTableSurface()`、滚动页用 `.dsPageScrollInsets()`
 - 主题跟随系统 Appearance，完整 Light/Dark；禁止页面级 `preferredColorScheme`
 - 侧栏：自绘导航（不用 `List(.sidebar)`）；图标一律 outline + `monochrome` + 固定 `lg` 槽；导航与 footer 共用 `pageContentInset` + 同结构图标列
 - 网络拓扑角色色用 `rolePhysical` / `roleTailscale` / `roleZerotier` / `roleOray` / `roleOther`（`proxyTun` 用 `accent`）
 - 复用 `PageToolbar`（唯一一级顶栏，固定 56+1=57pt，10 个一级页全部传非空 `title`，仪表盘为问候语；严禁顶栏下常驻第二条筛选横条：高频筛选放 `leading`，高级筛选放 `actions` 的 Popover；表格统一 `.dsTableSurface()`，滚动页统一 `.dsPageScrollInsets()`，首行顶距 `contentTopInset`=16、底部留白 `contentBottomInset`=20）；侧栏底部状态栏统一 `SidebarStatusRow`（行高 `sidebarStatusRowHeight`=36、行距 `navRowSpacing`=2）；主窗口使用 `.windowStyle(.hiddenTitleBar)`，不再显示原生名称横带
-- `Scripts/design-audit.sh` 在 CI 硬拦 8 项规则（原始颜色、动效绕过、`repeatForever`、`Palette.cardBg`、单参 `onChange`、静态 `JSONDecoder`、`KernelManager` 隔离、`TunnelDNSLedger` 锁），依赖 Python 3.9+ 词法扫描，不依赖 `rg`；改动消歧或匹配规则时同步补 `Tests/DesignAudit/main.py` 用例
+- `Scripts/design-audit.sh` 在 CI 硬拦 9 项规则（原始颜色、动效绕过、`repeatForever`、`Palette.cardBg`、单参 `onChange`、静态 `JSONDecoder`、`KernelManager` 隔离、`TunnelDNSLedger` 锁、`Text`/`Label` 使用图形色令牌），依赖 Python 3.9+ 词法扫描，不依赖 `rg`；改动消歧或匹配规则时同步补 `Tests/DesignAudit/main.py` 用例
 - **带初值的表单弹窗必须用 `.sheet(item:)`**：`RuleFormView` 之类把 `@State` 初值写在 `init` 里，而 SwiftUI 只在**视图身份首次出现**时采用初值；用 `.sheet(isPresented:)` 复用同一身份时，第一次若开的是「添加」（空值），之后每次「编辑」都会沿用那次空值——这正是 2026-10-20 规则页「编辑弹窗没带入原匹配内容」的根因。结构体既是弹窗目标就顺手带上 `Identifiable`（每次展示生成新 `UUID()`）。弹窗若要传「打开那一刻的快照」（如 `knownTargets`），放这个目标结构里，别在 content 闭包里现算
 - **`Table` 的单元格与表格本体都要拆出去**：列构造器是一个巨型表达式，连接表加到第 8 列时编译器直接报 `unable to type-check this expression in reasonable time`。做法是每格一个 `@ViewBuilder` 方法、整表一个 `private var connTable: some View`；改表格结构时保持这个形状，别把单元格写回 `TableColumn` 闭包里
 - **可切换的 `Table` 列在这个工程里做不到**：`TableColumnBuilder` 的条件分支（`if`）要 **macOS 14.4+**（`buildIf`），部署目标是 14.0；`TableColumnCustomization` 虽可用，但会在表头右键多出一条控制路径，与自绘开关不同步。要加列就直接加（压窄列宽），不要让「可选列」变成第二份列定义

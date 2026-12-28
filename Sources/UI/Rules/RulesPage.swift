@@ -103,7 +103,7 @@ struct RulesPage: View {
                         Text("规则显示选项").font(.dsCardLabel)
                         Toggle("仅显示已启用", isOn: $onlyEnabled).font(.dsBody)
                         Toggle("按类型分组", isOn: $groupByType).font(.dsBody)
-                        Divider()
+                        Divider().overlay(DS.Palette.separator)
                         Text("共 \(model.nodes.filter(matches).count) / \(model.nodes.count) 条")
                             .font(.dsCaption).foregroundColor(.secondary)
                     }
@@ -220,6 +220,9 @@ struct RulesPage: View {
 
     private func row(_ r: RuleNode) -> some View {
         let shadowed = isShadowed(r)
+        // List 获焦选中行是系统蓝底高亮；硬编码的 accent/badgeText 字色在蓝底上
+        // 对比不足（实测最低 1.31:1），选中时切白字。
+        let isSel = selection.contains(r.id)
         return HStack(spacing: DS.Spacing.s) {
             DSCompactSwitch(isOn: r.isEnabled, isEnabled: !M.engine.isBusy,
                             accessibilityText: "启用规则 \(r.type.rawValue), \(r.match)") {
@@ -227,14 +230,15 @@ struct RulesPage: View {
                 saveAndReloadKernel()
             }
 
-            Text(r.type.rawValue).font(.dsBodyMedium)
+            Text(r.type.rawValue).font(.dsBodyMedium).foregroundColor(isSel ? DS.Palette.selectionText : DS.Palette.badgeText)
                 .padding(.horizontal, DS.Spacing.s - 2).padding(.vertical, 2)
-                .background(Capsule().fill(DS.Palette.hairline))
+                .background(Capsule().fill(isSel ? DS.Palette.selectionBadge : DS.Palette.neutralBadge))
                 .frame(width: 150, alignment: .leading)
                 .opacity(r.isEnabled ? 1.0 : 0.5)
 
             Text(r.match.isEmpty ? "—" : r.match)
                 .font(.dsMono).lineLimit(1)
+                .foregroundColor(Color.primary.dsSelectable(isSel))
                 .strikethrough(!r.isEnabled)
                 .opacity(r.isEnabled ? 1.0 : 0.5)
 
@@ -248,7 +252,7 @@ struct RulesPage: View {
             Spacer()
 
             let actionStr = r.action == .proxy ? (r.proxyGroup ?? "PROXY") : r.action.rawValue
-            Text(actionStr).font(.dsBody).foregroundColor(DS.Palette.accent)
+            Text(actionStr).font(.dsBody).foregroundColor(DS.Palette.accentText.dsSelectable(isSel))
                 .opacity(r.isEnabled ? 1.0 : 0.5)
         }
         .padding(.vertical, DS.Spacing.xs)
@@ -266,7 +270,7 @@ struct RulesPage: View {
             } label: { Label(r.isEnabled ? "禁用" : "启用", systemImage: r.isEnabled ? "eye.slash" : "eye") }
                 .disabled(M.engine.isBusy)
 
-            Divider()
+            Divider().overlay(DS.Palette.separator)
 
             Button(role: .destructive) {
                 pendingDeleteIDs = [r.id]

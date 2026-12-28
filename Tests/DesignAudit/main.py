@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 AUDIT = ROOT / 'Scripts' / 'design-audit.sh'
 
 BASE_FILES = {
-    'Sources/UI/DesignTokens.swift': 'let token = NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1)\n',
+    'Sources/UI/DesignTokens.swift': 'let tokenColor = NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1)\n',
     'Sources/UI/Good.swift': 'import SwiftUI\nstruct Good: View { var body: some View { Text("ok").foregroundColor(.secondary) } }\n',
     'Sources/XPC/KernelManager.swift': '@MainActor\nfinal class KernelManager {\n    func f() { guard !switching else { return } }\n}\n',
     'Sources/Model/TunnelDNSLedger.swift': 'final class TunnelDNSLedger {\n    func a() { txnLock.acquire() }\n    let s = stateLock\n}\n',
@@ -23,6 +23,7 @@ RAW_COLOR = 'raw color literal found'
 MOTION = 'withAnimation bypasses DS.Motion.resolve'
 ONCHANGE = 'deprecated single-parameter onChange closure'
 JSONDECODER = 'static JSONDecoder cache is unsafe'
+GRAPHIC_TEXT = 'Text/Label uses a graphic DS.Palette token'
 
 REGEX_LINE_RE = re.compile(r'regex_literal_expr[^\n]*?text="((?:\\.|[^"\\])*)"')
 MARK_NUM_RE = re.compile(r'MARK(\d+)')
@@ -32,6 +33,16 @@ FUZZ_OPS = ['=', '+', '-', '==', '>=', '>', '!', '?', '??', '&&', '||', '>>', '~
 
 CASES = [
     ('baseline valid repo', {}, False, None),
+    ('text uses graphic accent on one line', {'Sources/UI/Bad.swift': 'Text("x").foregroundColor(DS.Palette.accent)\n'}, True, GRAPHIC_TEXT),
+    ('text uses graphic error multiline modifier', {'Sources/UI/Bad.swift': 'Text(err)\n    .font(.dsBody)\n    .foregroundColor(\n        DS.Palette.error\n    )\n'}, True, GRAPHIC_TEXT),
+    ('text ternary graphic warn', {'Sources/UI/Bad.swift': 'Text(ok ? "a" : "b").foregroundColor(ok ? DS.Palette.ok : DS.Palette.warn)\n'}, True, GRAPHIC_TEXT),
+    ('Label uses graphic info', {'Sources/UI/Bad.swift': 'Label("网络", systemImage: "wifi").foregroundStyle(DS.Palette.info)\n'}, True, GRAPHIC_TEXT),
+    ('text uses accentText okText allowed', {'Sources/UI/Good2.swift': 'Text("a").foregroundColor(DS.Palette.accentText)\nText("b").foregroundColor(DS.Palette.okText)\n'}, False, None),
+    ('text uses accent.opacity for background only allowed', {'Sources/UI/Good2.swift': 'Text("a").foregroundColor(.primary).background(Capsule().fill(DS.Palette.accent.opacity(0.12)))\n'}, False, None),
+    ('graphic token on Image allowed', {'Sources/UI/Good2.swift': 'Image(systemName: "star").foregroundColor(DS.Palette.warn)\n'}, False, None),
+    ('graphic token in comment ignored', {'Sources/UI/Good2.swift': '// Text("x").foregroundColor(DS.Palette.accent)\nText("ok")\n'}, False, None),
+    ('graphic token in bare regex ignored', {'Sources/UI/Good2.swift': 'let r = /DS.Palette.accent/\nText("ok")\n'}, False, None),
+    ('dsSelectable wrapper with graphic inner fails', {'Sources/UI/Bad.swift': 'Text("x").foregroundColor(DS.Palette.accent.dsSelectable(sel))\n'}, True, GRAPHIC_TEXT),
     ('bare regex hides cardBg', {'Sources/UI/Bad.swift': 'let r = /Palette.cardBg/\n'}, False, None),
     ('bare regex hides raw color', {'Sources/UI/Bad.swift': 'let r = /Color(red: 1, green: 0, blue: 0)/\n'}, False, None),
     ('bare regex hides withAnimation', {'Sources/UI/Bad.swift': 'let r = /withAnimation(DS.Motion.micro)/\n'}, False, None),

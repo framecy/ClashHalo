@@ -5,12 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>ClashHalo Quiet Precision · 设计系统与全页面原型</title>
 <style>
-/* Quiet Precision v3 — Claude warmth + Cursor precision (mirrors DesignTokens.swift) */
+/* Quiet Precision v3 — mirrors DesignTokens.swift DS.Palette 1:1 */
 :root {
   --accent: #65428A;
   --accent-strong: #4A2F6B;
-  --accent-soft: rgba(101, 66, 138, 0.09);
-  --accent-soft-hover: rgba(101, 66, 138, 0.14);
+  --accent-text: #5B3A7D;
+  --accent-soft: rgba(101, 66, 138, 0.14);
+  --accent-soft-hover: rgba(101, 66, 138, 0.20);
   --accent-border: rgba(101, 66, 138, 0.32);
 
   --sidebar: #EAE9E4;
@@ -21,63 +22,73 @@
   --control: #EEEDE8;
   --control-hover: #E6E5DF;
   --overlay: rgba(255, 255, 255, 0.96);
-  --material: rgba(255, 255, 253, 0.90);
+  --material: rgba(34, 34, 32, 0.90);
 
   --ink: #1F1F1D;
   --on-ink: #FFFFFF;
   --seg-selected: #FFFFFF;
+  --switch-off: rgba(0, 0, 0, 0.16);
+  --neutral-badge: rgba(0, 0, 0, 0.09);
+  --badge-text: rgba(0, 0, 0, 0.72);
+  --selection-text: #FFFFFF;
 
-  --text: #23221F;
-  --text-2: rgba(35, 34, 31, 0.64);
-  --text-3: rgba(35, 34, 31, 0.42);
-  --sep: rgba(35, 30, 20, 0.08);
-  --border: rgba(35, 30, 20, 0.075);
-  --control-border: rgba(35, 30, 20, 0.14);
-  --fill-faint: rgba(35, 30, 20, 0.028);
-  --fill-hover: rgba(35, 30, 20, 0.045);
-  --track: rgba(35, 30, 20, 0.075);
+  --text: #1F1F1D;
+  --text-2: rgba(0, 0, 0, 0.56);
+  --text-3: rgba(0, 0, 0, 0.34);
+  --sep: rgba(0, 0, 0, 0.05);
+  --border: rgba(0, 0, 0, 0.06);
+  --control-border: rgba(0, 0, 0, 0.11);
+  --overlay-border: rgba(0, 0, 0, 0.12);
+  --fill-faint: rgba(0, 0, 0, 0.04);
+  --fill-hover: rgba(0, 0, 0, 0.07);
+  --track: rgba(0, 0, 0, 0.06);
 
-  --ok: #2BA84A;
-  --ok-text: #1B6E30;
-  --ok-soft: rgba(43, 168, 74, 0.11);
-  --warn: #D99200;
-  --warn-text: #875900;
-  --warn-soft: rgba(217, 146, 0, 0.12);
-  --error: #D93B2B;
+  --ok: #28C840;
+  --ok-text: #1B7F2A;
+  --ok-soft: rgba(40, 200, 64, 0.12);
+  --warn: #E6A000;
+  --warn-text: #8A5A00;
+  --warn-soft: rgba(230, 160, 0, 0.14);
+  --error: #E0352B;
   --error-text: #B42318;
-  --error-soft: rgba(217, 59, 43, 0.09);
-  --info: #2A6FDB;
-  --info-text: #1B5BBF;
-  --info-soft: rgba(42, 111, 219, 0.10);
-  --download: #2BA84A;
-  --download-text: #1B6E30;
-  --upload: #C96A4B;
-  --upload-text: #A54E30;
+  --error-soft: rgba(224, 53, 43, 0.12);
+  --info: #007AFF;
+  --info-text: #005FCC;
+  --info-soft: rgba(0, 122, 255, 0.12);
+  --download: #16B372;
+  --download-text: #0B6B45;
+  --upload: #E04545;
+  --upload-text: #B42318;
   --other: #8E8E93;
 
-  --role-physical: #2A6FDB;
-  --role-tailscale: #0F8F7A;
-  --role-zerotier: #D97B00;
-  --role-oray: #9650C8;
+  --role-physical: #007AFF;
+  --role-physical-text: #005FCC;
+  --role-tailscale: #0A84FF;
+  --role-tailscale-text: #005FCC;
+  --role-zerotier: #F58B00;
+  --role-zerotier-text: #9A4E00;
+  --role-oray: #AF52DE;
+  --role-oray-text: #7D2CB5;
 
-  --shadow-card: 0 1px 2px rgba(35, 28, 16, 0.035), 0 3px 12px rgba(35, 28, 16, 0.035);
-  --shadow-overlay: 0 4px 12px rgba(0, 0, 0, 0.07), 0 20px 48px rgba(0, 0, 0, 0.13);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04), 0 6px 16px rgba(31, 28, 23, 0.05);
+  --shadow-overlay: 0 6px 16px rgba(0, 0, 0, 0.12);
   --shadow-sheet: 0 24px 70px rgba(25, 20, 12, 0.22), 0 4px 18px rgba(25, 20, 12, 0.10);
 
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
   --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   --font-rounded: var(--font-sans);
-  --r-control: 7px;
-  --r-card: 12px;
-  --r-panel: 14px;
+  --r-control: 6px;
+  --r-card: 10px;
+  --r-panel: 12px;
 }
 
 [data-theme="dark"] {
-  --accent: #C4AEF0;
-  --accent-strong: #D4C2F5;
-  --accent-soft: rgba(196, 174, 240, 0.14);
-  --accent-soft-hover: rgba(196, 174, 240, 0.20);
-  --accent-border: rgba(196, 174, 240, 0.34);
+  --accent: #B396E0;
+  --accent-strong: #C9B4EE;
+  --accent-text: #C9B4EE;
+  --accent-soft: rgba(179, 150, 224, 0.20);
+  --accent-soft-hover: rgba(179, 150, 224, 0.26);
+  --accent-border: rgba(179, 150, 224, 0.34);
 
   --sidebar: #131313;
   --window: #191919;
@@ -92,41 +103,50 @@
   --ink: #F2F1EC;
   --on-ink: #1F1F1D;
   --seg-selected: #3A3936;
+  --switch-off: rgba(255, 255, 255, 0.22);
+  --neutral-badge: rgba(255, 255, 255, 0.12);
+  --badge-text: rgba(255, 255, 255, 0.78);
+  --selection-text: #FFFFFF;
 
-  --text: #EFECE6;
-  --text-2: rgba(239, 236, 230, 0.62);
-  --text-3: rgba(239, 236, 230, 0.38);
-  --sep: rgba(255, 255, 255, 0.075);
-  --border: rgba(255, 255, 255, 0.085);
+  --text: #F2F1EC;
+  --text-2: rgba(255, 255, 255, 0.60);
+  --text-3: rgba(255, 255, 255, 0.38);
+  --sep: rgba(255, 255, 255, 0.08);
+  --border: rgba(255, 255, 255, 0.10);
   --control-border: rgba(255, 255, 255, 0.14);
-  --fill-faint: rgba(255, 255, 255, 0.03);
-  --fill-hover: rgba(255, 255, 255, 0.055);
-  --track: rgba(255, 255, 255, 0.08);
+  --overlay-border: rgba(255, 255, 255, 0.18);
+  --fill-faint: rgba(255, 255, 255, 0.04);
+  --fill-hover: rgba(255, 255, 255, 0.07);
+  --track: rgba(255, 255, 255, 0.06);
 
-  --ok: #4ADE80;
-  --ok-text: #5BE08B;
-  --ok-soft: rgba(74, 222, 128, 0.13);
-  --warn: #F5B82E;
+  --ok: #32D74B;
+  --ok-text: #4ADE80;
+  --ok-soft: rgba(50, 215, 75, 0.16);
+  --warn: #FFD60A;
   --warn-text: #FFD60A;
-  --warn-soft: rgba(245, 184, 46, 0.13);
-  --error: #FF6B5E;
-  --error-text: #FF7D70;
-  --error-soft: rgba(255, 107, 94, 0.13);
-  --info: #64A8FF;
-  --info-text: #7AB5FF;
-  --info-soft: rgba(100, 168, 255, 0.13);
-  --download: #4ADE80;
-  --download-text: #5BE08B;
-  --upload: #E88B70;
-  --upload-text: #F0987E;
+  --warn-soft: rgba(255, 214, 10, 0.15);
+  --error: #FF453A;
+  --error-text: #FF6B6B;
+  --error-soft: rgba(255, 69, 58, 0.16);
+  --info: #64D2FF;
+  --info-text: #64D2FF;
+  --info-soft: rgba(100, 210, 255, 0.14);
+  --download: #30D198;
+  --download-text: #30D198;
+  --upload: #FF6B6B;
+  --upload-text: #FF6B6B;
   --other: #98989D;
-  --role-physical: #64A8FF;
-  --role-tailscale: #2DD4BF;
+  --role-physical: #5AC8FA;
+  --role-physical-text: #64D2FF;
+  --role-tailscale: #64D2FF;
+  --role-tailscale-text: #64D2FF;
   --role-zerotier: #FF9F0A;
+  --role-zerotier-text: #FF9F0A;
   --role-oray: #BF5AF2;
+  --role-oray-text: #D884FF;
 
   --shadow-card: none;
-  --shadow-overlay: 0 20px 48px rgba(0, 0, 0, 0.45);
+  --shadow-overlay: 0 6px 16px rgba(0, 0, 0, 0.45);
   --shadow-sheet: 0 28px 80px rgba(0, 0, 0, 0.62);
 }
 
@@ -263,7 +283,7 @@ button:disabled { cursor: not-allowed; }
 
 .switch {
   width: 32px; height: 18px; border-radius: 999px; border: none; padding: 0;
-  background: rgba(120, 120, 128, 0.28); position: relative; flex-shrink: 0;
+  background: var(--switch-off); position: relative; flex-shrink: 0;
   transition: background-color 0.18s ease-in-out;
 }
 .switch::after {
@@ -272,9 +292,10 @@ button:disabled { cursor: not-allowed; }
   box-shadow: 0 0.5px 2px rgba(0,0,0,0.22);
   transition: transform 0.18s ease-in-out;
 }
-.switch[aria-checked="true"] { background: var(--switch-on, var(--accent)); }
-.switch[aria-checked="true"]::after { transform: translateX(14px); }
-.switch:disabled { opacity: 0.55; }
+.switch[aria-checked="true"] { background: var(--switch-on, var(--ink)); }
+.switch[aria-checked="true"]::after { transform: translateX(14px); background: var(--switch-thumb, var(--on-ink)); }
+.switch.semantic-on { --switch-thumb: #fff; }
+.switch:disabled { background-color: var(--switch-off); opacity: 1; } .switch:disabled[aria-checked="true"] { background-color: color-mix(in srgb, var(--switch-on, var(--ink)) 55%, transparent); }
 
 .spin {
   display: inline-block; width: 12px; height: 12px; border-radius: 50%;
@@ -430,7 +451,8 @@ button:disabled { cursor: not-allowed; }
 .tbl td { padding: 9px 12px; border-bottom: 1px solid var(--sep); vertical-align: middle; }
 .tbl tbody tr:last-child td { border-bottom: none; }
 .tbl tbody tr:hover td { background: var(--fill-faint); }
-.tbl tr.selected-row td { background: var(--accent-soft); }
+.tbl tr.selected-row td { background: #0A64DA !important; color: #FFFFFF !important; }
+.tbl tr.selected-row td * { color: #FFFFFF !important; border-color: rgba(255,255,255,0.3) !important; }
 
 .empty-state {
   display: flex; flex-direction: column; align-items: center; justify-content: center;
@@ -904,7 +926,8 @@ function sw(key, onColor, onChangeExpr, disabled, label) {
     'onclick="' + onChangeExpr + '"></button>';
 }
 function toggleBtn(checked, onColorVar, onclick, disabled, label) {
-  return '<button type="button" class="switch" role="switch" aria-checked="' + (checked ? 'true' : 'false') + '" style="--switch-on:' + onColorVar + '" ' +
+  const isSemantic = onColorVar && onColorVar.indexOf('--ok') !== -1 || onColorVar && onColorVar.indexOf('--accent)') !== -1 || onColorVar === 'accent';
+  return '<button type="button" class="switch' + (isSemantic ? ' semantic-on' : '') + '" role="switch" aria-checked="' + (checked ? 'true' : 'false') + '" style="--switch-on:' + onColorVar + '" ' +
     (disabled ? 'disabled ' : '') + 'aria-label="' + esc(label) + '" onclick="' + onclick + '"></button>';
 }
 function delayBadge(d) {
@@ -1148,14 +1171,12 @@ function renderDashboard() {
     '<div class="grid g-3">' +
       '<div class="card">' + cardHd('list', '高频规则') + rules.map((r,i) => '<div class="rank-row"><span class="rk-idx">' + (i+1) + '</span><span class="rk-name">' + r[0] + '</span><span class="rk-val num">' + r[1] + '</span></div>').join('') + '</div>' +
       '<div class="card">' + cardHd('globe', '热门域名') + ranks.map((r,i) => '<div class="rank-row"><span class="rk-idx">' + (i+1) + '</span><span class="rk-name mono">' + r[0] + '</span><span class="rk-val num">' + r[1] + '</span></div>').join('') + '</div>' +
-      '<div class="card">' + cardHd('speedo', '节点延迟分布') +
+      '<div class="card">' + cardHd('speedo', '节点延迟分布', '<span class="muted" style="font-size:11px">按已知节点测速状态统计</span>') +
         [['<50ms', 4, 'var(--download)'], ['50–99ms', 3, '#007AFF'], ['100–249ms', 2, 'var(--warn)'], ['≥250ms / 超时', 2, 'var(--error)']].map(r =>
           '<div style="display:grid;grid-template-columns:82px 1fr 24px;gap:8px;align-items:center;padding:7px 0;font-size:11.5px"><span class="muted">' + r[0] + '</span><div class="bar-track"><div class="bar-fill" style="width:' + (r[1]*11) + '%;background:' + r[2] + '"></div></div><b class="num">' + r[1] + '</b></div>'
         ).join('') +
       '</div>' +
-      '<div class="card" style="grid-column: span 2">' + cardHd('medal', '24 小时下载分布', '<span class="muted" style="font-size:11px">描边为当前小时 · 峰值 210 MB</span>') +
-        '<div style="display:grid;grid-template-columns:repeat(12,1fr);gap:5px">' + heat + '</div>' +
-      '</div>' +
+
       '<div class="card">' + cardHd('diamond', '热门节点') + hosts.map(r => '<div class="rank-row"><span class="rk-name">' + r[0] + '</span><span class="rk-val num">' + r[1] + '</span></div>').join('') + '</div>' +
     '</div>'
   );
@@ -1939,7 +1960,7 @@ function setTopoTab(t) { MOCK.topoTab = t; renderMap(); }
 
 // ==================== 10. General Settings (Cursor-like left subnav + right pane) ====================
 function renderGeneral() {
-  const tabs = [['general','通用与外观'],['engine','内核与路由'],['backup','备份与同步'],['advanced','高级与诊断'],['privilege','权限与 Helper'],['about','关于 ClashHalo']];
+  const tabs = [['general','通用与外观'],['engine','内核与路由'],['backup','备份与同步'],['advanced','高级与诊断'],['privilege','权限与 Helper'],['mcp','AI 接入'],['about','关于 ClashHalo']];
   toolbarWrap(
     '<span class="pt-title">设置</span>' +
     searchInput(settingsQuery || '', '搜索所有设置项…', 'onSettingsSearch(this.value)', 200)
@@ -1994,10 +2015,18 @@ function renderGeneral() {
   let aboutPane =
     '<div class="card" style="align-items:flex-start;gap:14px"><div style="display:flex;align-items:center;gap:14px"><div class="app-icon" style="width:48px;height:48px;font-size:22px;border-radius:12px">C</div><div><div style="font-size:18px;font-weight:600;letter-spacing:-0.2px">ClashHalo</div><div class="muted" style="margin-top:2px">v1.7.0 · build 169 · mihomo v1.19.34</div></div></div><div class="inset" style="width:100%;line-height:1.7">本页为 ClashHalo Quiet Precision 设计规范原型（v3）。<br>所有页面数据均为离线 Mock，不会修改本机网络、DNS、代理或 Helper。</div><button class="btn" onclick="navigate(\'design\')">查看 DS v3 变量与组件规范</button></div>';
 
-  const panes = { general: generalPane, engine: enginePane, backup: backupPane, advanced: advPane, privilege: privPane, about: aboutPane };
+  const mcpPane =
+    '<div class="card mb-16">' + cardHd('layers', 'MCP 服务') +
+      formToggleRow('启用 MCP 服务', '本机 AI 客户端通过 stdio 桥接入（只读与模拟默认开放，写工具受写操作策略约束）。', MOCK.mcpOn !== false, 'var(--ink)', 'MOCK.mcpOn=!(MOCK.mcpOn!==false);renderGeneral()', false, '启用 MCP 服务') +
+      '<div class="inset mt-12" style="margin-top:12px;font-family:var(--font-mono);font-size:11px">claude mcp add --transport stdio clashhalo -- /Applications/ClashHalo.app/Contents/MacOS/ClashHalo --mcp-stdio</div>' +
+    '</div>' +
+    '<div class="card mb-16">' + cardHd('sliders', '写操作策略') +
+      formSelectRow('写操作确认', '「默认信任」只对本机发起的写操作生效；远程会话的所有特权操作与自锁风险操作始终需要在 App 内确认。', 'confirm', [['confirm','每次在 App 内确认'],['trusted','默认信任（常开）']], 'showToast(\'写操作策略已更新（原型演示）\',\'ok\')') +
+    '</div>';
+  const panes = { general: generalPane, engine: enginePane, backup: backupPane, advanced: advPane, privilege: privPane, mcp: mcpPane, about: aboutPane };
   let mainPane = panes[MOCK.genTab] || generalPane;
   if (q) {
-    const labels = { general: '外观与菜单栏 外部控制面板 Zashboard 开机 自动更新', engine: 'External Controller API Secret 统一延迟 TCP 并发 Keep-Alive 日志级别 Geo', backup: 'WebDAV 备份 恢复 同步', advanced: '诊断包 脱敏 隐私 导出', privilege: 'Helper 权限 管理员 提权 自检', about: '关于 版本 内核' };
+    const labels = { mcp: 'AI 接入 MCP 令牌 写操作策略 特权操作', general: '外观与菜单栏 外部控制面板 Zashboard 开机 自动更新', engine: 'External Controller API Secret 统一延迟 TCP 并发 Keep-Alive 日志级别 Geo', backup: 'WebDAV 备份 恢复 同步', advanced: '诊断包 脱敏 隐私 导出', privilege: 'Helper 权限 管理员 提权 自检', about: '关于 版本 内核' };
     const hits = tabs.filter(t => (labels[t[0]] + ' ' + t[1]).toLowerCase().includes(q));
     mainPane = '<div class="banner info mb-16">' + ic('search') + '<div>在所有设置分区中匹配「<b>' + esc(settingsQuery) + '</b>」：找到 <b>' + hits.length + '</b> 个相关分区（' + (hits.map(h=>h[1]).join('、') || '无') + '）。</div></div>' + mainPane;
   }
@@ -2366,12 +2395,16 @@ function renderDesign() {
   const swatches = [
     ['sidebarBg', '侧栏暖石外壳', 'var(--sidebar)', '#EAE9E4', '#131313'],
     ['windowBg / chromeBg', '画布与顶栏（同色）', 'var(--window)', '#F4F3F0', '#191919'],
-    ['surfaceBg (cardBg)', '抬升卡片 / 表格', 'var(--surface)', '#FFFFFF', '#212121'],
+    ['surfaceBg', '抬升卡片 / 表格', 'var(--surface)', '#FFFFFF', '#212121'],
     ['insetBg', '卡内浅井 / 只读分组', 'var(--inset)', '#F6F5F2', '#1B1B1B'],
     ['controlBg', '真实输入井', 'var(--control)', '#EEEDE8', '#2D2D2B'],
     ['ink / onInk', '墨色主 CTA', 'var(--ink)', '#1F1F1D', '#F2F1EC'],
     ['segSelected', '中性选中胶囊', 'var(--seg-selected)', '#FFFFFF', '#3A3936'],
-    ['accent', '品牌紫（点睛/焦点环）', 'var(--accent)', '#65428A', '#C4AEF0']
+    ['accent', '品牌紫（点睛/焦点环）', 'var(--accent)', '#65428A', '#B396E0'],
+    ['accentText', '品牌文字色（文字专用）', 'var(--accent-text)', '#5B3A7D', '#C9B4EE'],
+    ['okText', '状态文字：正常', 'var(--ok-text)', '#1B7F2A', '#4ADE80'],
+    ['warnText', '状态文字：警告', 'var(--warn-text)', '#8A5A00', '#FFD60A'],
+    ['errorText', '状态文字：错误', 'var(--error-text)', '#B42318', '#FF6B6B']
   ];
   setPageContent(
     '<div class="subtitle-lead">借 Claude 的暖石纸感壳层、留白呼吸与触控温度，借 Cursor 的墨色高对比 CTA、中性选中胶囊、等宽数字与键盘优先命令栏。品牌紫不再大面积刷按钮或导航，而是作为精确的信号色。</div>' +

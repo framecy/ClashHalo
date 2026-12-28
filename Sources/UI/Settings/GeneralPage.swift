@@ -64,9 +64,9 @@ struct GeneralPage: View {
 
     private static let mcpSectionCards: [(title: String, rows: [(label: String, key: String)])] = [
         ("MCP 服务", [("启用 MCP 服务", "mcp"), ("Claude Code 命令", "mcp stdio")]),
-        ("远程 HTTP 访问", [("启用 HTTP 服务", "mcp http"), ("允许局域网访问", "mcp lan"),
-                        ("端口", "mcp.port"), ("访问令牌", "mcp token")]),
-        ("写操作策略", [("每次在 App 内确认", "mcp confirm"), ("默认信任", "mcp trusted")]),
+        ("远程 HTTP 访问", [("启用 HTTP 服务", "mcp http"), ("允许局域网 / 手机访问", "mcp lan"), ("端口", "mcp.port")]),
+        ("访问令牌", [("新建令牌", "mcp token"), ("允许写操作", "operate"), ("允许特权操作", "privileged")]),
+        ("写操作策略", [("写操作确认", "mcp confirm"), ("每次在 App 内确认", "mcp confirm"), ("默认信任", "mcp trusted")]),
         ("操作审计", [("审计日志", "mcp audit")])
     ]
 
@@ -292,9 +292,8 @@ struct GeneralPage: View {
         case "privilege":
             privilegeCards
         case "mcp":
-            if cardVisible(title: "MCP 服务", rows: Self.mcpSectionCards[0].rows) {
+            if hasSettingsMatch(in: "mcp") {
                 MCPSettingsSection(mcp: M.mcp)
-                    .environment(\.settingsSearchCardTitle, "MCP 服务")
             }
         case "about":
             if cardVisible(title: "关于", rows: Self.aboutSectionCards[0].rows) {
@@ -307,20 +306,15 @@ struct GeneralPage: View {
 
     private var menuBarCard: some View {
         Card(title: "菜单栏", icon: "menubar.rectangle") {
-            HStack {
-                HStack(spacing: DS.Spacing.s) {
-                    Text("显示策略组选择").font(.dsBody).lineLimit(1)
-                    SettingsModifiedIndicator(label: "显示策略组选择", isEnabled: !M.engine.isBusy, isModified: !M.menuBarGroups) {
-                        M.menuBarGroups = true
-                    }
-                }
-                Spacer(minLength: DS.Spacing.s)
-                DSCompactSwitch(isOn: M.menuBarGroups, accessibilityText: "显示策略组选择") {
-                    M.menuBarGroups.toggle()
-                }
-                .frame(width: DS.Layout.fieldTrailing, alignment: .trailing)
+            SettingsSwitchRow(label: "显示策略组选择", isOn: M.menuBarGroups, isEnabled: !M.engine.isBusy,
+                              labelExtra: {
+                                  SettingsModifiedIndicator(label: "显示策略组选择", isEnabled: !M.engine.isBusy, isModified: !M.menuBarGroups) {
+                                      M.menuBarGroups = true
+                                  }
+                              }) {
+                M.menuBarGroups.toggle()
             }
-            Text("开启后菜单栏面板内可逐组切换节点；策略组较多时可关闭以保持面板紧凑，节点切换仍可在「策略」页操作。")
+            Text("开启后菜单栏面板内可逐组切换节点；策略组较多时可关闭以保持面板紧凑，节点切换仍可在「代理节点」页操作。")
                 .font(.dsBody).foregroundColor(.secondary).padding(.top, DS.Spacing.s)
         }
     }
@@ -397,7 +391,7 @@ struct GeneralPage: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("特权辅助程序")
                                     .font(.dsCardLabel)
-                                    .foregroundColor(engine.isRoot ? DS.Palette.ok : .primary)
+                                    .foregroundColor(engine.isRoot ? DS.Palette.okText : .primary)
                                 Text(engine.isRoot ? "已启用特权服务，日常操作免密" : "未安装或未启用特权服务")
                                     .font(.dsBody)
                                     .foregroundColor(.secondary)
@@ -425,7 +419,7 @@ struct GeneralPage: View {
                             .help(uninstallBlocked ? "TUN 或网关正在运行，请先关闭后再卸载特权服务" : "")
                         }
 
-                        Divider()
+                        Divider().overlay(DS.Palette.separator)
 
                         HStack {
                             Text("版本").font(.dsBody)
@@ -537,7 +531,7 @@ struct GeneralPage: View {
                         VStack(alignment: .leading, spacing: DS.Spacing.xs / 2) {
                             Text(updateStatusTitle)
                                 .font(.dsBodyMedium)
-                                .foregroundStyle(updateStatusColor == DS.Palette.warn ? DS.Palette.warn : .primary)
+                                .foregroundStyle(M.updater.updateAvailable ? DS.Palette.warnText : Color.primary)
                             if let detail = updateStatusDetail {
                                 Text(detail)
                                     .font(.dsBody)
@@ -883,13 +877,13 @@ struct MenuBarPanel: View {
                         VStack(spacing: 0) {
                             ForEach(Array(selectable.enumerated()), id: \.element.id) { idx, g in
                                 groupSelector(g)
-                                if idx < selectable.count - 1 { Divider().opacity(0.25) }
+                                if idx < selectable.count - 1 { Divider().overlay(DS.Palette.separator) }
                             }
                         }
                     }
                 }
 
-                Divider().opacity(0.4)
+                Divider().overlay(DS.Palette.separator)
 
                 MenuBarRateRow(live: M.live)
                 if M.menuBarGroups {
@@ -912,12 +906,8 @@ struct MenuBarPanel: View {
                     Text("配置").font(.dsBodyMedium)
                     Spacer()
                     if M.store.profiles.contains(where: { $0.source == "remote" }) {
-                        Button { M.updateAllSubscriptions() } label: {
-                            HStack(spacing: DS.Spacing.xs) {
-                                Image(systemName: "arrow.clockwise").font(.dsBody)
-                                Text("更新订阅").font(.dsBody)
-                            }.foregroundColor(DS.Palette.accent)
-                        }.buttonStyle(.plain)
+                        Button("更新订阅") { M.updateAllSubscriptions() }
+                            .dsButton(.plain)
                     }
                 }
                 if M.store.profiles.isEmpty {
@@ -926,7 +916,7 @@ struct MenuBarPanel: View {
                     VStack(spacing: 0) {
                         ForEach(Array(M.store.profiles.enumerated()), id: \.element.id) { idx, p in
                             profileRow(p)
-                            if idx < M.store.profiles.count - 1 { Divider().opacity(0.25) }
+                            if idx < M.store.profiles.count - 1 { Divider().overlay(DS.Palette.separator) }
                         }
                     }
                 }

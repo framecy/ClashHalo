@@ -173,7 +173,7 @@ struct DashboardPage: View {
                         .frame(maxWidth: .infinity)
                     }
 
-                    // Row 6: process ranking, hourly distribution, latency histogram.
+                    // Row 6: process ranking + latency histogram (2 columns, height 208)
                     HStack(spacing: DS.Spacing.l) {
                         Card(title: "热门进程", icon: "app.dashed") {
                             RankList(rows: topProcs, accent: DS.Palette.warn, mode: .bytes).equatable()
@@ -181,13 +181,11 @@ struct DashboardPage: View {
                         .frame(height: DS.Layout.cardRow)
                         .frame(maxWidth: .infinity)
 
-                        Card(title: "24 小时下载分布", icon: "chart.bar.fill") {
-                            HourlyHeatmap(hourly: M.history.today.hourlyDown)
-                        }
-                        .frame(height: DS.Layout.cardRow)
-                        .frame(maxWidth: .infinity)
-
-                        Card(title: "节点延迟分布", icon: "speedometer") {
+                        Card(title: "节点延迟分布", icon: "speedometer", actions: {
+                            Text("按当前已知节点的测速状态统计")
+                                .font(.dsCaption)
+                                .foregroundColor(.secondary)
+                        }) {
                             LatencyHistogram(nodes: Array(M.nodes.values))
                         }
                         .frame(height: DS.Layout.cardRow)
@@ -356,44 +354,6 @@ struct TrafficDistributionView: View, Equatable {
 
 // MARK: - Dashboard visual summaries
 
-struct HourlyHeatmap: View {
-    let hourly: [Double]
-
-    var body: some View {
-        let maxV = max(hourly.max() ?? 0, 1)
-        let currentHour = Calendar.current.component(.hour, from: Date())
-        VStack(alignment: .leading, spacing: DS.Spacing.s) {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 3), count: 6), spacing: 3) {
-                ForEach(0..<24, id: \.self) { hour in
-                    let value = hour < hourly.count ? hourly[hour] : 0
-                    let intensity = value > 0 ? max(0.12, value / maxV) : 0
-                    RoundedRectangle(cornerRadius: 2, style: .continuous)
-                        .fill(intensity > 0 ? DS.Palette.download.opacity(0.16 + 0.74 * intensity) : DS.Palette.track)
-                        .frame(height: 18)
-                        .overlay(Text(String(format: "%02d", hour)).font(.dsCaption)
-                            .foregroundColor(intensity > 0.55 ? .white : .secondary))
-                        .overlay(alignment: .topLeading) {
-                            if hour == currentHour {
-                                RoundedRectangle(cornerRadius: 2, style: .continuous).stroke(DS.Palette.accent, lineWidth: 1.2)
-                            }
-                        }
-                        .help("\(hour):00 · \(fmtBytes(value))")
-                }
-            }
-            HStack {
-                Text("00").font(.dsCaption).foregroundColor(.secondary)
-                Spacer()
-                Text("23").font(.dsCaption).foregroundColor(.secondary)
-                Text("峰值 \(fmtBytes(maxV))").font(.dsCaption).foregroundColor(.secondary)
-            }
-            Text("今日按小时累计下载量；描边为当前小时。")
-                .font(.dsCaption).foregroundColor(.secondary)
-        }
-        .accessibilityElement()
-        .accessibilityLabel("24 小时下载分布，峰值 \(fmtBytes(maxV))")
-    }
-}
-
 struct LatencyHistogram: View {
     let nodes: [Node]
 
@@ -429,7 +389,9 @@ struct LatencyHistogram: View {
     var body: some View {
         let rows = bins
         let maxCount = max(rows.map(\.count).max() ?? 0, 1)
-        VStack(alignment: .leading, spacing: DS.Spacing.s) {
+        // 紧凑行距保证最多 8 个分桶也能完整放进 DS.Layout.cardRow（208pt）内，
+        // 不再因底部说明文字把内容顶出卡片可视高度。
+        VStack(alignment: .leading, spacing: DS.Spacing.xs) {
             ForEach(rows) { bin in
                 HStack(spacing: DS.Spacing.s) {
                     Text(bin.label).font(.dsCaption).foregroundColor(.secondary).frame(width: 52, alignment: .leading)
@@ -443,10 +405,8 @@ struct LatencyHistogram: View {
                     .frame(height: 6)
                     Text("\(bin.count)").font(.dsMono).foregroundColor(.secondary).frame(width: 28, alignment: .trailing)
                 }
+                .frame(height: 14)
             }
-            Spacer(minLength: 0)
-            Text("按当前已知节点的测速状态统计。")
-                .font(.dsCaption).foregroundColor(.secondary)
         }
         .accessibilityElement()
         .accessibilityLabel("节点延迟分布")

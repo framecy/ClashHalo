@@ -93,7 +93,7 @@ struct PortForwardingCard: View {
                         .foregroundColor(.secondary)
                     Text(l.allowsLAN ? "局域网可访问" : "仅本机")
                         .font(.dsCaption)
-                        .foregroundColor(l.allowsLAN ? DS.Palette.warn : .secondary)
+                        .foregroundColor(l.allowsLAN ? DS.Palette.warnText : .secondary)
                 }
                 HStack(spacing: DS.Spacing.m) {
                     Text("127.0.0.1:\(l.port)").font(.dsMono)
@@ -184,14 +184,9 @@ struct ListenerEditorSheet: View {
                     Toggle("UDP", isOn: $udp).toggleStyle(.checkbox)
                 }
 
-                HStack {
-                    Text("允许局域网访问").font(.dsBody)
-                    Spacer(minLength: DS.Spacing.s)
-                    DSCompactSwitch(isOn: listen == InboundListener.anyAddress,
-                                    accessibilityText: "允许局域网访问") {
-                        listen = (listen == InboundListener.anyAddress)
-                            ? InboundListener.loopback : InboundListener.anyAddress
-                    }
+                SettingsSwitchRow("允许局域网访问", isOn: listen == InboundListener.anyAddress) {
+                    listen = (listen == InboundListener.anyAddress)
+                        ? InboundListener.loopback : InboundListener.anyAddress
                 }
                 Text(listen == InboundListener.anyAddress
                      ? "监听 0.0.0.0：同网段的任何设备都能连这个端口。只在你确实要从别的设备访问时开启。"
@@ -202,7 +197,7 @@ struct ListenerEditorSheet: View {
 
             Text(error ?? " ")
                 .font(.dsBody)
-                .foregroundColor(error == nil ? .clear : DS.Palette.error)
+                .foregroundColor(error == nil ? .clear : DS.Palette.errorText)
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
 
@@ -314,17 +309,10 @@ struct NetworkPage: View {
                     }
                     Card(title: "局域网网关 (旁路由)", icon: "network.badge.shield.half.filled") {
                         VStack(spacing: 2) {
-                            HStack {
-                                Text("作为网关中枢").font(.dsBody); Spacer()
-                                if M.engine.isBusy {
-                                    ProgressView().dsMiniProgress()
-                                }
-                                DSCompactSwitch(isOn: M.gatewayModeOn,
-                                                isEnabled: !M.engine.isBusy,
-                                                accessibilityText: "作为网关中枢") {
-                                    M.toggleGatewayMode()
-                                }
-                            }.padding(.vertical, DS.Spacing.s)
+                            SettingsSwitchRow("作为网关中枢", isOn: M.gatewayModeOn, isEnabled: !M.engine.isBusy) {
+                                M.toggleGatewayMode()
+                            }
+                            .padding(.vertical, DS.Spacing.s)
                         }
                         Text("开启后将自动配置 IP 转发并接管局域网内其他所有设备的流量（需配合 TUN）。其他设备需将网关和 DNS 指向本机的局域网 IP。")
                             .font(.dsBody).foregroundColor(.secondary).padding(.top, DS.Spacing.s)
@@ -948,26 +936,17 @@ struct ToggleRow: View {
     }
     var body: some View {
         if isVisible {
-        HStack {
-            HStack(spacing: DS.Spacing.xs) {
-                Text(label).font(.dsBody).lineLimit(1)
-                SettingsModifiedIndicator(label: label, isEnabled: !M.engine.isBusy, isModified: isModified) { resetToDefault() }
+        SettingsSwitchRow(label: label, isOn: current, isEnabled: !M.engine.isBusy,
+                          labelExtra: {
+                              SettingsModifiedIndicator(label: label, isEnabled: !M.engine.isBusy, isModified: isModified) { resetToDefault() }
+                          }) {
+            let v = !current
+            Task {
+                // 没有本地 @State：开关的值直接读 M.configs。写入被拒时
+                // patchPersistent/patch 已弹出原因并从内核真值重同步，开关
+                // 自己就回到原位，因此这里的返回值没有可回弹的状态。
+                if persistent { _ = await M.patchPersistent([key: v]) } else { _ = await M.patch([key: v]) }
             }
-            Spacer(minLength: DS.Spacing.s)
-            // 统一用紧凑开关（design.md §6.7）：系统 NSSwitch 在当前 macOS 上是
-            // 54×24pt 固定尺寸，比这一行的 12pt 文字大得多。
-            DSCompactSwitch(isOn: current,
-                            isEnabled: !M.engine.isBusy,
-                            accessibilityText: label) {
-                let v = !current
-                Task {
-                    // 没有本地 @State：开关的值直接读 M.configs。写入被拒时
-                    // patchPersistent/patch 已弹出原因并从内核真值重同步，开关
-                    // 自己就回到原位，因此这里的返回值没有可回弹的状态。
-                    if persistent { _ = await M.patchPersistent([key: v]) } else { _ = await M.patch([key: v]) }
-                }
-            }
-            .frame(width: DS.Layout.fieldTrailing, alignment: .trailing)
         }
         .padding(.vertical, DS.Spacing.s)
         }
@@ -1308,34 +1287,29 @@ struct NToggle: View {
         self.persistent = persistent
     }
     var body: some View {
-        HStack {
-            Text(label).font(.dsBody); Spacer()
-            let current = NestedBoolSetting.effectiveValue(in: nestedDict(M, parent),
-                                                           key: sub,
-                                                           defaultValue: KernelDefaults.bool(parent: parent, key: sub))
-            DSCompactSwitch(isOn: current,
-                            isEnabled: !M.engine.isBusy,
-                            accessibilityText: label) {
-                let previous = current
-                let v = !current
-                // Optimistic UI update to prevent toggle flickering/rollback
-                var currentParent = M.configs[parent] as? [String: Any] ?? [:]
-                currentParent[sub] = v
-                M.configs[parent] = currentParent
+        let current = NestedBoolSetting.effectiveValue(in: nestedDict(M, parent),
+                                                       key: sub,
+                                                       defaultValue: KernelDefaults.bool(parent: parent, key: sub))
+        SettingsSwitchRow(label, isOn: current, isEnabled: !M.engine.isBusy) {
+            let previous = current
+            let v = !current
+            // Optimistic UI update to prevent toggle flickering/rollback
+            var currentParent = M.configs[parent] as? [String: Any] ?? [:]
+            currentParent[sub] = v
+            M.configs[parent] = currentParent
 
-                Task {
-                    let ok = persistent ? await M.patchPersistent([parent: [sub: v]]) : await M.patch([parent: [sub: v]])
-                    if !ok {
-                        // 内核/磁盘拒绝了这笔写入：把乐观渲染的开关弹回真值。
-                        // 不回弹就是“绿灯开着 + 红色错误 toast”并存的假象。
-                        var revert = M.configs[parent] as? [String: Any] ?? [:]
-                        revert[sub] = previous
-                        M.configs[parent] = revert
-                    }
+            Task {
+                let ok = persistent ? await M.patchPersistent([parent: [sub: v]]) : await M.patch([parent: [sub: v]])
+                if !ok {
+                    // 内核/磁盘拒绝了这笔写入：把乐观渲染的开关弹回真值。
+                    // 不回弹就是“绿灯开着 + 红色错误 toast”并存的假象。
+                    var revert = M.configs[parent] as? [String: Any] ?? [:]
+                    revert[sub] = previous
+                    M.configs[parent] = revert
                 }
             }
-            .frame(width: DS.Layout.fieldTrailing, alignment: .trailing)
-        }.padding(.vertical, DS.Spacing.s)
+        }
+        .padding(.vertical, DS.Spacing.s)
     }
 }
 
@@ -1518,7 +1492,7 @@ struct KernelMgmtPage: View {
                                 ForEach(M.kernelLogs.indices, id: \.self) { i in
                                     Text(M.kernelLogs[i])
                                         .font(.dsMono)
-                                        .foregroundColor(M.kernelLogs[i].contains("错误") ? DS.Palette.error : .primary)
+                                        .foregroundColor(M.kernelLogs[i].contains("错误") ? DS.Palette.errorText : .primary)
                                 }
                             }
                         }
@@ -1599,7 +1573,7 @@ struct KernelCard: View {
                             .help("以当前配置启动 mihomo")
                     }
                 }
-                Divider()
+                Divider().overlay(DS.Palette.separator)
                 HStack {
                     Text("更新通道").font(.dsBody)
                     Spacer()
@@ -1668,7 +1642,7 @@ struct KernelCard: View {
                         .disabled(km.downloading || km.checking || km.switching)
                         .help("选择本地 .gz 或 mihomo 二进制，校验后暂存，完全绕开网络")
                 }
-                Divider()
+                Divider().overlay(DS.Palette.separator)
                 HStack { Text("内核版本").font(.dsBody); Spacer() }
                 // 内置内核(随 app 分发, 始终可切回)
                 if km.hasBuiltin {
@@ -1692,7 +1666,7 @@ struct KernelCard: View {
                         if !km.lastIntegrityStatus.isEmpty {
                             Label(km.lastIntegrityStatus, systemImage: km.lastIntegrityStatus.contains("官方") ? "checkmark.shield" : "exclamationmark.shield")
                                 .font(.dsBody)
-                                .foregroundColor(km.lastIntegrityStatus.contains("官方") ? DS.Palette.ok : DS.Palette.warn)
+                                .foregroundColor(km.lastIntegrityStatus.contains("官方") ? DS.Palette.okText : DS.Palette.warnText)
                         }
                         if !km.lastKernelSource.isEmpty {
                             Text("来源：\(km.lastKernelSource)")
@@ -1771,7 +1745,7 @@ struct KernelCard: View {
             Spacer()
             if inUse {
                 Label("使用中", systemImage: "checkmark.circle.fill")
-                    .font(.dsBody).foregroundColor(DS.Palette.accent).frame(width: DS.Layout.fieldTrailing, alignment: .trailing)
+                    .font(.dsBody).foregroundColor(DS.Palette.accentText).frame(width: DS.Layout.fieldTrailing, alignment: .trailing)
             } else {
                 Button(showReactivate ? "启用已下载" : "启用") {
                     Task {

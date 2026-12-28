@@ -713,6 +713,60 @@ def check_dns_ledger():
     return bool(TXN_LOCK_RE.search(code) and STATE_LOCK_RE.search(code))
 
 
+GRAPHIC_TOKENS = (
+    'accent', 'ok', 'warn', 'error', 'info', 'upload', 'download',
+    'rolePhysical', 'roleTailscale', 'roleZerotier', 'roleOray', 'roleOther',
+)
+# A graphic token reference not followed by `.opacity` (tints are used for fills).
+GRAPHIC_TOKEN_RE = re.compile(
+    r'\bDS\s*\.\s*Palette\s*\.\s*(' + '|'.join(GRAPHIC_TOKENS) + r')\b(?!\s*\.\s*(?:opacity|cgColor))'
+)
+
+
+def find_text_graphic_colors(paths):
+    """Fail on Text(...) views whose foregroundColor/foregroundStyle modifier uses a
+    graphic palette token (accent / status / role graphic colors), including inside
+    ternary or closure expressions, or Label(text).foregroundColor(graphic)."""
+    hits = []
+    for path in paths:
+        orig, code = load_swift(path)
+        lines = orig.splitlines()
+        # Match Text(...) and Label("...", systemImage:...) initializer calls.
+        for m in re.finditer(r'\b(?:Text|Label)\s*\(', code):
+            close_init = find_matching(code, m.end() - 1, '(', ')')
+            if close_init is None:
+                continue
+            pos = close_init + 1
+            while True:
+                j = pos
+                while j < len(code) and code[j].isspace():
+                    j += 1
+                if j >= len(code) or code[j] != '.':
+                    break
+                k = j + 1
+                while k < len(code) and (code[k].isalnum() or code[k] == '_'):
+                    k += 1
+                method = code[j + 1:k]
+                p = k
+                while p < len(code) and code[p].isspace():
+                    p += 1
+                if p >= len(code) or code[p] != '(':
+                    break
+                close_mod = find_matching(code, p, '(', ')')
+                if close_mod is None:
+                    break
+                if method in ('foregroundColor', 'foregroundStyle'):
+                    arg = code[p + 1:close_mod]
+                    if GRAPHIC_TOKEN_RE.search(arg):
+                        lineno = line_of(code, m.start())
+                        line = lines[lineno - 1].strip() if lineno - 1 < len(lines) else ''
+                        # Allow wrapping in DS.Motion/other expressions? Never allow graphic tokens on text.
+                        hits.append((rel(path), lineno, line))
+                        break
+                pos = close_mod + 1
+    return hits
+
+
 def main():
     run_section(
         'Raw color literals in Sources/UI (excluding DesignTokens.swift)',
@@ -750,6 +804,11 @@ def main():
         'Shared static JSONDecoder instances (not thread-safe)',
         'static JSONDecoder cache is unsafe across threads; instantiate JSONDecoder() per decode inside autoreleasepool',
         find_static_jsondecoder,
+    )
+    run_section(
+        'Text colors must use text-safe *Text tokens (not graphic palette colors)',
+        'Text/Label uses a graphic DS.Palette token (accent/status/role); use *Text / accentText / dsSelectable',
+        lambda: find_text_graphic_colors(swift_files('Sources/UI', 'Sources/App')),
     )
     run_bool_section(
         'KernelManager @MainActor & switch guard',
