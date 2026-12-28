@@ -5103,3 +5103,16 @@ extension AppModel {
         _ = await refreshProviderNodes(names: name.map { [$0] }, localOnly: true)
     }
 }
+
+
+// MARK: - MCP privileged wrappers (P2)
+//
+// MCP tools live in AppModel+MCP.swift, but these entry points need the
+// file-private TUN/gateway self-heal implementations above. Wrappers keep the
+// privileged orchestration in one file without changing those internals.
+extension AppModel {
+    func mcpApplyGatewayMode(_ want: Bool) async { await applyGatewayMode(want) }
+    func mcpHealDetachedTUN(reason: String) async { await healDetachedTUN(reason: reason) }
+    func mcpRecoverTUNDataPlane(gateway: String) async { await performTUNDataPlaneRecovery(gateway: gateway) }
+    func mcpVerifyTUNPublicEgress() async -> Bool { await verifyTUNPublicEgress() }
+}

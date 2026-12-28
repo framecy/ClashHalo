@@ -73,3 +73,9 @@ Tests/*/verify-boundary-fix
 # Rust UI workspace：整个 Rust 重写都不入库，只在本地保留（含 target/dist）
 Rust/
 /Docs/RustUIBridge.md
+
+# 文档入库白名单：默认只允许 design.md 与 GatewayGuide.md 入库推送，
+# 其它 Docs/*.md 一律保持本地，除非用户明确要求。
+/Docs/*
+!/Docs/design.md
+!/Docs/GatewayGuide.md

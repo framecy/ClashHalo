@@ -28,6 +28,7 @@ struct GeneralPage: View {
         .init(id: "backup",    title: "备份与同步",   icon: "externaldrive.badge.icloud"),
         .init(id: "advanced",  title: "高级与诊断",   icon: "slider.horizontal.3"),
         .init(id: "privilege", title: "权限与 Helper", icon: "shield"),
+        .init(id: "mcp",       title: "AI 接入",      icon: "sparkles"),
         .init(id: "about",     title: "关于 ClashHalo", icon: "info.circle")
     ]
 
@@ -61,6 +62,14 @@ struct GeneralPage: View {
         ("系统权限", [("特权辅助程序", "helper"), ("版本", "helper.version")])
     ]
 
+    private static let mcpSectionCards: [(title: String, rows: [(label: String, key: String)])] = [
+        ("MCP 服务", [("启用 MCP 服务", "mcp"), ("Claude Code 命令", "mcp stdio")]),
+        ("远程 HTTP 访问", [("启用 HTTP 服务", "mcp http"), ("允许局域网访问", "mcp lan"),
+                        ("端口", "mcp.port"), ("访问令牌", "mcp token")]),
+        ("写操作策略", [("每次在 App 内确认", "mcp confirm"), ("默认信任", "mcp trusted")]),
+        ("操作审计", [("审计日志", "mcp audit")])
+    ]
+
     private static let aboutSectionCards: [(title: String, rows: [(label: String, key: String)])] = [
         ("关于", [("版本", "version"), ("检查更新", "update")])
     ]
@@ -71,6 +80,7 @@ struct GeneralPage: View {
         case "backup": return Self.backupSectionCards
         case "advanced": return Self.advancedSectionCards
         case "privilege": return Self.privilegeSectionCards
+        case "mcp": return Self.mcpSectionCards
         case "about": return Self.aboutSectionCards
         default: return Self.generalSectionCards
         }
@@ -224,6 +234,7 @@ struct GeneralPage: View {
         case "backup": return "配置清单导出、WebDAV 与诊断包"
         case "advanced": return "底层入站协议与控制接口参数"
         case "privilege": return "特权服务安装、版本检查与维护"
+        case "mcp": return "让本机与局域网的 AI 代理查询 ClashHalo"
         case "about": return "版本信息、更新与开源项目链接"
         default: return "外观偏好、菜单栏行为与外部面板"
         }
@@ -280,6 +291,11 @@ struct GeneralPage: View {
             }
         case "privilege":
             privilegeCards
+        case "mcp":
+            if cardVisible(title: "MCP 服务", rows: Self.mcpSectionCards[0].rows) {
+                MCPSettingsSection(mcp: M.mcp)
+                    .environment(\.settingsSearchCardTitle, "MCP 服务")
+            }
         case "about":
             if cardVisible(title: "关于", rows: Self.aboutSectionCards[0].rows) {
                 aboutView.environment(\.settingsSearchCardTitle, "关于")
@@ -813,6 +829,9 @@ struct MenuBarPanel: View {
             // 超过 560 封顶转滚动；160 是测量失败时的地板值。
             ScrollView {
                 VStack(alignment: .leading, spacing: DS.Spacing.s) {
+            if !M.mcp.pendingApprovals.isEmpty {
+                MCPApprovalBanner(mcp: M.mcp)
+            }
             // Switches card
             card {
                 switchRow("Proxy", icon: "globe",

@@ -93,6 +93,7 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
     let store = ConfigStore()
     let history = TrafficHistory()
     let updater = AppUpdater.shared
+    let mcp = MCPController()
 
     // Throttle for verifyGatewayConfig's "helper unreachable" log so a dead
     // LaunchDaemon doesn't flood KernelLog every 30s poll cycle.
@@ -975,6 +976,12 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
             .sink { [weak self] in self?.objectWillChange.send() }
             .store(in: &cancellables)
 
+        // MCP controller (pending approvals / runtime status) is rendered through
+        // AppModel's EnvironmentObject tree, so forward its changes too.
+        mcp.objectWillChange
+            .sink { [weak self] in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+
         // Migrate old dead Vercel URL to the new official one
         if zashboardURL.contains("zashboard.vercel.app") {
             zashboardURL = "https://board.zash.run.place/"
@@ -1033,6 +1040,10 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
             logKernel("内置 Tailnet 残留清理：改文件 \(tailnetReport.changedFiles.count) 个，摘节点 \(tailnetReport.removedNodes.count) 个，凭据残留 \(tailnetReport.keychainResidue.count) 个；告警 \(tailnetReport.warnings.joined(separator: "；"))")
         }
         mark("prelude")
+        // MCP server (UDS + optional HTTP). Starts before the kernel so local
+        // agents can connect during a slow cold start; tool calls simply report
+        // kernel_reachable=false until it is up.
+        mcp.startIfNeeded()
         let replacedSecret = engine.ensureInstalled()
         mark("ensureInstalled")
         api.applyController(fromConfigAt: engine.configFilePath)   // B1: discover endpoint before probing
@@ -3513,4 +3524,14 @@ private final class DownloadDelegate: NSObject, URLSessionDownloadDelegate {
         let err = error ?? NSError(domain: "AppUpdater", code: -1, userInfo: [NSLocalizedDescriptionKey: "下载未完成"])
         onComplete(.failure(err))
     }
+}
+
+
+// MARK: - MCP privileged wrappers (P2)
+
+extension AppModel {
+    /// Runs the same gateway audit the background watch uses (declaration drift
+    /// is the only branch that reloads the kernel; DNS probe failures only
+    /// report). Exposed for the MCP self-heal tool.
+    func mcpVerifyGatewayConfig() async { await verifyGatewayConfig() }
 }

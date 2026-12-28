@@ -37,6 +37,7 @@
   - `MihomoClient.swift` / `KernelManager.swift`
 - `Sources/Helper/main.swift`：特权 Helper 入口、客户端鉴权、`routesLock` 保护的路由状态
 - `Sources/UI/`：SwiftUI 页面；`DesignTokens.swift` 是设计系统真相源；侧栏「网络拓扑」对应 `UI/SDWAN/SdwanPage.swift`
+- `Sources/MCP/`：内置 MCP ServerP0 只读 + P1 `operate` 写工具 + P2 `privileged` 工具（TUN/网关/内核重启/僵尸自愈/直连排除/自愈巡检），统一审批（远程 privileged 强制确认，TTL 由 `mcp.approval.ttl` 控制）、回执验收与撤销（操作记录持久化到 `mcp-operations.json`，0600，跨重启可撤销）。纯逻辑在 `MCPProtocol/MCPPolicy/MCPTools/MCPServer.swift`（`mcp-tests`），传输在 `MCPTransports.swift`（UDS + 可选 HTTP，`mcptransport-tests`）；App 集成 `Sources/Model/AppModel+MCP.swift`（私有自愈方法的薄包装在 `AppModel.swift` / `AppModel+Config.swift` 末尾），设置页「设置 → AI 接入」与审批浮层/横幅在 `Sources/UI/Settings/MCPSettingsSection.swift`。入口 `ClashHaloMain` 在 `--mcp-stdio` 时走 stdio 桥。MCP 不直连 mihomo REST/Helper；所有写/特权工具必须经 AppModel 命令层与作用域校验，不得绕过 `TunnelDNSLedger` / `RouteExclusionMerge` / `TUNEnableGate`
 - `.github/workflows/ci.yml`：CI 在 push 到 `main` 或 PR 时于 `macos-15` 执行 Debug/Release 构建（`CODE_SIGNING_ALLOWED=NO`）、`run-tests.sh`、`audit.sh --no-tests` 与 `design-audit.sh`
 - `Sources/Core/RuleValidator/`、`Sources/Core/YamlEditor/`：规则编辑与行扫描 YAML
 - `Resources/Panels/zashboard/dist/`：内置 Zashboard
@@ -242,6 +243,7 @@ CHANGELOG 编写约定（面向用户，不是工程报告）：
 - **不设「验证」小节**。构建与测试结果写进提交信息，不进 CHANGELOG。
 - 功能被移除后，历史条目保留作索引，但就地标注「已于 vX 移除」；不得留下描述已不存在功能的现行说明（如已移除的内置 Tailnet、`Tests/` 不入库旧说法）。
 - 过时的事实比缺失更糟：写文档前先核对当前源码与配置，不照抄历史描述。
+- **Docs/ 入库白名单**：只有 `Docs/design.md` 和 `Docs/GatewayGuide.md` 允许提交/推送到 Git；其它 `Docs/` 下文件（含实现方案、审查报告、Monitor 文档）一律只留在本地（`.gitignore` 已白名单拦截），**除非用户明确要求，否则绝不 `git add` / 提交 / 推送**。
 
 打包：
 

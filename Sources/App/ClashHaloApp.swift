@@ -365,7 +365,20 @@ struct MainWindowCloseGuard: NSViewRepresentable {
 
 // MARK: - App
 
+/// Process entry. The same binary doubles as the MCP stdio bridge: when
+/// launched with `--mcp-stdio` (by Claude Code / Claude Desktop / Cursor /
+/// Cindy) it never starts AppKit — it just pipes stdin/stdout to the running
+/// app's Unix socket. Normal launches fall through to SwiftUI.
 @main
+enum ClashHaloMain {
+    static func main() {
+        if CommandLine.arguments.contains("--mcp-stdio") {
+            MCPStdioBridge.run()
+        }
+        ClashHaloApp.main()
+    }
+}
+
 struct ClashHaloApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @StateObject private var model = AppModel.shared

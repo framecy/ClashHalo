@@ -43,6 +43,9 @@ struct ContentView: View {
         // ⌘W 只收起窗口、不退出应用（见 MainWindowCloseKeepsRunning）：
         // 这个零尺寸探针视图负责把窗口的 close 拦截代理挂上去。
         .background(MainWindowCloseGuard())
+        .overlay(alignment: .topTrailing) {
+            MCPApprovalOverlay(mcp: M.mcp)
+        }
         .sheet(isPresented: $M.commandPaletteVisible) {
             CommandPaletteView()
                 .environmentObject(M)

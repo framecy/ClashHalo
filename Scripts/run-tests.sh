@@ -449,6 +449,26 @@ add_suite kerneldefaults-tests \
   "$ROOT/Sources/Model/KernelDefaults.swift" \
   "$ROOT/Tests/KernelDefaults/main.swift"
 
+# MCP 核心（P0）：JSON-RPC 帧、令牌哈希/校验、作用域与自锁保护策略、限流、
+# HTTP Host/Origin 守卫、脱敏、规则匹配模拟、服务核心（initialize / tools /
+# resources / prompts / 审计）。纯逻辑，不触碰 AppModel、Keychain 或网络。
+add_suite mcp-tests \
+  "$ROOT/Sources/MCP/MCPProtocol.swift" \
+  "$ROOT/Sources/MCP/MCPPolicy.swift" \
+  "$ROOT/Sources/MCP/MCPTools.swift" \
+  "$ROOT/Sources/MCP/MCPServer.swift" \
+  "$ROOT/Tests/MCPCore/main.swift"
+
+# MCP 传输层：真实 UDS 监听（0600）+ HTTP 回环监听（临时端口）往返、
+# Bearer 认证、Host/Origin 守卫、Mcp-Session-Id 会话头。不触碰 AppModel/系统状态。
+add_suite mcptransport-tests \
+  "$ROOT/Sources/MCP/MCPProtocol.swift" \
+  "$ROOT/Sources/MCP/MCPPolicy.swift" \
+  "$ROOT/Sources/MCP/MCPTools.swift" \
+  "$ROOT/Sources/MCP/MCPServer.swift" \
+  "$ROOT/Sources/MCP/MCPTransports.swift" \
+  "$ROOT/Tests/MCPTransport/main.swift"
+
 # ── 预检：界面开关必须在内核缺省表里登记 ─────────────────────────────────
 # KernelDefaults 能保证「缺省值按内核语义」的前提是：界面上的每个开关都在表里。
 # 这里直接扫 Sources/UI 的调用点（NToggle / NPicker 取 `parent.sub`，ToggleRow 取
