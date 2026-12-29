@@ -129,12 +129,35 @@ public enum ImportDiagnostics {
                 "升级内核后再试；若仍失败，换一个提供兼容协议的订阅源。"
             )
         }
-        if lower.contains("no such host") || lower.contains("i/o timeout")
-            || lower.contains("connection refused") || lower.contains("dial tcp") {
+        // 网络 / GeoIP / 规则集下载失败：这类错误常被内核挂在某条规则后（如 rules[99] [GEOIP,...]），
+        // 用户会被「行号 + rules[...]」误导去改规则语法。只要报文中出现明确的下载/DNS/出网失败词，
+        // 一律归为「网络或出网口问题」，绝不是 YAML 规则写法错误。
+        let isMmdbFailure = lower.contains("can't download mmdb")
+            || lower.contains("cannot download mmdb")
+            || lower.contains("mmdb invalid")
+            || lower.contains("can't initial geoip")
+        let isTransportFailure = lower.contains("no such host")
+            || lower.contains("i/o timeout")
+            || lower.contains("connection refused")
+            || lower.contains("dial tcp")
+            || lower.contains("dial udp")
+            || lower.contains("dns resolve failed")
+            || lower.contains("network is unreachable")
+            || lower.contains("all dns requests failed")
+            || lower.contains("tls handshake")
+            || (lower.contains("eof") && (lower.contains("download") || lower.contains("http") || lower.contains("get \"")))
+        if isMmdbFailure || isTransportFailure {
+            if isMmdbFailure {
+                return make(
+                    "GeoIP 数据库下载失败（网络 / 出网口问题）",
+                    "内核需要下载 MMDB 格式的 GeoIP 库才能启用 GEOIP 规则，但当前无法联网下载（如 dns resolve failed / EOF）。这不是规则写法错误。",
+                    "1) 检查本机网络连接；2) 若这份配置是从其他电脑导出的，检查首部的 `interface-name` 是否写死了原电脑的网卡名（如 en1）而本机默认网卡是别的（如 en0）——删除该行 interface-name 让内核自动选网卡后重试。"
+                )
+            }
             return make(
-                "下载节点内容失败（网络问题）",
-                "内核在拉取订阅内容时连不上服务器，这不是配置写法错误。",
-                "确认本机网络可用；机场节点列表有时需要带 token，重新复制订阅地址。"
+                "下载节点或规则数据失败（网络问题）",
+                "内核在联网拉取订阅、规则集或 geo 数据时连不上服务器（DNS 解析失败 / 连接超时 / 出网被拒），这不是配置写法错误。",
+                "1) 确认本机网络与 DNS 可用；2) 若配置写有 `interface-name: xxx`（常见于从其他电脑导出的配置），确认该网卡在每台目标机器上都真实有网，或删除该行让内核自动探测出网口。"
             )
         }
         if lower.contains("unauthorized") || lower.contains("authentication")
@@ -159,6 +182,23 @@ public enum ImportDiagnostics {
             firstLine.count > 160 ? String(firstLine.prefix(160)) + "…" : firstLine,
             "打开「编辑 YAML」按提示检查；也可以把这段原文反馈给开发者。"
         )
+    }
+
+    // MARK: - 工具
+
+    /// 检查 `interface-name` 是否绑定了与当前默认出网口不同（或不存在）的网卡（跨机器导入常见陷阱）。
+    /// 入参传解析出的 `interface-name` 值；nil / 空 / 与默认出网口一致返回 nil。
+    public static func interfaceNameMismatchWarning(
+        interfaceName raw: String?,
+        defaultInterface: String?,
+        activeUpInterfaces: Set<String>
+    ) -> String? {
+        guard let value = raw?.trimmingCharacters(in: .whitespaces), !value.isEmpty else { return nil }
+        if value == defaultInterface { return nil }
+        if !activeUpInterfaces.contains(value) {
+            return "配置写死了出网网卡 `interface-name: \(value)`，但当前电脑没有这张可用的活跃网卡（本机默认出网是 \(defaultInterface ?? "自动探测")）。这会让内核无法出网并导致 GeoIP/订阅下载失败，建议在编辑器里删除该行 `interface-name` 后重新校验。"
+        }
+        return "配置指定了出网网卡 `interface-name: \(value)`，而当前电脑默认出网网卡是 \(defaultInterface ?? "自动探测")。若 \(value) 不是你本机正在上网的网卡，建议在编辑器里删除该行让内核自动选网卡。"
     }
 
     // MARK: - 识别结果 → 中文诊断

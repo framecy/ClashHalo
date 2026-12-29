@@ -82,4 +82,44 @@ public enum KernelStartupPlan {
     public static func loopbackController(port: Int) -> String {
         "127.0.0.1:\(port)"
     }
+
+    /// 控制器端口归属判定（纯逻辑，可单测）。
+    ///
+    /// 2026-12-29 事故（用户 v1.8.1 虚拟机实测）：用 `lsof -iTCP:<port>` 判定端口监听者是不是
+    /// 本 App 内核时，忽略了 **macOS 非 root 进程的 `lsof` 看不到 root 进程打开的 socket**
+    /// （返回 exit 1、空列表）。结果 Helper 以 root 启动的自家内核被误判为「其他客户端的端口」，
+    /// 界面每 3 秒打印「拒绝接入端口 9092 上的控制器」，左下角「内核」永远显示「未连接」。
+    ///
+    /// 正确的归属证明按优先级：
+    ///  1. **密码学鉴权证明**：用配置里的 `secret` 请求 200，再故意用一个**错误的 secret** 请求，
+    ///     若返回 401/403，说明该控制器确实开启了密钥认证 —— 外来无鉴权代理（Clash Verge 默认
+    ///     空 secret）不可能知道我们的随机密钥，证明 100% 属于我们。
+    ///  2. **进程表证据**（仅 secret 为空 / 无法做鉴权证明时使用）：
+    ///     - `lsof` 成功列出了监听 PID：看它们是否全部落在本 App 管理的内核 PID 集合内；
+    ///     - `lsof` 返回空（典型为 root 监听器被非 root `lsof` 隐藏）：若本 App 在进程表中
+    ///       确有正在运行的内核进程，视为自有（保守信任，宁可漏判外来有 root 进程冲突，也不误杀自家内核）；
+    ///     - 只有 `lsof` 明确列出了**非本 App** 的 PID 时才判为外来占用（拒绝接入）。
+    public static func isOwnedController(
+        correctSecretWorks: Bool,
+        wrongSecretRejected: Bool,
+        lsofListedPIDs: [Int32],
+        lsofHadEntries: Bool,
+        managedKernelPIDs: [Int32],
+        hasManagedKernelProcess: Bool
+    ) -> Bool {
+        // Cryptographic proof: our secret works AND wrong secret is rejected.
+        if correctSecretWorks && wrongSecretRejected { return true }
+
+        // Explicit foreign listener PIDs from lsof -> refuse.
+        if lsofHadEntries, !lsofListedPIDs.isEmpty {
+            return lsofListedPIDs.allSatisfy { managedKernelPIDs.contains($0) }
+        }
+
+        // No lsof listener entries: on macOS non-root lsof returns nothing for root sockets.
+        // If our own managed kernel process is alive in the process table, trust it.
+        if !lsofHadEntries || lsofListedPIDs.isEmpty {
+            return hasManagedKernelProcess
+        }
+        return false
+    }
 }

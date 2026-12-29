@@ -260,17 +260,50 @@ import SwiftUI
     /// (e.g. a bad proxy-group reference) instead of silently "succeeding".
     func reloadConfig(path: String) async throws {
         let data = try JSONSerialization.data(withJSONObject: ["path": path])
-        guard var req = request("/configs?force=true", method: "PUT", body: data) else { throw MihomoError.badURL }
+        let (respData, status) = try await performReloadRequest(data: data, authSecret: secret)
+        if status == 401 || status == 403 {
+            // Live kernel never rotates secret on hot reload, but a profile edit may
+            // have written a new `secret:` into config.yaml. Retry with the live
+            // kernel's known secret and pin disk back to it so later calls succeed.
+            if let liveAuthSecret = confirmedSecret, liveAuthSecret != secret {
+                let (retryData, retryStatus) = try await performReloadRequest(data: data, authSecret: liveAuthSecret)
+                if retryStatus < 400 {
+                    secret = liveAuthSecret
+                    // Keep disk config in sync with the live kernel secret so subsequent
+                    // applyController calls never revert to a rewritten profile secret.
+                    if let text = try? String(contentsOfFile: path, encoding: .utf8) {
+                        let pinned = YamlScalar.applyingScalars(["secret": liveAuthSecret], to: text)
+                        if pinned != text {
+                            try? pinned.write(toFile: path, atomically: true, encoding: .utf8)
+                        }
+                    }
+                    return
+                }
+                let msg = (try? JSONSerialization.jsonObject(with: retryData) as? [String: Any])?["message"] as? String
+                throw MihomoError.reload(msg ?? "HTTP \(retryStatus)")
+            }
+        }
+        if status >= 400 {
+            let msg = (try? JSONSerialization.jsonObject(with: respData) as? [String: Any])?["message"] as? String
+            throw MihomoError.reload(msg ?? "HTTP \(status)")
+        }
+    }
+
+    private func performReloadRequest(data: Data, authSecret: String) async throws -> (Data, Int) {
+        guard let url = URL(string: apiBase + "/configs?force=true") else { throw MihomoError.badURL }
+        var req = URLRequest(url: url)
+        req.httpMethod = "PUT"
+        req.httpBody = data
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if !authSecret.isEmpty {
+            req.setValue("Bearer \(authSecret)", forHTTPHeaderField: "Authorization")
+        }
         // Force-reload may synchronously download geodata / rule-providers referenced by
-        // the new profile. The shared 6s timeout (request(_:)) is far too short for that
-        // and turns a slow first load into a false "apply failed" + rollback. Match the
-        // 60s budget used by updateProvider(_:), which waits on the same kind of fetch.
+        // the new profile — match the 60s budget of updateProvider(_:).
         req.timeoutInterval = 60
         let (respData, resp) = try await session.data(for: req)
-        if let h = resp as? HTTPURLResponse, h.statusCode >= 400 {
-            let msg = (try? JSONSerialization.jsonObject(with: respData) as? [String: Any])?["message"] as? String
-            throw MihomoError.reload(msg ?? "HTTP \(h.statusCode)")
-        }
+        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        return (respData, status)
     }
 
     /// Close all active connections.

@@ -34,6 +34,7 @@
 		YTTB00010000000000000001 /* YamlTextTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = YTTF00010000000000000001 /* YamlTextTools.swift */; };
 		YEFB00010000000000000001 /* YamlEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = YEFV00010000000000000001 /* YamlEditorView.swift */; };
 		YISB00010000000000000001 /* YamlImportSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = YISF00010000000000000001 /* YamlImportSheet.swift */; };
+		GAVF00010000000000000001 /* GeoAssetValidator.swift in Sources */ = {isa = PBXBuildFile; fileRef = GAVR00010000000000000001 /* GeoAssetValidator.swift */; };
 		71D6AA8BB9A64328A01B5364 /* MihomoModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3BB008E2BF84DF5A2895FBC /* MihomoModels.swift */; };
 		8BC3EAE990F64B20BA6FA269 /* ConfigStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9641FF3F733D4D03A5FC9B70 /* ConfigStore.swift */; };
 		8F14ED3CECAC0F5F7C81C9A9 /* RuleValidator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4ED2BED37C00E10C70F34AC9 /* RuleValidator.swift */; };
@@ -117,6 +118,7 @@
 		YTTF00010000000000000001 /* YamlTextTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Core/YamlEditor/YamlTextTools.swift; sourceTree = SOURCE_ROOT; };
 		YEFV00010000000000000001 /* YamlEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/UI/Config/YamlEditorView.swift; sourceTree = SOURCE_ROOT; };
 		YISF00010000000000000001 /* YamlImportSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/UI/Config/YamlImportSheet.swift; sourceTree = SOURCE_ROOT; };
+		GAVR00010000000000000001 /* GeoAssetValidator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Core/RuleValidator/GeoAssetValidator.swift; sourceTree = SOURCE_ROOT; };
 		BGSC1 /* GettingStartedCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/UI/Config/GettingStartedCard.swift; sourceTree = SOURCE_ROOT; };
 		40F5A17CAAA24A5BBC54C15E /* MihomoClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/XPC/MihomoClient.swift; sourceTree = SOURCE_ROOT; };
 		43A486CB7FAA4FBBAEBFCCE6 /* EngineControl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/XPC/EngineControl.swift; sourceTree = SOURCE_ROOT; };
@@ -519,6 +521,7 @@
 				YTTB00010000000000000001 /* YamlTextTools.swift in Sources */,
 				YEFB00010000000000000001 /* YamlEditorView.swift in Sources */,
 				YISB00010000000000000001 /* YamlImportSheet.swift in Sources */,
+				GAVF00010000000000000001 /* GeoAssetValidator.swift in Sources */,
 				ACWA1 /* ConfigWriteAudit.swift in Sources */,
 				AKMG1 /* KernelMemoryGuard.swift in Sources */,
 				AKRS1 /* KernelRSS.swift in Sources */,
@@ -573,7 +576,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = ClashHalo.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 172;
+				CURRENT_PROJECT_VERSION = 173;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Sources/Info.plist;
@@ -605,7 +608,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = ClashHalo.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 172;
+				CURRENT_PROJECT_VERSION = 173;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Sources/Info.plist;

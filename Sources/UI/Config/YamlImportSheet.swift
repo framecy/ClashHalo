@@ -33,6 +33,7 @@ struct YamlImportSheet: View {
     @State private var fatalContent = false     // HTML 网页 / 空内容等非配置，拦截「导入并应用」
     @State private var busy = false
     @State private var statusMessage = ""       // 成功类状态（绿色/次级文字），与错误固定占位分离
+    @State private var interfaceWarning: String? = nil
 
     enum Stage { case pick, preview }
 
@@ -106,6 +107,16 @@ struct YamlImportSheet: View {
         }
     }
 
+    @MainActor
+    private func computeInterfaceWarning(for text: String) async -> String? {
+        let iface = KernelStartupPlan.topLevelScalar("interface-name", in: text)
+        guard iface != nil else { return nil }
+        let defaultIface = await EngineControl.defaultInterface()
+        let active = Set(NetScanner.interfaces().filter { $0.isUp && !$0.ipv4.isEmpty }.map { $0.name })
+        return ImportDiagnostics.interfaceNameMismatchWarning(
+            interfaceName: iface, defaultInterface: defaultIface, activeUpInterfaces: active)
+    }
+
     private var summaryBanner: some View {
         VStack(alignment: .leading, spacing: DS.Spacing.xs) {
             HStack(spacing: DS.Spacing.m) {
@@ -122,6 +133,11 @@ struct YamlImportSheet: View {
             if let conversionNote {
                 Label(conversionNote, systemImage: "arrow.triangle.2.circlepath")
                     .font(.dsCaption).foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let interfaceWarning {
+                Label(interfaceWarning, systemImage: "network.badge.shield.half.filled")
+                    .font(.dsCaption).foregroundColor(DS.Palette.warnText)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let preflightNote {
@@ -358,8 +374,8 @@ struct YamlImportSheet: View {
     /// 也绝不覆盖用户在编辑器里手动写的内容（`preserveEditorText == true`）。
     private func runValidation(preserveEditorText: Bool, prebuilt: ImportPreview? = nil, allowKernelAccept: Bool = false) async {
         err = nil; diagnosis = nil
-        let rawEditor = draft
-        let content = SubscriptionSniff.normalize(rawEditor)
+        let content = SubscriptionSniff.normalize(draft)
+        interfaceWarning = await computeInterfaceWarning(for: content)
 
         let built = prebuilt ?? ImportPreviewBuilder.build(text: content, store: M.store)
         headline = built.headline
@@ -370,6 +386,9 @@ struct YamlImportSheet: View {
             draft = content
         }
         preview = M.store.previewOfContent(draft)
+        if let warning = interfaceWarning {
+            log("[导入预检] 出网网卡提示：\(warning)")
+        }
 
         if let failure = built.failure, !(allowKernelAccept && built.canTryKernelFallback) {
             fatalContent = built.isFatalKind
@@ -384,17 +403,19 @@ struct YamlImportSheet: View {
         fatalContent = false
         switch await ImportPreflight.run(content: draft, engine: M.engine) {
         case .passed:
-            preflightNote = built.failure == nil ? "内核预检通过（mihomo -t）" : "内核预检通过（已通过内置 mihomo 解析确认为有效配置）"
+            preflightNote = interfaceWarning == nil
+                ? (built.failure == nil ? "内核预检通过（mihomo -t）" : "内核预检通过（已通过内置 mihomo 解析确认为有效配置）")
+                : "内核预检通过，但存在上方出网网卡提示——如内核启动后无法联网，请先处理 interface-name"
             if built.failure != nil { headline = "YAML 配置（经内核确认）" }
             diagnosis = nil
             savedContent = draft
             statusMessage = "校验通过"
-            log("[导入预检] 通过：节点 \(preview.nodeCount)、分组 \(preview.groupCount)、规则 \(preview.ruleCount)\(built.failure != nil ? "（经内核兜底识别）" : "")")
+            log("[导入预检] 通过：节点 \(preview.nodeCount)、分组 \(preview.groupCount)、规则 \(preview.ruleCount)")
         case .skipped(let reason):
-            preflightNote = "已跳过内核预检（\(reason)），导入后由内核实际加载判定"
+            preflightNote = "未完成内核预检（下载/网络原因）：当前环境无法在线拉取 GeoIP 或规则数据完成预检，内核加载时同样会联网拉取——请确保能访问外网 CDN（或本机网卡正确）后再导入。原因：\(reason.prefix(160))"
             diagnosis = nil
             savedContent = draft
-            log("[导入预检] 跳过预检：\(reason)")
+            log("[导入预检] 网络/环境原因未完成预检（导入与应用时内核仍需联网下载 GeoIP）：\(reason)")
         case .failed(let d):
             preflightNote = nil
             err = d.headline
@@ -509,6 +530,7 @@ struct ImportPreview {
     var failure: ImportDiagnostics.Diagnosis?
     var canTryKernelFallback = false
     var isFatalKind = false
+    var interfaceWarning: String? = nil
 }
 
 @MainActor

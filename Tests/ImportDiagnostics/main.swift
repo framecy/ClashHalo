@@ -111,5 +111,23 @@ let linkAsProvider = ImportDiagnostics.message(for: sniffLinks, asProfile: false
 expect(!contains(linkAsProvider.summary, "共 节点"), "不再出现「共 节点链接列表」的病句")
 expect(contains(linkAsProvider.summary, "base64") == false, "明文不标注 base64")
 
+
+section("MMDB 下载失败与网卡不符不误判为规则写法错误")
+let mmdbEn1Err = "rules[99] [GEOIP,telegram,电报消息,no-resolve] error: can't download MMDB: Get \"https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/country.mmdb\": dns resolve failed: all DNS requests failed, first error: dial udp 192.168.64.1:53: connect: network is unreachable"
+let mmdbD = ImportDiagnostics.translateKernel(mmdbEn1Err)
+expect(mmdbD.title.contains("GeoIP 数据库下载失败"), "MMDB 下载报错识别为 GeoIP 网络问题而非规则语法错误：\(mmdbD.title)")
+expect(!mmdbD.suggestion.contains("把第") && mmdbD.suggestion.contains("interface-name"), "MMDB 下载失败建议包含检查 interface-name 而非按规则行号修改")
+
+let mmdbEofD = ImportDiagnostics.translateKernel("rules[99] [GEOIP,telegram,电报消息,no-resolve] error: can't download MMDB: Get \"https://cdn.jsdelivr.net/...\": EOF")
+expect(mmdbEofD.title.contains("GeoIP"), "EOF MMDB 下载失败同样归为 GeoIP 下载问题")
+
+let dnsResolveD = ImportDiagnostics.translateKernel("provider: dial udp 223.5.5.5:53: connect: network is unreachable")
+expect(dnsResolveD.title.contains("网络问题") || dnsResolveD.title.contains("失败"), "dns resolve failed / network is unreachable 归为网络问题：\(dnsResolveD.title)")
+
+let w1 = ImportDiagnostics.interfaceNameMismatchWarning(interfaceName: "en1", defaultInterface: "en0", activeUpInterfaces: Set(["lo0", "en0"]))
+expect(w1 != nil && w1!.contains("en1") && w1!.contains("en0") && w1!.contains("interface-name"), "配置写死不存在/不活跃网卡 en1 而默认是 en0 时给出明确预警")
+expect(ImportDiagnostics.interfaceNameMismatchWarning(interfaceName: "en0", defaultInterface: "en0", activeUpInterfaces: Set(["en0"])) == nil, "网卡名与默认出网口一致时不预警")
+expect(ImportDiagnostics.interfaceNameMismatchWarning(interfaceName: nil, defaultInterface: "en0", activeUpInterfaces: Set(["en0"])) == nil, "未写 interface-name 时不预警")
+
 print("\n\(failures == 0 ? "PASS" : "FAIL")：\(checks) 项断言，\(failures) 项失败")
 exit(failures == 0 ? 0 : 1)

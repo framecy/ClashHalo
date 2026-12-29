@@ -120,6 +120,11 @@ add_suite kernelstartupplan-tests \
   "$ROOT/Tests/KernelStartupPlan/main.swift"
 
 # YAML 导入预览计数（flow/0 缩进序列）、保守格式化与导出自动命名：纯逻辑直编生产源码。
+# Geo 资产格式魔数校验：假 geoip.metadb（实为 GeoIP.dat）不得冒充 MMDB 铺进数据目录。
+add_suite geoassetvalidator-tests \
+  "$ROOT/Sources/Core/RuleValidator/GeoAssetValidator.swift" \
+  "$ROOT/Tests/GeoAssetValidator/main.swift"
+
 add_suite yamltexttools-tests \
   "$ROOT/Sources/Core/YamlEditor/YamlScalar.swift" \
   "$ROOT/Sources/Core/YamlEditor/YamlTextTools.swift" \

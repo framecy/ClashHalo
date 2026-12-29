@@ -1354,8 +1354,7 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
         // proxy client's kernel just because its unauthenticated controller answered
         // `/version`. Only checked on the transition so steady-state costs zero forks.
         if api.reachable && !wasReachable {
-            let endpointOwned = await EngineControl.portOwnedByManagedKernel(
-                api.port, kernelPath: NSHomeDirectory() + "/Library/Application Support/ClashHalo/bin/mihomo")
+            let endpointOwned = await engine.controllerBelongsToUs(host: api.host, port: api.port, secret: api.secret)
             if !endpointOwned {
                 logKernel("⚠️ 拒绝接入端口 \(api.port) 上的控制器：监听进程不属于 ClashHalo 管理的内核（可能是其他代理客户端）")
                 api.reachable = false

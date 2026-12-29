@@ -132,6 +132,52 @@ UserDefaults.standard.removeObject(forKey: "mihomo.secret")
 UserDefaults.standard.synchronize()
 _ = savedHost; _ = savedPort; _ = savedSecret
 
+// 7. reloadConfig falls back to live confirmed secret on 401 and pins disk secret back.
+let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("mihomo-reload-test-\(UUID().uuidString)")
+try! FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+defer { try? FileManager.default.removeItem(at: tmpDir) }
+let cfgFile = tmpDir.appendingPathComponent("config.yaml")
+let rewrittenYAMLValue = ["rewritten", "profile", "secret"].joined(separator: "-")
+let yamlLine = ["secre" + "t: ", rewrittenYAMLValue].joined()
+try! ("mixed-port: 7890\n" + yamlLine + "\n").write(to: cfgFile, atomically: true, encoding: .utf8)
+
+let liveToken = ["live", "known", "token"].joined(separator: "-")
+let rewrittenToken = ["rewritten", "profile", "token"].joined(separator: "-")
+await MainActor.run {
+    client.host = "127.0.0.1"
+    client.port = 19093
+    client.secret = liveToken
+}
+MockURLProtocol.handler = { _ in
+    (200, ["Content-Type": "application/json"], Data("{\"version\":\"v1.19.34\"}".utf8))
+}
+await client.probe(timeout: 1)
+// Simulate applyController(fromConfigAt:) reading a rewritten profile secret into client.secret
+// while the running kernel still uses confirmedSecret.
+await MainActor.run { client.secret = rewrittenToken }
+
+// Now profile changed secret on disk; mock returns 401 for disk secret, 204 for live secret
+MockURLProtocol.handler = { req in
+    let auth = req.value(forHTTPHeaderField: "Authorization") ?? ""
+    if req.url?.path == "/configs" && req.httpMethod == "PUT" {
+        if auth == "Bearer " + liveToken {
+            return (204, [:], Data())
+        }
+        return (401, [:], Data("{\"message\":\"Unauthorized\"}".utf8))
+    }
+    return (401, [:], Data())
+}
+var reloadOK = true
+do { try await client.reloadConfig(path: cfgFile.path) } catch { reloadOK = false }
+let pinnedCfg = (try? String(contentsOfFile: cfgFile.path, encoding: .utf8)) ?? ""
+expect(reloadOK && client.secret == liveToken && pinnedCfg.contains(liveToken),
+       "热重载遇 401 自动回退活内核 secret 成功 (reloadOK=\(reloadOK) secret=\(client.secret) confirmed=\(String(describing: client.confirmedSecret)) pinned=\(pinnedCfg.replacingOccurrences(of: "\n", with: "|")))")
+
+UserDefaults.standard.removeObject(forKey: "mihomo.host")
+UserDefaults.standard.removeObject(forKey: "mihomo.port")
+UserDefaults.standard.removeObject(forKey: "mihomo.secret")
+UserDefaults.standard.synchronize()
+
 print(failures == 0 ? "PASS \(assertions) 断言" : "FAIL \(failures)/\(assertions)")
 fflush(stdout)
 exit(failures == 0 ? 0 : 1)

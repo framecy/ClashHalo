@@ -82,13 +82,66 @@ cp "$BUILD/com.clashhalo.helper" "$APP/Contents/MacOS/com.clashhalo.helper"
 
 chmod 755 "$APP/Contents/MacOS/com.clashhalo.helper"
 
-# bundle geodata if available locally (B8: -s skips 0-byte/corrupt files so the
-# kernel falls back to its geox-url download instead of loading an empty .dat)
-for f in GeoSite.dat geoip.metadb ASN.mmdb; do
-    for src in "$HOME/.config/mihomo/$f" "$HOME/Library/Application Support/ClashHalo/$f"; do
-        [ -s "$src" ] && cp "$src" "$RES/$f" && break
+# Bundle geodata only when it passes format validation (never ship a misnamed
+# GeoIP.dat disguised as geoip.metadb — the kernel rejects it as "MMDB invalid"
+# and force-downloads at launch, breaking offline first-run & import preflight).
+is_maxmind_mmdb() {
+    # Real MaxMind DB ends with a metadata block preceded by \xAB\xCD\xEF"MaxMind.com"
+    [ -s "$1" ] || return 1
+    [ "$(wc -c < "$1" | tr -d ' ')" -ge 50000 ] || return 1
+    python3 - "$1" <<'PY'
+import sys
+p = sys.argv[1]
+with open(p, 'rb') as f:
+    f.seek(0, 2)
+    size = f.tell()
+    f.seek(max(0, size - 512 * 1024))
+    tail = f.read()
+marker = bytes([0xAB, 0xCD, 0xEF]) + b'MaxMind.com'
+sys.exit(0 if tail.rfind(marker) != -1 else 1)
+PY
+}
+
+GEO_CACHE_DIR="$BUILD/geodata-cache"
+mkdir -p "$GEO_CACHE_DIR"
+for f in GeoSite.dat ASN.mmdb; do
+    for src in "$GEO_CACHE_DIR/$f" "$HOME/.config/mihomo/$f" "$HOME/Library/Application Support/ClashHalo/$f"; do
+        if [ -s "$src" ] && [ "$(wc -c < "$src")" -gt 100000 ]; then
+            cp "$src" "$RES/$f" && break
+        fi
     done
 done
+
+# MMDB: look for a genuinely valid MaxMind DB locally first; otherwise download
+# country.mmdb (actual MaxMind binary) and cache it for offline rebuilds.
+MMDB_FOUND=""
+for src in "$GEO_CACHE_DIR/geoip.metadb" "$HOME/Library/Application Support/ClashHalo/geoip.metadb" "$HOME/Library/Application Support/ClashHalo/Country.mmdb" "$HOME/.config/mihomo/geoip.metadb"; do
+    if is_maxmind_mmdb "$src"; then MMDB_FOUND="$src"; break; fi
+done
+if [ -z "$MMDB_FOUND" ]; then
+    echo "      Downloading verified MaxMind geoip.metadb…"
+    TMP_MMDB="$GEO_CACHE_DIR/geoip.metadb.tmp"
+    for URL in \
+        "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.metadb" \
+        "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.metadb"; do
+        if curl -fsSL --connect-timeout 10 --max-time 60 "$URL" -o "$TMP_MMDB" 2>/dev/null && is_maxmind_mmdb "$TMP_MMDB"; then
+            mv "$TMP_MMDB" "$GEO_CACHE_DIR/geoip.metadb"
+            MMDB_FOUND="$GEO_CACHE_DIR/geoip.metadb"
+            echo "      Verified MaxMind geoip.metadb ✓ ($(du -h "$MMDB_FOUND" | cut -f1))"
+            break
+        fi
+    done
+    rm -f "$TMP_MMDB"
+fi
+if [ -n "$MMDB_FOUND" ]; then
+    cp "$MMDB_FOUND" "$RES/geoip.metadb"
+    # Also stage under Country.mmdb alias so profiles whose geox-url.mmdb ends in
+    # country.mmdb find a local copy immediately on first offline launch.
+    cp "$MMDB_FOUND" "$RES/Country.mmdb"
+    echo "      Bundled verified MaxMind geoip.metadb (+ Country.mmdb alias) ✓"
+else
+    echo "      WARN: no verified MMDB available — kernel will download geoip on first online run" >&2
+fi
 
 echo "      Bundling local dashboards (Zashboard)…"
 mkdir -p "$RES/Panels"
@@ -422,6 +475,19 @@ if [ -f "$MIHOMO_DST" ] && [ -f "$RES/kernel-manifest.json" ]; then
         exit 1
     fi
     echo "      Kernel manifest matches signed mihomo ✓"
+fi
+# Bundled MMDB format gate: if geoip.metadb is bundled, it MUST be a real MaxMind
+# database (never a GeoIP.dat with a .metadb name). Prevents offline first-launch
+# failures where the kernel rejects the bundled file as "MMDB invalid".
+if [ -f "$APP/Contents/Resources/geoip.metadb" ]; then
+    if ! is_maxmind_mmdb "$APP/Contents/Resources/geoip.metadb"; then
+        echo ""
+        echo "❌ BUNDLED MMDB INVALID! Contents/Resources/geoip.metadb lacks MaxMind metadata marker"
+        sed -i '' "s/CURRENT_PROJECT_VERSION = $NEW_BUILD;/CURRENT_PROJECT_VERSION = $ORIG_BUILD_NUM;/g" "$ROOT/ClashHalo.xcodeproj/project.pbxproj"
+        echo "   Rolled back CURRENT_PROJECT_VERSION: $NEW_BUILD -> $ORIG_BUILD_NUM"
+        exit 1
+    fi
+    echo "      Bundled geoip.metadb MaxMind format verified ✓"
 fi
 # Helper minos gate: the Helper is compiled by bare swiftc outside Xcode, so
 # the pbxproj deployment target does not apply to it. minos > 14.0 means dyld

@@ -329,7 +329,27 @@ extension AppModel {
                     }
                 }
                 if !backupContent.isEmpty {
-                    _ = await engine.setConfig(backupContent)
+                    // Restore runtime WITHOUT calling engine.setConfig (which rewrites
+                    // `secret` via hardenControllerConfig before reload; mihomo hot reload
+                    // never rotates its running secret, so that desynced disk secret from
+                    // the running kernel and forced a restart / 401 loop). Instead pin the
+                    // file to the exact backup bytes (already hardened previously) and
+                    // reload / restart the process cleanly.
+                    await restoreConfigSnapshot(backupContent, at: engine.configFilePath)
+                    if reachable {
+                        do {
+                            try await api.reloadConfig(path: engine.configFilePath)
+                        } catch {
+                            // Kernel rejected backup too or needs full restart (port changed):
+                            await engine.restart(preferRoot: engine.isRoot)
+                            _ = await waitForKernelReady(maxAttempts: 8)
+                        }
+                    } else {
+                        await engine.restart(preferRoot: engine.isRoot)
+                        _ = await waitForKernelReady(maxAttempts: 8)
+                    }
+                    api.applyController(fromConfigAt: engine.configFilePath)
+                    await reconnect()
                 }
                 store.save()
             }

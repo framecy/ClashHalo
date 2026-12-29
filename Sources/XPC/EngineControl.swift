@@ -1427,41 +1427,15 @@ import SystemConfiguration
 
     // MARK: - Port ownership & pre-spawn residue cleanup
 
-    /// PIDs currently listening on TCP `port` (via `lsof`, nonisolated, ~40ms).
-    nonisolated static func listenerPIDs(onTCPPort port: Int) async -> [Int32] {
-        guard port > 0, port < 65536 else { return [] }
-        return await withCheckedContinuation { (cont: CheckedContinuation<[Int32], Never>) in
-            DispatchQueue.global(qos: .utility).async {
-                let p = Process()
-                p.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
-                p.arguments = ["-nP", "-iTCP:\(port)", "-sTCP:LISTEN", "-F", "p"]
-                let out = Pipe()
-                p.standardOutput = out
-                p.standardError = Pipe()
-                guard (try? p.run()) != nil else { cont.resume(returning: []); return }
-                let data = out.fileHandleForReading.readDataToEndOfFile()
-                p.waitUntilExit()
-                let text = String(data: data, encoding: .utf8) ?? ""
-                let pids = text.split(separator: "\n").compactMap { line -> Int32? in
-                    guard line.hasPrefix("p") else { return nil }
-                    return Int32(line.dropFirst())
-                }
-                cont.resume(returning: Array(Set(pids)).sorted())
-            }
-        }
+    /// Result of an `lsof` listener lookup, distinguishing "lsof failed to see any" from
+    /// "lsof saw explicit PIDs". On macOS a non-root process's `lsof` cannot see sockets
+    /// owned by root processes (returns exit 1 with empty output).
+    struct ListenerLookup {
+        let pids: [Int32]
+        let lsofRan: Bool
     }
 
-    /// True only when every listener on `port` belongs to ClashHalo's managed kernel
-    /// (and at least one listener exists). Prevents sending `POST /shutdown` or
-    /// adopting a controller port owned by Clash Verge Rev or another app.
-    nonisolated static func portOwnedByManagedKernel(_ port: Int, kernelPath: String) async -> Bool {
-        let listeners = await listenerPIDs(onTCPPort: port)
-        guard !listeners.isEmpty else { return false }
-        let managedPIDs = Set(await managedKernels(at: kernelPath).map { $0.pid })
-        return listeners.allSatisfy { managedPIDs.contains($0) }
-    }
-
-    /// True if `port` is free to bind on 127.0.0.1 (probe bind + close).
+    /// PIDs currently listening on TCP `port` via `lsof` (~40ms, best-effort).
     nonisolated static func isPortBindableOnLoopback(_ port: Int) -> Bool {
         guard port > 0, port < 65536 else { return false }
         let fd = socket(AF_INET, SOCK_STREAM, 0)
@@ -1504,33 +1478,134 @@ import SystemConfiguration
         return current == port
     }
 
-    /// True when TCP `port` has no listener at all, or every listener is one of
-    /// ClashHalo's managed kernels. Used by startup residual-proxy cleanup so a
-    /// leftover system proxy is only cleared when it points at our own (dead)
-    /// kernel — never when another client's live proxy owns that port.
+    nonisolated static func listenerLookup(onTCPPort port: Int) async -> ListenerLookup {
+        guard port > 0, port < 65536 else { return ListenerLookup(pids: [], lsofRan: false) }
+        return await withCheckedContinuation { (cont: CheckedContinuation<ListenerLookup, Never>) in
+            DispatchQueue.global(qos: .utility).async {
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
+                p.arguments = ["-nP", "-iTCP:\(port)", "-sTCP:LISTEN", "-F", "p"]
+                let out = Pipe()
+                p.standardOutput = out
+                p.standardError = Pipe()
+                guard (try? p.run()) != nil else {
+                    cont.resume(returning: ListenerLookup(pids: [], lsofRan: false)); return
+                }
+                let data = out.fileHandleForReading.readDataToEndOfFile()
+                p.waitUntilExit()
+                let text = String(data: data, encoding: .utf8) ?? ""
+                let pids = text.split(separator: "\n").compactMap { line -> Int32? in
+                    guard line.hasPrefix("p") else { return nil }
+                    return Int32(line.dropFirst())
+                }
+                cont.resume(returning: ListenerLookup(pids: Array(Set(pids)).sorted(), lsofRan: true))
+            }
+        }
+    }
+
+    /// Probe an endpoint with an explicit secret override, returning its HTTP status code (0 on transport error).
+    nonisolated private static func httpStatusForSecret(host: String, port: Int, secret: String) async -> Int {
+        guard let url = URL(string: "http://\(host):\(port)/version") else { return 0 }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 1.0
+        if !secret.isEmpty {
+            req.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
+        }
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.connectionProxyDictionary = [:]
+        let session = URLSession(configuration: cfg)
+        defer { session.finishTasksAndInvalidate() }
+        do {
+            let (_, resp) = try await session.data(for: req)
+            return (resp as? HTTPURLResponse)?.statusCode ?? 0
+        } catch {
+            return 0
+        }
+    }
+
+    /// True when we can prove the controller on `host:port` belongs to ClashHalo:
+    /// (a) cryptographic proof (our secret accepted AND wrong secret rejected with 401/403),
+    /// or (b) port listener PIDs (or our live managed kernel process) match.
+    func controllerBelongsToUs(host: String, port: Int, secret: String) async -> Bool {
+        let correctStatus = await Self.httpStatusForSecret(host: host, port: port, secret: secret)
+        let correctWorks = (correctStatus == 200)
+        var wrongRejected = false
+        if correctWorks {
+            // Try a deliberately wrong secret: a controller that ignores Authorization (open/no-secret
+            // foreign proxy like Verge) would answer 200 even to garbage. Only a protected controller
+            // rejects wrong secrets with 401/403.
+            let probeWrongSecret = "wrong-probe-" + UUID().uuidString
+            let wrongStatus = await Self.httpStatusForSecret(host: host, port: port, secret: probeWrongSecret)
+            wrongRejected = (wrongStatus == 401 || wrongStatus == 403)
+        }
+
+        let lookup = await Self.listenerLookup(onTCPPort: port)
+        let managedPIDs = await Self.managedKernels(at: kernelPath).map { $0.pid }
+        // Ground-truth managed process existence via sysctl/proc_pidpath-independent `ps` scan
+        let hasManaged = !managedPIDs.isEmpty
+        return KernelStartupPlan.isOwnedController(
+            correctSecretWorks: correctWorks,
+            wrongSecretRejected: wrongRejected,
+            lsofListedPIDs: lookup.pids,
+            lsofHadEntries: lookup.lsofRan,
+            managedKernelPIDs: managedPIDs,
+            hasManagedKernelProcess: hasManaged
+        )
+    }
+
+    /// True when TCP `port` has no active listener at all (loopback connect refused),
+    /// or any visible lsof listener PID belongs to our managed kernel. Uses a TCP connect
+    /// probe for ground truth (works regardless of uid) instead of trusting lsof alone.
     nonisolated static func portIsFreeOrOwnedByManagedKernel(_ port: Int, kernelPath: String) async -> Bool {
-        let listeners = await listenerPIDs(onTCPPort: port)
-        if listeners.isEmpty { return true }
-        let managedPIDs = Set(await managedKernels(at: kernelPath).map { $0.pid })
-        return listeners.allSatisfy { managedPIDs.contains($0) }
+        // TCP probe: if nothing accepts connections on loopback:port, nothing holds the port.
+        if !(await isLocalPortListening(port, timeout: 0.5)) { return true }
+        // Something is listening. Check if any process in `ps` is one of our managed kernels
+        // currently up (including root kernels) — if yes, it is ours.
+        let managed = await managedKernels(at: kernelPath)
+        if !managed.isEmpty { return true }
+        // No managed kernel in process table: use lsof only to see whether a foreign PID is listed.
+        let lookup = await listenerLookup(onTCPPort: port)
+        if lookup.pids.isEmpty {
+            // Hidden root socket not owned by our managed kernel -> treat as foreign (safe: don't clear proxy).
+            return false
+        }
+        let managedSet = Set(managed.map { $0.pid })
+        return lookup.pids.allSatisfy { managedSet.contains($0) }
     }
 
     /// Pre-spawn port check: move ClashHalo's `external-controller` / `mixed-port` off
-    /// ports currently owned by foreign processes (Clash Verge Rev, etc.).
+    /// ports currently held by foreign processes (Clash Verge Rev, etc.), using
+    /// connect-probe ground truth + process ownership rather than non-root lsof.
     private func avoidForeignPortConflicts() async {
         guard let text = try? String(contentsOfFile: configFilePath, encoding: .utf8) else { return }
-        let managed = Set(await Self.managedKernels(at: kernelPath).map { $0.pid })
+        let managed = await Self.managedKernels(at: kernelPath)
 
         func isForeignlyOccupied(_ port: Int) async -> Bool {
-            let listeners = await Self.listenerPIDs(onTCPPort: port)
-            if listeners.isEmpty { return false }
-            // Already our own managed kernel listening → not a foreign conflict.
-            if listeners.allSatisfy({ managed.contains($0) }) { return false }
+            // 1. Probe bind on 127.0.0.1 — if bind succeeds, the port is not bound by anyone.
+            if Self.isPortBindableOnLoopback(port) { return false }
+            // 2. Port IS bound. If our managed kernel is already listening on it, it's ours.
+            if await Self.isLocalPortListening(port, timeout: 0.5), !managed.isEmpty {
+                // Verify via lsof if visible; lsof hides root sockets but `managed` process table doesn't.
+                let lookup = await Self.listenerLookup(onTCPPort: port)
+                if lookup.pids.isEmpty || lookup.pids.allSatisfy({ pid in managed.contains(where: { $0.pid == pid }) }) {
+                    return false
+                }
+                // Mixed listeners (e.g. 127.0.0.1 vs [::1]) — check all listed are ours
+            }
+            // 3. Confirm via lsof listed PIDs when visible; if lsof shows non-managed PID -> foreign.
+            let lookup = await Self.listenerLookup(onTCPPort: port)
+            if !lookup.pids.isEmpty {
+                let managedSet = Set(managed.map { $0.pid })
+                return !lookup.pids.allSatisfy { managedSet.contains($0) }
+            }
+            // lsof couldn't see the socket (likely a foreign root daemon or our own root kernel).
+            // Check if we have ANY managed kernel running that could own it.
+            if !managed.isEmpty { return false }
+            // Bound by an invisible foreign root socket and we have no kernel running -> foreign occupied.
             return true
         }
 
-        // 1. Controller port: occupied by another app means API probe would fail
-        //    or talk to another kernel's controller.
+        // 1. Controller port
         let currentEC = KernelStartupPlan.topLevelScalar("external-controller", in: text)
         let controllerPort = KernelStartupPlan.controllerPort(inExternalController: currentEC, defaultPort: 9092)
         if await isForeignlyOccupied(controllerPort) {
@@ -1545,9 +1620,7 @@ import SystemConfiguration
             }
         }
 
-        // 2. Mixed-port: if a foreign app owns it, mihomo would fail `bind` yet stay
-        //    alive with only an internal log line, and system proxy would point at
-        //    the other app's port. Move ours to a free mixed-port instead.
+        // 2. Mixed-port
         if let refreshed = try? String(contentsOfFile: configFilePath, encoding: .utf8) {
             let currentMix = KernelStartupPlan.mixedPort(
                 inValue: KernelStartupPlan.topLevelScalar("mixed-port", in: refreshed), defaultPort: 7890)
@@ -1864,42 +1937,77 @@ import SystemConfiguration
         return (attrs?[.size] as? NSNumber)?.intValue ?? 0
     }
 
-    /// 装箱 + 坏文件自愈。返回是否动过磁盘。
-    ///
-    /// 旧实现只做「目标不存在才 copy」：一个 79 字节的错误页因此可以永久冒充
-    /// MMDB，每次 `-t` 都失败、每次写入都被整份回滚，而用户看到的只是「配置
-    /// 无效」。现在：bundle 有可信副本就覆盖；没有就把它改名隔离（不删，留证），
-    /// 让内核按已归一的 `geox-url` 重新下载。
+    private func isGeoAssetFormatValid(name: String, path: String, minBytes: Int) -> Bool {
+        guard geoAssetSize(path) >= minBytes else { return false }
+        return GeoAssetValidator.isValidAsset(name: name, atPath: path)
+    }
+
+    /// 装箱 + 坏文件自愈（按 MaxMind / GeoSite 格式魔数校验，而不是只看字节大小）。
+    /// 返回 true 表示本次替换或隔离了无效文件。
     @discardableResult
     func installGeoAssets() -> Bool {
         let fm = FileManager.default
         var repaired = false
+        let stamp = Int(Date().timeIntervalSince1970)
+
         for (name, minBytes) in Self.geoAssets {
             let dst = appSupport + "/" + name
-            let size = geoAssetSize(dst)
-            if size >= minBytes { continue }
+            if isGeoAssetFormatValid(name: name, path: dst, minBytes: minBytes) { continue }
 
+            let size = geoAssetSize(dst)
+            // 1. 数据目录里其它别名文件可能已经是有效 MMDB（mihomo 下载默认叫 Country.mmdb，
+            //    或用户从 Verge 拷过来叫 country.mmdb）。本地已有真库就复用，不联网、不覆盖用户库。
+            if name == "geoip.metadb" {
+                for localAlias in ["Country.mmdb", "country.mmdb"] {
+                    let candidate = appSupport + "/" + localAlias
+                    if isGeoAssetFormatValid(name: "geoip.metadb", path: candidate, minBytes: 50_000) {
+                        try? fm.removeItem(atPath: dst)
+                        if (try? fm.copyItem(atPath: candidate, toPath: dst)) != nil {
+                            onLog?("已复用本地已有有效库 \(localAlias) 补齐 \(name)")
+                            repaired = true
+                            break
+                        }
+                    }
+                }
+                if isGeoAssetFormatValid(name: name, path: dst, minBytes: minBytes) { continue }
+            }
+
+            // 2. 用 App Bundle 内置的「格式验证通过」的内置库替换（有效才用）。
             if let bundled = Bundle.main.resourceURL?.appendingPathComponent(name).path,
-               geoAssetSize(bundled) >= minBytes {
-                try? fm.removeItem(atPath: dst)
+               isGeoAssetFormatValid(name: name, path: bundled, minBytes: minBytes) {
+                if fm.fileExists(atPath: dst) {
+                    let quarantine = dst + ".broken-\(stamp)"
+                    try? fm.removeItem(atPath: quarantine)
+                    try? fm.moveItem(atPath: dst, toPath: quarantine)
+                }
                 do {
                     try fm.copyItem(atPath: bundled, toPath: dst)
                     repaired = true
-                    onLog?("已用内置 \(name) 覆盖不可信的 \(size) 字节副本")
+                    onLog?("已用内置校验通过的 \(name) 替换无效副本（原 \(size) 字节非有效格式）")
+                    if name == "geoip.metadb" {
+                        for alias in ["Country.mmdb", "country.mmdb"] {
+                            let aliasPath = appSupport + "/" + alias
+                            if !isGeoAssetFormatValid(name: alias, path: aliasPath, minBytes: 50_000) {
+                                try? fm.removeItem(atPath: aliasPath)
+                                try? fm.copyItem(atPath: bundled, toPath: aliasPath)
+                            }
+                        }
+                    }
                 } catch {
                     onLog?("内置 \(name) 复制失败（\(error.localizedDescription)），保留内核下载路径")
                 }
                 continue
             }
 
+            // 3. 既没有本地其它真库，也没有合格内置库：隔离坏文件让内核重新下载，不把它留在目录里冒充好库。
             guard fm.fileExists(atPath: dst) else { continue }
-            let quarantine = dst + ".broken-\(Int(Date().timeIntervalSince1970))"
+            let quarantine = dst + ".broken-\(stamp)"
             do {
                 try fm.moveItem(atPath: dst, toPath: quarantine)
                 repaired = true
-                onLog?("geo 资产不可信（\(name) 仅 \(size) 字节，疑似下载失败的错误页），已隔离为 \((quarantine as NSString).lastPathComponent)")
+                onLog?("geo 资产无效（\(name)，\(size) 字节，格式非 MaxMind/GeoSite 或下载损坏），已隔离为 \((quarantine as NSString).lastPathComponent)")
             } catch {
-                onLog?("geo 资产不可信（\(name) 仅 \(size) 字节）且无法隔离：\(error.localizedDescription)")
+                onLog?("geo 资产不可信（\(name)）且无法隔离：\(error.localizedDescription)")
             }
         }
         return repaired
@@ -2216,7 +2324,7 @@ import SystemConfiguration
         // managed kernels — never shut down Clash Verge Rev's kernel just because
         // its controller happens to be reachable on a port we also probed.
         let controllerPort = api.port
-        let endpointOwned = await Self.portOwnedByManagedKernel(controllerPort, kernelPath: kernelPath)
+        let endpointOwned = await controllerBelongsToUs(host: api.host, port: controllerPort, secret: api.secret)
         if api.reachable, endpointOwned, let url = URL(string: "http://\(api.host):\(controllerPort)/shutdown") {
             var req = URLRequest(url: url)
             req.httpMethod = "POST"
