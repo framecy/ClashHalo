@@ -71,13 +71,28 @@ final class FakeProvider: MCPDataProvider, @unchecked Sendable {
         .object(["matched": .bool(host.hasSuffix("example.com"))])
     }
     func testLatency(name: String) async -> JSONValue {
-        .object(["ok": .bool(true), "name": .string(name), "delay_ms": .int(42)])
+        if failLatency { return .object(["ok": .bool(false), "name": .string(name), "error": .string("404")]) }
+        return .object(["ok": .bool(true), "name": .string(name), "delay_ms": .int(42)])
     }
+    var failLatency = false
     func agentGuide() async -> String { "# guide" }
 
     private let lock = NSLock()
     private var undos: [JSONValue] = []
+    private var selectCalls = 0
     var forceFailure = false
+
+    func selectCallCount() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return selectCalls
+    }
+
+    private func recordSelectCall() {
+        lock.lock()
+        selectCalls += 1
+        lock.unlock()
+    }
 
     func undoLog() -> [JSONValue] {
         lock.lock()
@@ -86,6 +101,8 @@ final class FakeProvider: MCPDataProvider, @unchecked Sendable {
     }
 
     func selectProxy(group: String, name: String) async -> JSONValue {
+        recordSelectCall()
+        try? await Task.sleep(nanoseconds: 80_000_000)
         if forceFailure {
             return .object(["state": .string("failed"), "error": .string("select failed")])
         }
@@ -422,7 +439,8 @@ do {
     let toolNames = listResp?["result"]?["tools"]?.arrayValue?.compactMap { $0["name"]?.stringValue } ?? []
     check(toolNames.contains("get_status"), "tools/list 含 get_status")
     check(toolNames.contains("simulate_rule_match"), "tools/list 含 simulate_rule_match")
-    checkEq(toolNames.count, 32, "工具数量为 32（P0 15 + P1 11 + P2 6）")
+    check(!toolNames.contains("select_proxy") && !toolNames.contains("set_tun"), "observe/simulate 令牌的 tools/list 不泄露写/特权工具")
+    check(toolNames.count < 32 && !toolNames.isEmpty, "tools/list 按 scope 过滤工具")
     check(listResp?["result"]?["tools"]?.arrayValue?.first?["annotations"]?["readOnlyHint"]?.boolValue == true, "工具带 readOnlyHint")
 
     let callResp = decodeResponse(await core.handle(
@@ -769,6 +787,102 @@ do {
     checkEq(afterRev?["undone"]?.boolValue, true, "撤销状态在重启后仍持久保留")
     let retryRev = decodeResponse(await core4.handle(toolCallLine(6, "revert_operation", "{\"operation_id\":\"\(opID)\"}"), context: tctx))?["result"]
     checkEq(retryRev?["isError"]?.boolValue, true, "重启后也不能重复撤销")
+}
+
+print("── 17. 安全边界加固（审批防重入 / 撤销权限与归属 / scope 与 token 撤销）──")
+do {
+    let provider = FakeProvider()
+    let policy = MCPWritePolicyBox(.trusted)
+    let core = MCPServerCore(catalog: MCPToolCatalog.default(), provider: provider,
+                             serverInfo: MCPServerInfo(version: "test"), writePolicyBox: policy)
+
+    // tools/list 全 scope 返回 32 个工具
+    let fullCtx = MCPSessionContext(id: "sec-full", transport: "http", tokenID: "tok-1",
+                                    clientLabel: "local", scopes: [.observe, .simulate, .operate, .privileged], isRemote: false)
+    _ = await core.handle("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\"}}", context: fullCtx)
+    let allList = decodeResponse(await core.handle("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}", context: fullCtx))
+    checkEq(allList?["result"]?["tools"]?.arrayValue?.count, 32, "全 scope 时 tools/list 返回全部 32 个工具")
+
+    // 审批并发重入：trusted 下用远程自锁操作（revert_operation 或 privileged）触发 -32010
+    // 直接构造 confirm 策略 core 测并发批准
+    let confirmCore = MCPServerCore(catalog: MCPToolCatalog.default(), provider: provider,
+                                    serverInfo: MCPServerInfo(version: "test"), writePolicyBox: MCPWritePolicyBox(.confirm))
+    _ = await confirmCore.handle("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\"}}", context: fullCtx)
+    let beforeCalls = provider.selectCallCount()
+    let ap = decodeResponse(await confirmCore.handle(toolCallLine(3, "select_proxy", "{\"group\":\"G\",\"name\":\"N\"}"), context: fullCtx))
+    let apID = ap?["error"]?["data"]?["approval_id"]?.stringValue ?? ""
+    check(!apID.isEmpty, "并发测试拿到 approval_id")
+    async let firstResolve = confirmCore.resolveApproval(id: apID, approved: true)
+    async let secondResolve = confirmCore.resolveApproval(id: apID, approved: true)
+    let resolvedPair = await [firstResolve, secondResolve]
+    checkEq(resolvedPair.compactMap { $0?.status }.filter { $0 == .executed }.count, 1, "并发批准同一审批只有一次进入 executed")
+    checkEq(provider.selectCallCount(), beforeCalls + 1, "并发批准不会把写工具执行两次")
+
+    // privileged 操作由全权限 token 执行后，只有 operate 的 token 不能撤销
+    let privWrite = decodeResponse(await core.handle(toolCallLine(4, "set_tun", "{\"enabled\":true}"), context: fullCtx))
+    let tunOpID = privWrite?["result"]?["structuredContent"]?["operation_id"]?.stringValue ?? ""
+    check(!tunOpID.isEmpty, "全权限 HTTP token 开启 TUN 产生 operation_id")
+
+    let opOnlyCtx = MCPSessionContext(id: "sec-op", transport: "http", tokenID: "tok-2",
+                                      clientLabel: "limited", scopes: [.observe, .operate], isRemote: false)
+    _ = await core.handle("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\"}}", context: opOnlyCtx)
+    let crossGet = decodeResponse(await core.handle(toolCallLine(5, "get_operation", "{\"operation_id\":\"\(tunOpID)\"}"), context: opOnlyCtx))
+    checkEq(crossGet?["result"]?["isError"]?.boolValue, true, "不同 HTTP token 不能读取他人操作回执")
+    let crossRevert = decodeResponse(await core.handle(toolCallLine(6, "revert_operation", "{\"operation_id\":\"\(tunOpID)\"}"), context: opOnlyCtx))
+    checkEq(crossRevert?["result"]?["isError"]?.boolValue, true, "operate token 不能撤销 privileged 操作（也不能撤销他人操作）")
+
+    // 同 token 但去掉 privileged scope 后也拒绝撤销 privileged 原操作（归属与 scope 双重门）
+    let sameTokOpOnly = MCPSessionContext(id: "sec-op2", transport: "http", tokenID: "tok-1",
+                                          scopes: [.observe, .operate], isRemote: false)
+    _ = await core.handle("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\"}}", context: sameTokOpOnly)
+    // 在同一 core 里先用全权限造一条记录，再用同 token 的缩减 session 撤销
+    _ = await core.handle(toolCallLine(7, "select_proxy", "{\"group\":\"G\",\"name\":\"N2\"}"), context: fullCtx)
+    let sameTokRevertPriv = decodeResponse(await core.handle(toolCallLine(8, "revert_operation", "{\"operation_id\":\"\(tunOpID)\"}"), context: sameTokOpOnly))
+    checkEq(sameTokRevertPriv?["result"]?["isError"]?.boolValue, true, "同 token 缺少原操作 scope（privileged）时撤销被拒绝")
+
+    // 正常撤销后回执不可再次作为撤销目标
+    let revertSelf = decodeResponse(await core.handle(toolCallLine(9, "revert_operation", "{\"operation_id\":\"\(tunOpID)\"}"), context: fullCtx))
+    let revertSelfID = revertSelf?["result"]?["structuredContent"]?["operation_id"]?.stringValue ?? ""
+    checkEq(revertSelf?["result"]?["structuredContent"]?["reversible"]?.boolValue, false, "撤销产生的回执自身不可撤销（防循环链）")
+    let undoRevert = decodeResponse(await core.handle(toolCallLine(10, "revert_operation", "{\"operation_id\":\"\(revertSelfID)\"}"), context: fullCtx))
+    checkEq(undoRevert?["result"]?["isError"]?.boolValue, true, "撤销回执不能被 revert_operation 再撤销")
+
+    // tokenDirectory 联动：HTTP 审批在等待期间 token 被撤销 → 拒绝执行
+    let tokenDir = MCPTokenDirectory(records: [
+        MCPTokenRecord(id: "tok-1", name: "p", hash: "h1", scopes: ["observe", "simulate", "operate"], createdAt: 0)
+    ])
+    let tokenCore = MCPServerCore(catalog: MCPToolCatalog.default(), provider: provider,
+                                  serverInfo: MCPServerInfo(version: "test"), writePolicyBox: MCPWritePolicyBox(.confirm),
+                                  tokenDirectory: tokenDir)
+    _ = await tokenCore.handle("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\"}}", context: fullCtx)
+    let ap2 = decodeResponse(await tokenCore.handle(toolCallLine(11, "select_proxy", "{\"group\":\"G\",\"name\":\"N3\"}"), context: fullCtx))
+    let ap2ID = ap2?["error"]?["data"]?["approval_id"]?.stringValue ?? ""
+    tokenDir.replace([]) // revoke all tokens
+    let deniedAfterRevoke = await tokenCore.resolveApproval(id: ap2ID, approved: true)
+    checkEq(deniedAfterRevoke?.status, .denied, "审批等待期间 token 被撤销后，批准不会执行操作")
+
+    // test_latency 失败时 isError == true
+    provider.failLatency = true
+    let simCtx = MCPSessionContext(id: "sec-sim", transport: "uds", scopes: [.observe, .simulate], isRemote: false)
+    _ = await core.handle("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\"}}", context: simCtx)
+    let latFail = decodeResponse(await core.handle(toolCallLine(12, "test_latency", "{\"name\":\"LA-Hysteria2\"}"), context: simCtx))
+    checkEq(latFail?["result"]?["isError"]?.boolValue, true, "test_latency 返回 ok:false 时 isError=true")
+
+    // resources/read 缺 observe scope 被拒绝
+    let privOnlyCtx = MCPSessionContext(id: "sec-privonly", transport: "uds", scopes: [.privileged], isRemote: false)
+    _ = await core.handle("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\"}}", context: privOnlyCtx)
+    let resDenied = decodeResponse(await core.handle("{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"resources/read\",\"params\":{\"uri\":\"clashhalo://status\"}}", context: privOnlyCtx))
+    checkEq(resDenied?["error"]?["code"]?.intValue, JSONRPCErrorCode.forbidden, "缺 observe scope 读取 resources/read 返回 forbidden")
+
+    // HTTP session 归属绑定：另一个 token 使用同一 session ID 被拒绝
+    let tokenBCtx = MCPSessionContext(id: fullCtx.id, transport: "http", tokenID: "tok-B",
+                                      scopes: [.observe, .operate], isRemote: false)
+    let hijack = decodeResponse(await core.handle("{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"tools/call\",\"params\":{\"name\":\"get_status\"}}", context: tokenBCtx))
+    checkEq(hijack?["error"]?["code"]?.intValue, JSONRPCErrorCode.forbidden, "不同 tokenID 复用同一 session ID 被拒绝")
+
+    // 严格 JSON-RPC 版本：缺 jsonrpc 字段返回 invalidRequest
+    let noVer = decodeResponse(await core.handle("{\"id\":15,\"method\":\"ping\"}", context: fullCtx))
+    checkEq(noVer?["error"]?["code"]?.intValue, JSONRPCErrorCode.invalidRequest, "缺 jsonrpc 字段判 invalidRequest")
 }
 
 print("")

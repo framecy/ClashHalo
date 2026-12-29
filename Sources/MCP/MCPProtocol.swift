@@ -163,14 +163,21 @@ public enum JSONRPC {
             default:
                 return .invalid(id: nil, message: "invalid request id")
             }
+        } else if rawID != nil {
+            // Explicit `"id": null` is a request per JSON-RPC 2.0 (respond with
+            // id=null), whereas an omitted `id` is a notification.
+            id = .null
         } else {
             id = nil
         }
         guard let method = obj["method"]?.stringValue, !method.isEmpty else {
             return .invalid(id: id, message: "missing method")
         }
-        if let version = obj["jsonrpc"]?.stringValue, version != "2.0" {
-            return .invalid(id: id, message: "unsupported jsonrpc version: \(version)")
+        guard obj["jsonrpc"]?.stringValue == "2.0" else {
+            return .invalid(id: id, message: "unsupported or missing jsonrpc version (expected 2.0)")
+        }
+        if let params = obj["params"], !params.isNull, params.objectValue == nil, params.arrayValue == nil {
+            return .invalid(id: id, message: "params must be an object or array")
         }
         return .request(JSONRPCRequest(id: id, method: method, params: obj["params"]))
     }

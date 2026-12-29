@@ -408,7 +408,7 @@ public final class MCPToolCatalog: @unchecked Sendable {
                 return .ok(await p.simulateRuleMatch(host: host, ip: ip, port: port, process: process))
             },
             make("test_latency", "节点延迟测试",
-                 "对指定节点或策略组发起一次延迟测速（经由内核）。只读、会发网络请求。",
+                 "对指定节点或策略组发起一次延迟测速（经由内核；provider 内节点会自动走 provider 健康检查端点）。只读、会发网络请求。",
                  scope: .simulate, annotations: networked,
                  properties: [
                     "name": MCPSchema.string("节点或策略组名称")
@@ -416,7 +416,11 @@ public final class MCPToolCatalog: @unchecked Sendable {
                 guard let name = MCPArgs.string(args, "name") else {
                     return .error("缺少参数：name")
                 }
-                return .ok(await p.testLatency(name: name))
+                let value = await p.testLatency(name: name)
+                if value["ok"]?.boolValue == false {
+                    return MCPToolResult(text: value.compactString(), structured: value, isError: true)
+                }
+                return .ok(value)
             },
 
             // ── P1 write tools (scope: operate) ────────────────────────────
@@ -493,7 +497,7 @@ public final class MCPToolCatalog: @unchecked Sendable {
                 return .ok(await p.setSystemProxy(enabled: enabled))
             },
             make("apply_rule_change", "修改规则",
-                 "向当前配置添加一条规则，或删除匹配的规则；校验后写入并重载内核，失败自动回滚。写入类工具，可撤销。",
+                 "向当前配置添加一条规则，或按 type+match+目标策略组精确删除匹配规则；校验后写入并重载内核，失败自动回滚。写入类工具，可撤销（删除按原位置完整恢复）。",
                  scope: .operate, annotations: writeNonIdempotent,
                  properties: [
                     "action": MCPSchema.string("add 或 remove"),

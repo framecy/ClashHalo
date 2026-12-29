@@ -202,11 +202,19 @@ extension AppModel {
     /// unchanged content short-circuits before touching the kernel — unless
     /// the running config drifted since (see the guard below).
     func selectForApply(_ id: String) {
-        guard !engine.isBusy else { showToast("内核操作进行中，请稍候…", kind: .warn); return }
+        Task { @MainActor in _ = await performSelectForApply(id) }
+    }
+
+    /// Awaitable implementation behind `selectForApply`. Returns the actual
+    /// outcome so non-fire-and-forget callers (MCP) never guess from polling
+    /// `pendingApplyID`, which is nil during hash-shortcut returns.
+    @discardableResult
+    func performSelectForApply(_ id: String) async -> Bool {
+        guard !engine.isBusy else { showToast("内核操作进行中，请稍候…", kind: .warn); return false }
         let oldActiveID = store.activeID
         let backupContent = (try? String(contentsOfFile: engine.configFilePath, encoding: .utf8)) ?? ""
         
-        guard let content = store.commit(id) else { showToast("配置为空", kind: .error); return }
+        guard let content = store.commit(id) else { showToast("配置为空", kind: .error); return false }
         let name = store.profiles.first { $0.id == id }?.name ?? ""
         let wasTunOn = tunOn
         // Skip reload if the on-disk content matches the last applied hash.
@@ -233,127 +241,133 @@ extension AppModel {
             // 无法自愈。与 engine.setConfig 的「写盘后立即 harden」同序。
             engine.hardenControllerConfig()
             store.markApplied(id, hash: last)
+            if oldActiveID != id {
+                api.applyController(fromConfigAt: engine.configFilePath)
+                await reconnect()
+            }
             showToast("已切换配置「\(name)」", kind: .ok)
-            return
+            return true
         }
         let oldPort = proxyPort
         pendingApplyID = id
         engine.isBusy = true
-        Task {
-            defer { engine.isBusy = false }
-            var (ok, err) = await engine.setConfig(content)
-            // `setConfig` applies the YAML by hot-reloading a running kernel, so
-            // it necessarily fails when there is no kernel — the normal state
-            // right after 清空全部, and after any manual stop. The file it just
-            // wrote is still the one we want, so start the kernel on it instead
-            // of reporting a config error and rolling back a perfectly good
-            // profile.
-            if !ok && !reachable {
-                logKernel("内核未运行，改为以新配置启动内核…")
-                engine.isRoot = await XPCManager.shared.verifyConnectivity()
-                await engine.ensureRunningAsync(preferRoot: engine.isRoot)
-                ok = await waitForKernelReady(maxAttempts: 10)
-                err = ok ? nil : "内核启动失败"
-                if ok { await reconnect() }
-            }
+        defer {
             pendingApplyID = nil
-            if ok {
-                store.markApplied(id, hash: Sha1.hex(content))
-                noteConfigContentChanged()
-                showToast("已切换配置「\(name)」", kind: .ok)
-                await reconnect()
-                await reapplyTUN(wasOn: wasTunOn, reason: "切换配置")
+            engine.isBusy = false
+        }
+        var (ok, err) = await engine.setConfig(content)
+        // `setConfig` applies the YAML by hot-reloading a running kernel, so
+        // it necessarily fails when there is no kernel — the normal state
+        // right after 清空全部, and after any manual stop. The file it just
+        // wrote is still the one we want, so start the kernel on it instead
+        // of reporting a config error and rolling back a perfectly good
+        // profile.
+        if !ok && !reachable {
+            logKernel("内核未运行，改为以新配置启动内核…")
+            engine.isRoot = await XPCManager.shared.verifyConnectivity()
+            await engine.ensureRunningAsync(preferRoot: engine.isRoot)
+            ok = await waitForKernelReady(maxAttempts: 10)
+            err = ok ? nil : "内核启动失败"
+            if ok { await reconnect() }
+        }
+        if ok {
+            store.markApplied(id, hash: Sha1.hex(content))
+            noteConfigContentChanged()
+            showToast("已切换配置「\(name)」", kind: .ok)
+            await reconnect()
+            await reapplyTUN(wasOn: wasTunOn, reason: "切换配置")
 
-                // Port-change cascade: if the new profile uses a different
-                // mixed-port and the system proxy is on, re-set it so traffic
-                // doesn't leak to the old (now dead) port.
-                let newPort = proxyPort
-                if systemProxyOn && newPort != oldPort {
-                    let ok = await engine.setSystemProxy(enabled: true, port: newPort)
-                    if ok { showToast("系统代理已更新至端口 \(newPort)", kind: .ok) }
+            // Port-change cascade: if the new profile uses a different
+            // mixed-port and the system proxy is on, re-set it so traffic
+            // doesn't leak to the old (now dead) port.
+            let newPort = proxyPort
+            if systemProxyOn && newPort != oldPort {
+                let ok = await engine.setSystemProxy(enabled: true, port: newPort)
+                if ok { showToast("系统代理已更新至端口 \(newPort)", kind: .ok) }
+            }
+
+            // Gateway cascade: the new profile may have overwritten
+            // allow-lan / dns.listen. Re-apply the Gateway overrides so
+            // the gateway keeps working.
+            //
+            // 走与设置页同一条事务（备份→写盘→mihomo -t 校验→重载→失败回滚），
+            // 不再手写第二份 setTopLevelScalars + reload。那份重复实现既不校验
+            // 也不回滚，失败时只有一句裸 toast，文件却已经改过 —— 与设置页
+            // 那条“有保护”的路是同一个功能的两套实现。
+            if gatewayModeOn {
+                let gatewayOK = await patchPersistentTransactional(Self.gatewayOverrides)
+                if !gatewayOK {
+                    // 事务内部已经弹出具体失败原因并回滚了文件，这里只补一条
+                    // 日志说明后果，不再叠加 toast 盖掉那条更有信息量的提示。
+                    logKernel("网关级联：网关配置未能重新应用（已按事务回滚），请检查「网络」页网关状态")
                 }
+            }
 
-                // Gateway cascade: the new profile may have overwritten
-                // allow-lan / dns.listen. Re-apply the Gateway overrides so
-                // the gateway keeps working.
-                //
-                // 走与设置页同一条事务（备份→写盘→mihomo -t 校验→重载→失败回滚），
-                // 不再手写第二份 setTopLevelScalars + reload。那份重复实现既不校验
-                // 也不回滚，失败时只有一句裸 toast，文件却已经改过 —— 与设置页
-                // 那条“有保护”的路是同一个功能的两套实现。
-                if gatewayModeOn {
-                    let gatewayOK = await patchPersistentTransactional(Self.gatewayOverrides)
-                    if !gatewayOK {
-                        // 事务内部已经弹出具体失败原因并回滚了文件，这里只补一条
-                        // 日志说明后果，不再叠加 toast 盖掉那条更有信息量的提示。
-                        logKernel("网关级联：网关配置未能重新应用（已按事务回滚），请检查「网络」页网关状态")
+            // Refresh proxies after profile switch (event-driven)
+            await refreshProxies()
+            return true
+        } else {
+            // 内核的报错已经带行号，旧实现把它塞进一个 lineLimit(2) 的 toast
+            // 就截断了。这里翻译成中文（含第几行），原文与建议进日志。
+            let diagnosis = ImportDiagnostics.translateKernel(err ?? "")
+            showToast(diagnosis.headline, kind: .error)
+            AppModel.appendAppLog("[Config] 应用配置失败：\(diagnosis.rawMessage ?? err ?? "")；建议：\(diagnosis.suggestion)")
+            if !oldActiveID.isEmpty {
+                store.activeID = oldActiveID
+                if oldActiveID == id {
+                    if !backupContent.isEmpty {
+                        // CFG-1：只还原运行配置，**不写 profile 文件**。
+                        // backupContent 是改动前的运行配置快照；旧实现把它
+                        // 写回 store.path(id)，等于用旧运行配置静默覆盖用户
+                        // 刚编辑的 profile（reload 因端口冲突等外因失败时
+                        // 编辑内容不可恢复）。profile 保持用户内容，
+                        // isApplied 回退到点击前的状态即可。
+                        // CFG-8：走 restoreConfigSnapshot，atomic write 后
+                        // 补 0600（裸 write 会把 config.yaml 变成 0644）。
+                        await restoreConfigSnapshot(backupContent, at: engine.configFilePath)
+                        if let oldHash = store.profiles.first(where: { $0.id == id })?.appliedHash {
+                            store.markApplied(id, hash: oldHash)
+                        } else {
+                            // Fallback: if there was no applied hash, mark applied anyway as it was running
+                            store.markApplied(id, hash: Sha1.hex(backupContent))
+                        }
+                    }
+                } else {
+                    if !backupContent.isEmpty {
+                        // CFG-8：同上，回滚写回保持 0600。
+                        await restoreConfigSnapshot(backupContent, at: engine.configFilePath)
+                        if let oldHash = store.profiles.first(where: { $0.id == oldActiveID })?.appliedHash {
+                            store.markApplied(oldActiveID, hash: oldHash)
+                        }
                     }
                 }
-
-                // Refresh proxies after profile switch (event-driven)
-                await refreshProxies()
-            } else {
-                // 内核的报错已经带行号，旧实现把它塞进一个 lineLimit(2) 的 toast
-                // 就截断了。这里翻译成中文（含第几行），原文与建议进日志。
-                let diagnosis = ImportDiagnostics.translateKernel(err ?? "")
-                showToast(diagnosis.headline, kind: .error)
-                AppModel.appendAppLog("[Config] 应用配置失败：\(diagnosis.rawMessage ?? err ?? "")；建议：\(diagnosis.suggestion)")
-                if !oldActiveID.isEmpty {
-                    store.activeID = oldActiveID
-                    if oldActiveID == id {
-                        if !backupContent.isEmpty {
-                            // CFG-1：只还原运行配置，**不写 profile 文件**。
-                            // backupContent 是改动前的运行配置快照；旧实现把它
-                            // 写回 store.path(id)，等于用旧运行配置静默覆盖用户
-                            // 刚编辑的 profile（reload 因端口冲突等外因失败时
-                            // 编辑内容不可恢复）。profile 保持用户内容，
-                            // isApplied 回退到点击前的状态即可。
-                            // CFG-8：走 restoreConfigSnapshot，atomic write 后
-                            // 补 0600（裸 write 会把 config.yaml 变成 0644）。
-                            await restoreConfigSnapshot(backupContent, at: engine.configFilePath)
-                            if let oldHash = store.profiles.first(where: { $0.id == id })?.appliedHash {
-                                store.markApplied(id, hash: oldHash)
-                            } else {
-                                // Fallback: if there was no applied hash, mark applied anyway as it was running
-                                store.markApplied(id, hash: Sha1.hex(backupContent))
-                            }
-                        }
-                    } else {
-                        if !backupContent.isEmpty {
-                            // CFG-8：同上，回滚写回保持 0600。
-                            await restoreConfigSnapshot(backupContent, at: engine.configFilePath)
-                            if let oldHash = store.profiles.first(where: { $0.id == oldActiveID })?.appliedHash {
-                                store.markApplied(oldActiveID, hash: oldHash)
-                            }
-                        }
-                    }
-                }
-                if !backupContent.isEmpty {
-                    // Restore runtime WITHOUT calling engine.setConfig (which rewrites
-                    // `secret` via hardenControllerConfig before reload; mihomo hot reload
-                    // never rotates its running secret, so that desynced disk secret from
-                    // the running kernel and forced a restart / 401 loop). Instead pin the
-                    // file to the exact backup bytes (already hardened previously) and
-                    // reload / restart the process cleanly.
-                    await restoreConfigSnapshot(backupContent, at: engine.configFilePath)
-                    if reachable {
-                        do {
-                            try await api.reloadConfig(path: engine.configFilePath)
-                        } catch {
-                            // Kernel rejected backup too or needs full restart (port changed):
-                            await engine.restart(preferRoot: engine.isRoot)
-                            _ = await waitForKernelReady(maxAttempts: 8)
-                        }
-                    } else {
+            }
+            if !backupContent.isEmpty {
+                // Restore runtime WITHOUT calling engine.setConfig (which rewrites
+                // `secret` via hardenControllerConfig before reload; mihomo hot reload
+                // never rotates its running secret, so that desynced disk secret from
+                // the running kernel and forced a restart / 401 loop). Instead pin the
+                // file to the exact backup bytes (already hardened previously) and
+                // reload / restart the process cleanly.
+                await restoreConfigSnapshot(backupContent, at: engine.configFilePath)
+                if reachable {
+                    do {
+                        try await api.reloadConfig(path: engine.configFilePath)
+                    } catch {
+                        // Kernel rejected backup too or needs full restart (port changed):
                         await engine.restart(preferRoot: engine.isRoot)
                         _ = await waitForKernelReady(maxAttempts: 8)
                     }
-                    api.applyController(fromConfigAt: engine.configFilePath)
-                    await reconnect()
+                } else {
+                    await engine.restart(preferRoot: engine.isRoot)
+                    _ = await waitForKernelReady(maxAttempts: 8)
                 }
-                store.save()
+                api.applyController(fromConfigAt: engine.configFilePath)
+                await reconnect()
             }
-        }
+            store.save()
+            return false
+            }
     }
 
     /// Legacy single-shot entry point kept for any non-UI callers (notably

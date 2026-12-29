@@ -238,6 +238,10 @@ final class MCPHTTPServer: @unchecked Sendable {
     private var source: DispatchSourceRead?
     private var stopped = false
     private(set) var running = false
+    private let sessionLock = NSLock()
+    private var sessionOwners: [String: String] = [:]
+    private var sessionOrder: [String] = []
+    private static let maxTrackedSessions = 4096
 
     init(port: Int, allowLAN: Bool, core: MCPServerCore, tokens: MCPTokenDirectory,
          localIPs: @escaping @Sendable () -> Set<String>) {
@@ -291,9 +295,51 @@ final class MCPHTTPServer: @unchecked Sendable {
     func stop() {
         stopped = true
         running = false
+        sessionLock.lock()
+        sessionOwners.removeAll()
+        sessionOrder.removeAll()
+        sessionLock.unlock()
         source?.cancel()
         source = nil
         listenFD = -1
+    }
+
+    /// Checks session ownership for a Bearer-authenticated request.
+    /// Returns the canonical session ID to use, or nil if the supplied
+    /// `Mcp-Session-Id` is unknown or owned by a different token.
+    private func resolveSession(headerSession: String?, tokenID: String, isInitialize: Bool) -> String? {
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
+        if let sid = headerSession, !sid.isEmpty {
+            if isInitialize {
+                if sessionOwners[sid] == nil {
+                    sessionOrder.append(sid)
+                }
+                sessionOwners[sid] = tokenID
+                trimSessionsLocked()
+                return sid
+            }
+            guard sessionOwners[sid] == tokenID else { return nil }
+            return sid
+        }
+        let sid = "http-" + UUID().uuidString
+        sessionOrder.append(sid)
+        sessionOwners[sid] = tokenID
+        trimSessionsLocked()
+        return sid
+    }
+
+    private func trimSessionsLocked() {
+        while sessionOrder.count > Self.maxTrackedSessions {
+            let oldest = sessionOrder.removeFirst()
+            sessionOwners.removeValue(forKey: oldest)
+        }
+    }
+
+    private func sessionOwner(of sid: String) -> String? {
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
+        return sessionOwners[sid]
     }
 
     private func acceptPending() {
@@ -421,15 +467,22 @@ final class MCPHTTPServer: @unchecked Sendable {
             return
         }
 
-        let sessionID: String
-        if let existing = headers["mcp-session-id"], !existing.isEmpty {
-            sessionID = existing
-        } else {
-            sessionID = "http-" + UUID().uuidString
+        let parsedBody = (try? JSONValue.decode(Data(bodyText.utf8))) ?? .null
+        let isInitialize = parsedBody["method"]?.stringValue == "initialize"
+        if let sid = headers["mcp-session-id"], !sid.isEmpty, !isInitialize,
+           sessionOwner(of: sid) == nil {
+            respond(fd, 404, "Not Found", body: Self.errorBody("unknown or expired session; initialize first"))
+            return
+        }
+        guard let sessionID = resolveSession(headerSession: headers["mcp-session-id"],
+                                            tokenID: record.id, isInitialize: isInitialize) else {
+            respond(fd, 404, "Not Found", body: Self.errorBody("unknown or expired session; initialize first"))
+            return
         }
         let context = MCPSessionContext(
             id: sessionID,
             transport: "http",
+            clientName: nil,
             tokenID: record.id,
             clientLabel: record.name,
             scopes: record.scopeSet,
@@ -575,6 +628,7 @@ final class MCPService: @unchecked Sendable {
             provider: provider,
             serverInfo: MCPServerInfo(name: "clashhalo", version: version),
             writePolicyBox: writePolicyBox,
+            tokenDirectory: tokenDirectory,
             auditSink: audit,
             approvalSink: approvalSink,
             approvalTTL: approvalTTL,

@@ -36,6 +36,8 @@ public actor MCPServerCore {
         var clientVersion: String?
         var protocolVersion: String?
         var rateLimiter = MCPRateLimiter()
+        var tokenID: String?
+        var lastSeen = Date()
     }
 
     private struct ApprovalRecord {
@@ -47,12 +49,15 @@ public actor MCPServerCore {
     }
 
     private static let maxOperations = 200
+    private static let maxSessions = 512
+    private static let sessionIdleTTL: TimeInterval = 3600
 
     private let catalog: MCPToolCatalog
     private let provider: MCPDataProvider
     private let serverInfo: MCPServerInfo
     private let instructions: String
     private let writePolicyBox: MCPWritePolicyBox
+    private let tokenDirectory: MCPTokenDirectory?
     private let auditSink: MCPAuditSink?
     private let approvalSink: MCPApprovalSink?
     private let approvalTTL: TimeInterval
@@ -60,10 +65,12 @@ public actor MCPServerCore {
     private var sessions: [String: SessionState] = [:]
     private var approvals: [String: ApprovalRecord] = [:]
     private var operations: [MCPOperationRecord] = []
+    private var revertingIDs: Set<String> = []
 
     public init(catalog: MCPToolCatalog, provider: MCPDataProvider, serverInfo: MCPServerInfo,
                 instructions: String = MCPProtocolDefaults.instructions,
                 writePolicyBox: MCPWritePolicyBox = MCPWritePolicyBox(),
+                tokenDirectory: MCPTokenDirectory? = nil,
                 auditSink: MCPAuditSink? = nil,
                 approvalSink: MCPApprovalSink? = nil,
                 approvalTTL: TimeInterval = 300,
@@ -73,6 +80,7 @@ public actor MCPServerCore {
         self.serverInfo = serverInfo
         self.instructions = instructions
         self.writePolicyBox = writePolicyBox
+        self.tokenDirectory = tokenDirectory
         self.auditSink = auditSink
         self.approvalSink = approvalSink
         self.approvalTTL = approvalTTL > 0 ? approvalTTL : 300
@@ -111,7 +119,20 @@ public actor MCPServerCore {
         case .invalid(let id, let message):
             return JSONRPC.failure(id: id, code: JSONRPCErrorCode.invalidRequest, message: message)
         case .request(let request):
+            if sessions[context.id] == nil, sessions.count >= Self.maxSessions {
+                pruneIdleSessions()
+                if sessions.count >= Self.maxSessions {
+                    let fallback = sessions.min { $0.value.lastSeen < $1.value.lastSeen }?.key
+                    if let fallback { sessions.removeValue(forKey: fallback) }
+                }
+            }
             var state = sessions[context.id] ?? SessionState()
+            if let bound = state.tokenID, let current = context.tokenID, bound != current {
+                return JSONRPC.failure(id: request.id ?? .null, code: JSONRPCErrorCode.forbidden,
+                                       message: "session belongs to a different token")
+            }
+            state.tokenID = state.tokenID ?? context.tokenID
+            state.lastSeen = Date()
             defer { sessions[context.id] = state }
 
             if request.method == "initialize" {
@@ -146,7 +167,9 @@ public actor MCPServerCore {
 
             case "tools/list":
                 guard state.initialized else { return notInitialized(id) }
-                let list = catalog.tools.map { $0.definition.json }
+                let list = catalog.tools
+                    .filter { context.scopes.contains($0.definition.scope) }
+                    .map { $0.definition.json }
                 return JSONRPC.success(id: id, result: .object(["tools": .array(list)]))
 
             case "tools/call":
@@ -155,7 +178,8 @@ public actor MCPServerCore {
 
             case "resources/list":
                 guard state.initialized else { return notInitialized(id) }
-                return JSONRPC.success(id: id, result: .object(["resources": .array(Self.resourceList)]))
+                let list = context.scopes.contains(.observe) ? Self.resourceList : []
+                return JSONRPC.success(id: id, result: .object(["resources": .array(list)]))
 
             case "resources/read":
                 guard state.initialized else { return notInitialized(id) }
@@ -182,6 +206,27 @@ public actor MCPServerCore {
         JSONRPC.failure(id: id, code: JSONRPCErrorCode.notInitialized, message: "server not initialized")
     }
 
+    private func pruneIdleSessions(now: Date = Date()) {
+        sessions = sessions.filter { now.timeIntervalSince($0.value.lastSeen) < Self.sessionIdleTTL }
+    }
+
+    private func effectiveScopes(for context: MCPSessionContext) -> Set<MCPScope> {
+        // If a token directory is attached and the token was revoked, fail closed.
+        guard context.transport != "uds", let tokenDirectory, let tokenID = context.tokenID else {
+            return context.scopes
+        }
+        return tokenDirectory.scopes(forID: tokenID) ?? []
+    }
+
+    private func isOwnerOrPrivileged(_ context: MCPSessionContext, ownerTokenID: String?) -> Bool {
+        // stdio (uds) is a single trusted local user; HTTP tokens are isolated by
+        // tokenID for operations created in this session, while operations
+        // persisted from older versions (ownerTokenID == nil) remain visible.
+        guard context.transport != "uds", let tokenID = context.tokenID else { return true }
+        guard let ownerTokenID else { return true }
+        return ownerTokenID == tokenID
+    }
+
     // MARK: Tools
 
     private func handleToolCall(id: JSONValue, params: JSONValue, context: MCPSessionContext,
@@ -202,6 +247,13 @@ public actor MCPServerCore {
             writePolicy: writePolicyBox.current,
             arguments: args,
             scopes: context.scopes)
+        let effective = effectiveScopes(for: context)
+        if effective.isEmpty && context.transport != "uds" {
+            emitAudit(context: context, method: "tools/call", tool: name, scope: definition.scope.rawValue,
+                      args: MCPRedaction.redactArgs(args), outcome: "denied", detail: "token revoked", durationMs: 0)
+            return JSONRPC.failure(id: id, code: JSONRPCErrorCode.forbidden,
+                                   message: "访问令牌已被撤销")
+        }
         if !decision.allowed {
             emitAudit(context: context, method: "tools/call", tool: name, scope: definition.scope.rawValue,
                       args: MCPRedaction.redactArgs(args), outcome: "denied", detail: decision.reason, durationMs: 0)
@@ -241,10 +293,15 @@ public actor MCPServerCore {
         }
         let started = Date()
         let result: MCPToolResult
-        if name == "get_operation" || name == "list_operations" || name == "get_approval" {
-            result = handleMetaTool(name: name, args: args)
+        let scopes = effectiveScopes(for: context)
+        if scopes.isEmpty {
+            result = .error("访问令牌已失效或被撤销")
+        } else if !scopes.contains(tool.definition.scope) {
+            result = .error("token lacks scope \(tool.definition.scope.rawValue)")
+        } else if name == "get_operation" || name == "list_operations" || name == "get_approval" {
+            result = handleMetaTool(name: name, args: args, context: context)
         } else if name == "revert_operation" {
-            result = await executeRevert(args: args, context: context)
+            result = await executeRevert(args: args, context: context, scopes: scopes)
         } else if tool.definition.annotations.readOnlyHint {
             result = await tool.handler(args, provider)
         } else {
@@ -276,13 +333,13 @@ public actor MCPServerCore {
     /// The provider payload convention is:
     /// `{ state, verified, result, error?, undo? }`.
     private func recordWrite(toolName: String, args: JSONValue, rawResult: MCPToolResult,
-                             context: MCPSessionContext) -> MCPToolResult {
+                             context: MCPSessionContext, reversibleOverride: Bool? = nil) -> MCPToolResult {
         let payload = rawResult.structured?.objectValue
         let state = payload?["state"]?.stringValue ?? (rawResult.isError ? "failed" : "applied")
         let verified = payload?["verified"]
         let resultPayload: JSONValue? = payload?["result"] ?? rawResult.structured ?? (rawResult.isError ? nil : .string(rawResult.text))
         let undo = payload?["undo"]
-        let reversible = state == "applied" && undo != nil && !(undo?.isNull ?? true)
+        let reversible = reversibleOverride ?? (state == "applied" && undo != nil && !(undo?.isNull ?? true))
         let error: String?
         if state == "failed" {
             error = payload?["error"]?.stringValue ?? rawResult.text
@@ -295,6 +352,7 @@ public actor MCPServerCore {
             tool: toolName,
             args: MCPRedaction.redactArgs(args),
             client: context.clientLabel ?? context.tokenID,
+            ownerTokenID: context.transport == "uds" ? nil : context.tokenID,
             transport: context.transport,
             remote: context.isRemote,
             state: state,
@@ -322,7 +380,11 @@ public actor MCPServerCore {
                              isError: state == "failed" || (rawResult.isError && payload == nil))
     }
 
-    private func executeRevert(args: JSONValue, context: MCPSessionContext) async -> MCPToolResult {
+    private static func requiredScope(ofTool toolName: String) -> MCPScope {
+        MCPPolicy.selfLockoutRiskTools.contains(toolName) ? .privileged : .operate
+    }
+
+    private func executeRevert(args: JSONValue, context: MCPSessionContext, scopes: Set<MCPScope>) async -> MCPToolResult {
         guard let operationID = args["operation_id"]?.stringValue, !operationID.isEmpty else {
             return .error("缺少参数：operation_id")
         }
@@ -336,13 +398,26 @@ public actor MCPServerCore {
         guard !original.undone else {
             return .error("该操作已撤销（由 \(original.undoneBy ?? "-")）")
         }
+        guard revertingIDs.insert(operationID).inserted else {
+            return .error("该操作正在撤销中：\(operationID)")
+        }
+        defer { revertingIDs.remove(operationID) }
+        guard isOwnerOrPrivileged(context, ownerTokenID: original.ownerTokenID) else {
+            return .error("只能撤销由当前令牌执行的操作")
+        }
+        let origScope = catalog.byName[original.tool]?.definition.scope
+            ?? Self.requiredScope(ofTool: original.tool)
+        guard scopes.contains(origScope) else {
+            return .error("撤销该操作需要 \(origScope.rawValue) 权限")
+        }
         let payload = await provider.performUndo(undo)
         let raw = MCPToolResult.ok(payload)
         let receipt = recordWrite(
             toolName: "revert_operation",
-            args: .object(["operation_id": .string(operationID)]),
+            args: .object(["operation_id": .string(operationID), "undo_kind": original.undo?["kind"] ?? .string(original.tool)]),
             rawResult: raw,
-            context: context)
+            context: context,
+            reversibleOverride: false)
         let newState = receipt.structured?["state"]?.stringValue ?? "failed"
         if newState == "applied" || newState == "noop" {
             let newID = receipt.structured?["operation_id"]?.stringValue ?? ""
@@ -353,26 +428,30 @@ public actor MCPServerCore {
         return receipt
     }
 
-    private func handleMetaTool(name: String, args: JSONValue) -> MCPToolResult {
+    private func handleMetaTool(name: String, args: JSONValue, context: MCPSessionContext) -> MCPToolResult {
         switch name {
         case "get_operation":
             guard let operationID = args["operation_id"]?.stringValue, !operationID.isEmpty else {
                 return .error("缺少参数：operation_id")
             }
-            guard let record = operations.first(where: { $0.id == operationID }) else {
+            guard let record = operations.first(where: {
+                $0.id == operationID && isOwnerOrPrivileged(context, ownerTokenID: $0.ownerTokenID)
+            }) else {
                 return .error("未找到操作记录：\(operationID)")
             }
             return .ok(record.json)
         case "list_operations":
             let limit = max(1, min(args["limit"]?.intValue ?? 20, 100))
-            let items = Array(operations.reversed().prefix(limit)).map { $0.json }
-            return .ok(.object(["total": .int(Int64(operations.count)), "operations": .array(items)]))
+            let visible = operations.filter { isOwnerOrPrivileged(context, ownerTokenID: $0.ownerTokenID) }
+            let items = Array(visible.reversed().prefix(limit)).map { $0.json }
+            return .ok(.object(["total": .int(Int64(visible.count)), "operations": .array(items)]))
         case "get_approval":
             guard let approvalID = args["approval_id"]?.stringValue, !approvalID.isEmpty else {
                 return .error("缺少参数：approval_id")
             }
             pruneExpiredApprovals()
-            guard let record = approvals[approvalID] else {
+            guard let record = approvals[approvalID],
+                  isOwnerOrPrivileged(context, ownerTokenID: record.context.transport == "uds" ? nil : record.context.tokenID) else {
                 return .error("未找到审批请求：\(approvalID)")
             }
             return .ok(record.view.json)
@@ -472,13 +551,41 @@ public actor MCPServerCore {
             return view
         }
 
-        guard let tool = catalog.byName[record.toolName] else {
+        guard let currentTool = catalog.byName[record.toolName] else {
             var view = record.view
             view.status = .failed
             view.error = "工具已不存在：\(record.toolName)"
             approvals[id] = ApprovalRecord(view: view, toolName: record.toolName, args: record.args,
                                            context: record.context, expiresAtEpoch: record.expiresAtEpoch)
             return view
+        }
+
+        // Re-verify the token's CURRENT scopes and write policy right before
+        // executing. A token revoked or narrowed while the approval was pending
+        // must never be allowed to run with its old privileges.
+        let currentScopes = effectiveScopes(for: record.context)
+        guard currentScopes.contains(currentTool.definition.scope) else {
+            var view = record.view
+            view.status = .denied
+            view.error = "令牌已被撤销或不再具备 \(currentTool.definition.scope.rawValue) 权限"
+            approvals[id] = ApprovalRecord(view: view, toolName: record.toolName, args: record.args,
+                                           context: record.context, expiresAtEpoch: record.expiresAtEpoch)
+            emitAudit(context: record.context, method: "approvals/resolve", tool: record.toolName,
+                      scope: currentTool.definition.scope.rawValue, args: MCPRedaction.redactArgs(record.args),
+                      outcome: "denied", detail: view.error, durationMs: 0)
+            return view
+        }
+
+        // Mark executing BEFORE awaiting: a concurrent resolveApproval (double
+        // click / retry) sees non-pending and returns immediately instead of
+        // running the side-effecting tool twice.
+        var executingView = record.view
+        executingView.status = .executing
+        approvals[id] = ApprovalRecord(view: executingView, toolName: record.toolName, args: record.args,
+                                       context: record.context, expiresAtEpoch: record.expiresAtEpoch)
+
+        guard let tool = catalog.byName[record.toolName] else {
+            return executingView
         }
 
         var tempState = SessionState()
@@ -580,6 +687,11 @@ public actor MCPServerCore {
     private func handleResourceRead(id: JSONValue, params: JSONValue, context: MCPSessionContext) async -> JSONValue {
         guard let uri = params["uri"]?.stringValue, !uri.isEmpty else {
             return JSONRPC.failure(id: id, code: JSONRPCErrorCode.invalidParams, message: "missing uri")
+        }
+        guard effectiveScopes(for: context).contains(.observe) else {
+            emitAudit(context: context, method: "resources/read", tool: nil, scope: MCPScope.observe.rawValue,
+                      args: MCPRedaction.redactArgs(params), outcome: "denied", detail: "missing scope observe", durationMs: 0)
+            return JSONRPC.failure(id: id, code: JSONRPCErrorCode.forbidden, message: "token lacks scope observe")
         }
         let text: String
         let mime: String

@@ -235,9 +235,53 @@ import SwiftUI
 
     /// Latency test for a single proxy/node.
     func testDelay(name: String) async throws -> Int {
-        let path = "/proxies/\(Self.pathSegment(name))/delay?timeout=5000&url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204"
-        let r: DelayResult = try await get(path)
+        let query = "timeout=8000&url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204"
+        let path = "/proxies/\(Self.pathSegment(name))/delay?\(query)"
+        func getDelay(_ p: String) async throws -> DelayResult {
+            guard var req = request(p) else { throw MihomoError.badURL }
+            req.timeoutInterval = 12
+            let (data, resp) = try await session.data(for: req)
+            try ensure2xx(resp, data: data)
+            return try JSONDecoder().decode(DelayResult.self, from: data)
+        }
+        do {
+            let r = try await getDelay(path)
+            return r.delay
+        } catch let error as MihomoError {
+            guard Self.isNotFound(error) else { throw error }
+        }
+        // Nodes defined only inside `proxy-providers` (via `use:` on a group)
+        // are NOT registered in mihomo's `/proxies` table, so `/proxies/{name}/delay`
+        // returns 404 even though the node is live. Look up the owning provider
+        // and measure through `/providers/proxies/{provider}/{node}/healthcheck`.
+        guard let provider = try await providerName(containingNode: name) else {
+            throw MihomoError.httpMessage(404, "节点或策略组不存在：\(name)")
+        }
+        let providerPath = "/providers/proxies/\(Self.pathSegment(provider))/\(Self.pathSegment(name))/healthcheck?\(query)"
+        let r = try await getDelay(providerPath)
         return r.delay
+    }
+
+    private static func isNotFound(_ error: Error) -> Bool {
+        guard case let error as MihomoError = error else { return false }
+        switch error {
+        case .http(404), .httpMessage(404, _): return true
+        default: return false
+        }
+    }
+
+    private func providerName(containingNode name: String) async throws -> String? {
+        let payload: ProvidersPayload = try await get("/providers/proxies")
+        for (key, entry) in payload.providers.sorted(by: { $0.key < $1.key }) {
+            // `default` and per-group `Compatible` providers mirror group
+            // members (already covered by `/proxies`); only real node providers
+            // serve `/healthcheck` for their children.
+            guard entry.vehicleType.lowercased() != "compatible" else { continue }
+            if entry.proxies?.contains(where: { $0.name == name }) == true {
+                return key
+            }
+        }
+        return nil
     }
 
     /// Patch running config (e.g. change mode).

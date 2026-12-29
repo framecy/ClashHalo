@@ -335,6 +335,20 @@ do {
     let callJSON = call.flatMap { json($0.body) }
     checkEq(callJSON?["result"]?["structuredContent"]?["probe"]?.stringValue, "transport-test", "HTTP tools/call 返回数据")
 
+    // 伪造未初始化的 session 头不能跳过 initialize
+    let fakeSession = httpRequest(port: port, headers: [
+        "Authorization": "Bearer \(token)",
+        "Mcp-Session-Id": "http-forged-session"
+    ], body: callBody)
+    checkEq(fakeSession?.status, 404, "HTTP 未知 Mcp-Session-Id 返回 404")
+
+    // 另一个 token 复用同一个 session 头被拒绝（归属绑定在 token 级）
+    let hijackedSession = httpRequest(port: port, headers: [
+        "Authorization": "Bearer \(writeToken)",
+        "Mcp-Session-Id": sessionID ?? ""
+    ], body: callBody)
+    checkEq(hijackedSession?.status, 404, "HTTP 跨 token 复用 Mcp-Session-Id 返回 404")
+
     let note = httpRequest(port: port, headers: [
         "Authorization": "Bearer \(token)",
         "Mcp-Session-Id": sessionID ?? ""

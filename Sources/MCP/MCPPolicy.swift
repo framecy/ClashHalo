@@ -123,6 +123,19 @@ public final class MCPTokenDirectory: @unchecked Sendable {
         lock.unlock()
         return found
     }
+
+    public func contains(id: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return records.contains { $0.id == id }
+    }
+
+    public func scopes(forID id: String) -> Set<MCPScope>? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let found = records.first(where: { $0.id == id }) else { return nil }
+        return found.scopeSet
+    }
 }
 
 // MARK: - Write policy / self-lockout
@@ -339,6 +352,7 @@ public enum MCPRedaction {
 
 public enum MCPApprovalStatus: String, Codable, Sendable {
     case pending
+    case executing
     case executed
     case failed
     case denied
@@ -419,6 +433,7 @@ public struct MCPOperationRecord: Codable, Equatable, Sendable {
     public let tool: String
     public let args: String
     public let client: String?
+    public let ownerTokenID: String?
     public let transport: String
     public let remote: Bool
     public var state: String
@@ -431,6 +446,7 @@ public struct MCPOperationRecord: Codable, Equatable, Sendable {
     public var undoneBy: String?
 
     public init(id: String, ts: String, tool: String, args: String, client: String?,
+                ownerTokenID: String? = nil,
                 transport: String, remote: Bool, state: String, verified: JSONValue?,
                 result: JSONValue?, error: String?, reversible: Bool, undo: JSONValue?,
                 undone: Bool = false, undoneBy: String? = nil) {
@@ -439,6 +455,7 @@ public struct MCPOperationRecord: Codable, Equatable, Sendable {
         self.tool = tool
         self.args = args
         self.client = client
+        self.ownerTokenID = ownerTokenID
         self.transport = transport
         self.remote = remote
         self.state = state

@@ -305,6 +305,65 @@ public final class YamlRuleASTEngine {
         return out.joined(separator: "\n")
     }
 
+    /// Exact-match removal result for undo: keeps the original raw line and its
+    /// 0-based index in the LF-normalized line array so undo can restore the
+    /// exact bytes (indent, inline comment, parameters) at the original position.
+    public struct RemovedRuleLine: Equatable, Sendable {
+        public let lineIndex: Int
+        public let text: String
+
+        public init(lineIndex: Int, text: String) {
+            self.lineIndex = lineIndex
+            self.text = text
+        }
+    }
+
+    /// Removes only rules whose `type + match + action + proxyGroup + enabled`
+    /// all match the given node. `removeRuleLines(type:match:)` above predates
+    /// per-target removal and would also delete same-domain rules pointing at
+    /// other policy groups.
+    public static func removeExactRuleLines(node target: RuleNode, from yaml: String)
+        -> (yaml: String, removed: [RemovedRuleLine]) {
+        let lines = configLines(yaml)
+        var out: [String] = []
+        out.reserveCapacity(lines.count)
+        var removed: [RemovedRuleLine] = []
+        var inRulesBlock = false
+
+        for (idx, raw) in lines.enumerated() {
+            let trimmed = raw.trimmingCharacters(in: .whitespaces)
+            let isTopLevelKey = !raw.hasPrefix(" ") && !raw.hasPrefix("\t")
+                && !trimmed.isEmpty && !trimmed.hasPrefix("-") && !trimmed.hasPrefix("#")
+            if isTopLevelKey {
+                inRulesBlock = trimmed == "rules:" || trimmed.hasPrefix("rules:")
+                out.append(raw)
+                continue
+            }
+            if inRulesBlock, let node = parseLine(raw),
+               node.type == target.type, node.match == target.match,
+               node.action == target.action,
+               (node.proxyGroup ?? "") == (target.proxyGroup ?? ""),
+               node.isEnabled == target.isEnabled {
+                removed.append(RemovedRuleLine(lineIndex: idx, text: raw))
+                continue
+            }
+            out.append(raw)
+        }
+        return (out.joined(separator: "\n"), removed)
+    }
+
+    /// Inserts previously removed lines back at their original positions
+    /// (ascending index order so indices from the same snapshot don't shift
+    /// each other). Indices are clamped if surrounding lines were edited since.
+    public static func restoreRemovedRuleLines(_ removed: [RemovedRuleLine], into yaml: String) -> String {
+        var out = configLines(yaml)
+        for item in removed.sorted(by: { $0.lineIndex < $1.lineIndex }) {
+            let pos = Swift.min(Swift.max(0, item.lineIndex), out.count)
+            out.insert(item.text, at: pos)
+        }
+        return out.joined(separator: "\n")
+    }
+
     /// Count enabled/disabled RULE-SET rules that reference a provider name.
     public static func ruleSetRuleStats(name: String, in yaml: String) -> (enabled: Int, disabled: Int) {
         let matching = extractRules(from: yaml).filter { $0.type == .ruleSet && $0.match == name }

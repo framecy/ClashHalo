@@ -51,6 +51,42 @@ let delayURL = MockURLProtocol.lastRequest?.url?.absoluteString ?? ""
 expect(delay == 123, "延迟值正确解码")
 expect(delayURL.contains("/proxies/Node%2FA%3Fb%23c/delay"), "节点名特殊字符编码为单段：\(delayURL)")
 
+// 2b. Provider-only nodes 404 on /proxies/{name}/delay and fall back to
+// /providers/proxies/{provider}/{node}/healthcheck.
+final class RequestLog {
+    static var urls: [String] = []
+}
+MockURLProtocol.handler = { req in
+    let url = req.url?.absoluteString ?? ""
+    RequestLog.urls.append(url)
+    if url.contains("/proxies/") && url.contains("/delay") {
+        return (404, ["Content-Type": "application/json"], Data("{\"message\":\"Resource not found\"}".utf8))
+    }
+    if url.hasSuffix("/providers/proxies") {
+        let body = """
+        {"providers":{"US-LH":{"name":"US-LH","type":"Proxy","vehicleType":"HTTP","proxies":[{"name":"LA-Hysteria2"}]},"grp":{"name":"grp","type":"Proxy","vehicleType":"Compatible","proxies":[{"name":"LA-Hysteria2"}]}}}
+        """
+        return (200, ["Content-Type": "application/json"], Data(body.utf8))
+    }
+    if url.contains("/healthcheck?") {
+        return (200, ["Content-Type": "application/json"], Data("{\"delay\":187}".utf8))
+    }
+    return (404, [:], Data())
+}
+let providerDelay = try await client.testDelay(name: "LA-Hysteria2")
+expect(providerDelay == 187, "provider 节点回退测速返回延迟 187，实际 \(providerDelay)")
+let healthURL = RequestLog.urls.last ?? ""
+expect(healthURL.contains("/providers/proxies/US-LH/LA-Hysteria2/healthcheck?"), "回退走正确 provider 的 healthcheck（跳过 Compatible 组）：\(healthURL)")
+expect(healthURL.contains("url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204"), "provider healthcheck 带 url 查询参数（缺省会被内核判 400）：\(healthURL)")
+
+MockURLProtocol.handler = { _ in (404, ["Content-Type": "application/json"], Data("{\"message\":\"Resource not found\"}".utf8)) }
+do {
+    _ = try await client.testDelay(name: "NoSuchNode")
+    expect(false, "不存在节点应抛 404 错误")
+} catch {
+    expect(true, "不存在节点且非 provider 成员时抛出错误")
+}
+
 // 3. closeConnection checks status code and preserves mihomo's message.
 MockURLProtocol.handler = { _ in (500, ["Content-Type": "application/json"], Data("{\"message\":\"boom\"}".utf8)) }
 do {

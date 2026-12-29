@@ -236,5 +236,32 @@ let crlfInsert = YamlRuleASTEngine.insertRuleLine("- DOMAIN,new.com,REJECT", int
 check(!crlfInsert.contains("\r") && crlfInsert.contains("  - DOMAIN,new.com,REJECT"),
       "CRLF 文件插入规则同样干净（旧版 \r 残留行尾）")
 
+// ── 精确删除（type+match+target）与原位恢复（MCP 规则撤销不丢同域其他规则）──
+let multiTargetYaml = """
+rules:
+  - DOMAIN-SUFFIX,example.com,GroupA
+  - DOMAIN-SUFFIX,example.com,GroupB
+  - DOMAIN-SUFFIX,example.com,GroupA # 重复 A
+  - MATCH,DIRECT
+proxy-groups: []
+"""
+guard let targetA = YamlRuleASTEngine.parseLine("- DOMAIN-SUFFIX,example.com,GroupA") else {
+    check(false, "解析目标规则 A"); print(""); exit(1)
+}
+let removalA = YamlRuleASTEngine.removeExactRuleLines(node: targetA, from: multiTargetYaml)
+check(removalA.removed.count == 2, "精确删除删掉两条完全相同的目标 A 规则，实际 \(removalA.removed.count)")
+let remainingRules = YamlRuleASTEngine.extractRules(from: removalA.yaml)
+check(remainingRules.count == 2 && remainingRules.contains(where: { $0.proxyGroup == "GroupB" })
+      && !remainingRules.contains(where: { $0.proxyGroup == "GroupA" }),
+      "同域但指向 GroupB 的规则原样保留，未被连带删除")
+let restoredA = YamlRuleASTEngine.restoreRemovedRuleLines(removalA.removed, into: removalA.yaml)
+check(restoredA == multiTargetYaml, "原位恢复后与删除前 YAML 逐字节一致（含注释与行序）")
+
+guard let missTarget = YamlRuleASTEngine.parseLine("- DOMAIN-SUFFIX,example.com,GroupC") else {
+    check(false, "解析不存在目标规则 C"); print(""); exit(1)
+}
+let missRemoval = YamlRuleASTEngine.removeExactRuleLines(node: missTarget, from: multiTargetYaml)
+check(missRemoval.removed.isEmpty && missRemoval.yaml == multiTargetYaml, "目标不匹配时不误删任何规则")
+
 print("\n\(total - failed)/\(total) 通过")
 exit(failed == 0 ? 0 : 1)
