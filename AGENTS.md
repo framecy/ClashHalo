@@ -2,7 +2,7 @@
 
 本文件给后续 AI 编码代理使用。进入本仓库后，先读本文件，再按需读 `README.md`、`CHANGELOG.md` 和相关源码。
 
-当前主干：`main`，产品版本 **v1.8.0**（`MARKETING_VERSION`，与 `Sources/Info.plist` 的 `CFBundleShortVersionString` 同源），构建号 **171**（`CURRENT_PROJECT_VERSION`），Helper **1.0.36**（`kSharedHelperVersion`，`Helper-Info.plist` 的 `CFBundleVersion` 同值）。当前 Release tag `v1.7.0` 指向发布构建提交 `6863baf`；`main` 上的后续 CI/扫描脚本提交不 bump 产品版本，`make.sh` 打包时才自增 `CURRENT_PROJECT_VERSION`。
+当前主干：`main`，产品版本 **v1.8.1**（`MARKETING_VERSION`，与 `Sources/Info.plist` 的 `CFBundleShortVersionString` 同源），构建号 **172**（`CURRENT_PROJECT_VERSION`），Helper **1.0.36**（`kSharedHelperVersion`，`Helper-Info.plist` 的 `CFBundleVersion` 同值）。当前 Release tag `v1.7.0` 指向发布构建提交 `6863baf`；`main` 上的后续 CI/扫描脚本提交不 bump 产品版本，`make.sh` 打包时才自增 `CURRENT_PROJECT_VERSION`。
 
 ## 项目概览
 
@@ -64,7 +64,7 @@ bash make.sh
 ### 回归测试
 
 ```bash
-bash Scripts/run-tests.sh                # 56 套 Swift 套件 + kernel-defaults 与 design-audit 两项预检
+bash Scripts/run-tests.sh                # 全部 Swift 套件 + kernel-defaults / kernel-manifest / design-audit 三项预检
 bash Scripts/run-tests.sh --only tun     # 只跑名字含 tun 的
 bash Scripts/design-audit.sh             # 9 项设计/并发门禁扫描
 bash Tests/DesignAudit/main.py           # 115 个固定边界用例 + swift-frontend AST 随机 fuzz 对拍（默认 4000 条）
@@ -129,6 +129,11 @@ bash Scripts/audit.sh                    # 独立审查：基线后身份/敏感
 - 连接热路径（`onConnections` / `recordHistoryOnly` / `fetchConnectionsSnapshot` 解码）必须包 `autoreleasepool`；`cachedConns` 走 `clampConnectionCaches()` 上限，截断前先按速率排序且 `activeConnectionsCount` 先赋值（计数不受截断影响）
 - 流量 sparkline series 仅在 `route == dashboard` 或菜单栏可见时追加；默认 `trafficRefreshInterval = 2s`
 - **内核下载/检查必须直连**：`KernelManager` 使用 `connectionProxyDictionary = [:]` 的 ephemeral session，禁止经系统代理访问 GitHub
+- **订阅下载是「直连优先 + 系统代理回退」，不是强制直连**：`SubscriptionFetch.fetchWithProxyFallback` 先直连，遇传输层失败或 HTTP 403 自动用跟随系统代理的 session 重试一次（见 `SubscriptionFetchTests`）；HTML 网页 / 空内容 / sing-box / Surge 不进入系统代理回退。
+- **热重载必须钉住活内核控制面**（`KernelStartupPlan.pinningLiveController` + `EngineControl.setConfig`）：mihomo 的 `PUT /configs?force=true` 不重绑 `external-controller`、不换 `secret`（v1.19.34 实测）。写 `config.yaml` 后 reload 前必须把当前内核已确认的端口与 secret 写回文件，否则 App 会按磁盘新端口/新密钥连一个仍听旧端口的活进程，永久报 `-1004` 且 `userProcess.isRunning` 挡住重拉。`EngineControl.ensureKernelHashRegisteredWithHelper` 只给「字节等同签名内 App 内置 `mihomo`」的内核走 `custom: false` 官方补登记；`custom` 信任库仍只服务用户显式确认的自定义内核。`installDaemon` 合并而非覆盖 `kernel-manifest.json`。
+- **打包顺序铁律（`run-tests.sh` 有 `preflight_kernel_manifest_order` 预检）**：`make.sh` / `Scripts/package.sh` / `Scripts/build-debug.sh` 必须**先 `codesign` 内置 `mihomo` → 再 `shasum` 生成 `kernel-manifest.json` → 最后签外层 App**；`make.sh` 预 DMG 门禁校验 manifest 与签名后二进制哈希一致（签名会改写 Mach-O，先算后签导致 v1.8.0 首装 root 启动 100% 被拒）。
+- **与其他代理客户端（如 Clash Verge Rev）共存的边界**：启动避让被外部进程占用的 `external-controller` / `mixed-port`（`avoidForeignPortConflicts`）；`POST /shutdown` 仅在端口监听者属于本 App managed kernel 时发送；关系统代理（`setSystemProxy(enabled:false)` 与 `performCleanup`）先核对 SCDynamicStore 当前指向的回环端口是否为本实例端口，绝不把 Verge 的系统代理关掉。开系统代理**不自动开 `allow-lan`**，局域网共享只由「允许局域网连接」或网关模式触发。Helper 版本保持 `1.0.36`，未改 XPC 协议。
+- **导入页 YAML 编辑器与导入兜底**：统一入口 `Sources/UI/Config/YamlImportSheet.swift`（`ImportRemoteSheet` / `AddLocalSheet` 转发到 `YamlImportSheet`），编辑器组件 `YamlEditorView.swift`（行号自绘 gutter，不用 `NSRulerView`）；预览计数与格式化/自动命名导出纯逻辑在 `Sources/Core/YamlEditor/YamlTextTools.swift`（组名仍走 `ProviderUsage.groupNames`）。行扫描未命中白名单键但 `SubscriptionSniff.looksLikeStructuredYAML` 为真的内容，交 `mihomo -t` 预检（并发读管道 + 12s 硬超时，超时归 `.unavailable` 不阻塞）；所有导入/预检/导出成败必须 `logKernel` 写入启动日志，禁止静默 `return`。
 - **内核切换顺序**：下载解压暂存 → 临时关系统代理 → `stopKernel`（`callStopMihomo` 硬超时）→ 换 bin → 启动 → `waitForKernelReady` → 成功才恢复代理；禁止先停核再下载
 - **单一身份内核（v1.1.7）**：Helper 可用时内核**一律以 root 启动**（启动、系统代理、TUN 同一身份）。混用 root/用户态会把数据目录属主撕裂——root 会话留下 `cache.db` / `providers/` / `ruleset/` / `ui/` 归 root（0755），之后用户态内核只能读不能写，导致 `store-selected`、`geo-auto-update`、订阅与规则集刷新**静默失效**
 - **启动身份 ≠ 升级重启**：`ensureRunningAsync(preferRoot:allowRootUpgradeRestart:)` 把两者拆开。**冷启动**可以直接以 root 起（廉价）；**把运行中的用户态内核重启成 root** 很贵（全量重载），只有 TUN/网关传 `true`，系统代理传 `false`（它只需 mixed-port，这正是 v1.1.4 修过的「开关卡死」）
