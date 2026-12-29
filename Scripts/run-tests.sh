@@ -112,6 +112,21 @@ add_suite loop-sentinel-tests \
   "$ROOT/Tests/TUNLoopSentinel/main.swift"
 
 # YAML 标量：行尾注释剥离，且不得破坏 nameserver 的 #接口/#策略组 绑定。
+# 内核启动/热重载端口与密钥规划 + 打包哈希门禁：钉死热重载不改活 REST 端口/secret、
+# 外部进程占用首选端口时挑选空闲端口；另静态校验 make.sh / package.sh 先签内核再写 manifest。
+add_suite kernelstartupplan-tests \
+  "$ROOT/Sources/Core/YamlEditor/YamlScalar.swift" \
+  "$ROOT/Sources/Model/KernelStartupPlan.swift" \
+  "$ROOT/Tests/KernelStartupPlan/main.swift"
+
+# YAML 导入预览计数（flow/0 缩进序列）、保守格式化与导出自动命名：纯逻辑直编生产源码。
+add_suite yamltexttools-tests \
+  "$ROOT/Sources/Core/YamlEditor/YamlScalar.swift" \
+  "$ROOT/Sources/Core/YamlEditor/YamlTextTools.swift" \
+  "$ROOT/Sources/Core/Subscription/NodeSubscription.swift" \
+  "$ROOT/Sources/Core/Subscription/SubscriptionSniff.swift" \
+  "$ROOT/Tests/YamlTextTools/main.swift"
+
 add_suite yamlscalar-tests \
   "$ROOT/Sources/Core/YamlEditor/YamlScalar.swift" \
   "$ROOT/Tests/YamlScalar/main.swift"
@@ -589,6 +604,41 @@ preflight_design_audit() {
   return 1
 }
 
+# 打包脚本顺序预检：codesign mihomo 必须早于 shasum 写 kernel-manifest.json。
+# 2026-12-29 事故：make.sh 先算哈希后 codesign，Mach-O 被写入 LC_CODE_SIGNATURE
+# 后哈希改变，Helper 在首次安装时 100% 拒绝 root 启动并回退用户态。
+preflight_kernel_manifest_order() {
+  local py
+  py="$(command -v python3 || echo /usr/bin/python3)"
+  "$py" - "$ROOT" <<'PY'
+import sys, re
+root = sys.argv[1]
+bad = []
+for rel in ("make.sh", "Scripts/package.sh", "Scripts/build-debug.sh"):
+    raw = open(f"{root}/{rel}", encoding="utf-8").read()
+    # Join shell line continuations (\ + newline) so multi-line codesign is one logical line.
+    logical = raw.replace("\\\n", " ")
+    text_lines = []
+    pos = 0
+    for line in logical.splitlines(True):
+        if not line.lstrip().startswith("#"):
+            text_lines.append((pos, line))
+        pos += len(line)
+    sign_hits = [pos for pos, line in text_lines
+                 if "codesign" in line and "mihomo" in line and "kernel-manifest" not in line]
+    # Hash-write positions: lines running shasum on mihomo (not MIHOMO_SHA256 constant) or writing manifest.
+    hash_hits = [pos for pos, line in text_lines
+                 if (("shasum" in line and "mihomo" in line.lower()) or ("kernel-manifest.json" in line and "rm -f" not in line))]
+    manifest_pos = min(hash_hits) if hash_hits else -1
+    if manifest_pos == -1 or not sign_hits or min(sign_hits) > manifest_pos:
+        bad.append(f"{rel}: sign_hits={sign_hits} manifest_at={manifest_pos}")
+if bad:
+    print("\n".join(bad))
+    sys.exit(1)
+sys.exit(0)
+PY
+}
+
 # ── 执行 ───────────────────────────────────────────────────────────────
 
 FILTER=""
@@ -616,6 +666,16 @@ if [ -z "$FILTER" ] || case "$FILTER" in *kernel*) true ;; *) false ;; esac; the
   if ! preflight_kernel_defaults; then
     fail=$((fail+1))
     RESULTS+=("FAIL    kernel-defaults  预检：界面开关未登记或缺省值未核实")
+  fi
+fi
+
+if [ -z "$FILTER" ] || case "$FILTER" in *kernel*) true ;; *) false ;; esac; then
+  if out="$(preflight_kernel_manifest_order 2>&1)"; then
+    echo "preflight kernel-manifest OK    打包脚本均在签名 mihomo 后生成哈希清单"
+  else
+    printf '%s\n' "$out" | sed 's/^/    /'
+    fail=$((fail+1))
+    RESULTS+=("FAIL    kernel-manifest  预检：打包脚本先算哈希后签名或缺自检")
   fi
 fi
 

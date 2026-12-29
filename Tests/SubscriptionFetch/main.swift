@@ -110,6 +110,35 @@ if case .failure(.emptyBody) = empty {
     expect(false, "空响应应返回 emptyBody")
 }
 
+
+// 7. UA 与直连失败回退策略
+expect(SubscriptionFetch.userAgent.contains("clash.meta") && SubscriptionFetch.userAgent.contains("mihomo"), "UA 同时含 clash.meta 与 mihomo 标识")
+expect(SubscriptionFetch.shouldRetryViaSystemProxy(.transport(.dns)), "DNS 失败允许走系统代理回退")
+expect(SubscriptionFetch.shouldRetryViaSystemProxy(.transport(.timeout)), "超时允许走系统代理回退")
+expect(SubscriptionFetch.shouldRetryViaSystemProxy(.http(403)), "403 风控拦截允许走系统代理回退")
+expect(!SubscriptionFetch.shouldRetryViaSystemProxy(.http(401)), "401 token 失效不走系统代理重试")
+expect(!SubscriptionFetch.shouldRetryViaSystemProxy(.badURL), "链接格式错误不走系统代理重试")
+
+let retryOutcome = await SubscriptionFetch.fetchWithProxyFallback("https://example.invalid/x", attempt: { _, cfg in
+    if cfg == nil { return .failure(.transport(.dns)) }
+    return .success(RawPayload(text: "proxies: []", status: 200, byteCount: 12, encoding: "UTF-8"))
+})
+if case .success(let p) = retryOutcome {
+    expect(p.route == .systemProxy && p.text == "proxies: []", "直连 DNS 失败后系统代理重试成功并标记 systemProxy 路径")
+} else {
+    expect(false, "直连失败后回退应返回成功")
+}
+
+let directPreferred = await SubscriptionFetch.fetchWithProxyFallback("https://example.invalid/x", attempt: { _, cfg in
+    if cfg == nil { return .success(RawPayload(text: "ok", status: 200, byteCount: 2, encoding: "UTF-8")) }
+    return .failure(.transport(.other))
+})
+if case .success(let p) = directPreferred {
+    expect(p.route == .direct, "直连成功时不走系统代理（直连优先）")
+} else {
+    expect(false, "直连成功应直接返回")
+}
+
 print(failures == 0 ? "PASS \(assertions) 断言" : "FAIL \(failures)/\(assertions)")
 fflush(stdout)
 exit(failures == 0 ? 0 : 1)

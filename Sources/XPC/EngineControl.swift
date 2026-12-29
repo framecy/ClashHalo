@@ -1164,6 +1164,17 @@ import SystemConfiguration
             return
         }
 
+        // 与 Clash Verge Rev 等客户端共存：mihomo 遇到 external-controller / mixed-port
+        // 被占用**不会退出进程**，只打一行 bind: address already in use。若放任它抢端口，
+        // App 会把系统代理指到对方端口、或把对方的内核当成自己的。启动前把被外部进程
+        // 占用的端口换成空闲端口并写进 config.yaml，让本次 spawn（root / 用户态都读这份文件）
+        // 落在自己的端口上。
+        await avoidForeignPortConflicts()
+        // 若刚才存在「进程活着但 API 不可达」的用户态残留（例如磁盘端口被改走导致 App
+        // 连错端口），旧代码 `if userProcess?.isRunning == true { return }` 会直接放弃启动，
+        // 用户怎么点开关都救不回来。这里在正式 spawn 前清掉不可达的本 App 残留内核。
+        await reapUnreachableOwnKernelsBeforeSpawn()
+
         // Prefer root only when the caller wants it AND the helper is reachable.
         // A stale isRoot=true after stop/cascade used to make the start path a
         // silent no-op when the cached XPC proxy dropped the call.
@@ -1173,6 +1184,7 @@ import SystemConfiguration
                 onLog?("特权服务不可达，回退到用户模式启动")
                 isRoot = false
             } else {
+                await ensureKernelHashRegisteredWithHelper(binPath: kernelPath)
                 let result = await XPCManager.shared.callStartMihomo(
                     binPath: kernelPath,
                     homeDir: appSupport
@@ -1217,8 +1229,17 @@ import SystemConfiguration
         }
 
         // User-mode start (primary for system proxy, or fallback).
+        // 不再盲信 `userProcess.isRunning`：走到这里说明 API 探测已失败且上方已清理
+        // 不可达残留；若它仍在跑（例如刚刚探活慢了一拍），重探一次，仍不通才允许重拉。
         if userProcess?.isRunning == true {
-            return
+            await api.probe(timeout: 1.0)
+            if api.reachable {
+                runningAsRoot = false
+                return
+            }
+            userProcess?.terminate()
+            _ = await Self.waitForMihomoExit(deadline: 1.0, kernelPath: kernelPath)
+            userProcess = nil
         }
         // Another session may already own mihomo; re-probe before spawning so we
         // don't fail on a busy mixed-port.
@@ -1262,6 +1283,7 @@ import SystemConfiguration
         }
         do {
             try process.run()
+            api.resetConfirmedController()
             userProcess = process
             runningAsRoot = false
             Self.appendSpawnBanner(to: kernelLogHandle, pid: process.processIdentifier)
@@ -1355,6 +1377,240 @@ import SystemConfiguration
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
         return await managedKernels(at: path).isEmpty
+    }
+
+    /// Make sure the Helper's root-owned official manifest contains the exact
+    /// SHA-256 of `bin/mihomo` when that binary is byte-identical to the signed
+    /// bundled kernel (`Contents/MacOS/mihomo`, sealed by the app signature that
+    /// the Helper already verified in `isAuthorizedClient`). Uses `custom: false`
+    /// (official store) just like `KernelManager.ensureKernelTrustedForActivation`
+    /// — never touches `custom` trust store, which is reserved for user-confirmed
+    /// custom kernels. Heals machines installed from a pre-fix DMG without prompts.
+    private func ensureKernelHashRegisteredWithHelper(binPath: String) async {
+        let official = KernelTrust.readEntries(at: KernelTrust.officialManifestPath)
+        let bundledBin = Bundle.main.bundlePath + "/Contents/MacOS/mihomo"
+        let targetHash = await Task.detached(priority: .userInitiated, operation: {
+            KernelTrust.sha256(ofFileAt: binPath)
+        }).value
+        guard let targetHash, !KernelTrust.isTrusted(hash: targetHash, in: official) else { return }
+
+        let bundledHash = await Task.detached(priority: .userInitiated, operation: {
+            KernelTrust.sha256(ofFileAt: bundledBin)
+        }).value
+        guard targetHash == bundledHash else { return }
+
+        let ok = await XPCManager.shared.callRegisterKernelHash(
+            sha256: targetHash, version: Self.kernelVersionString(binPath),
+            source: "bundled", custom: false)
+        if ok == true {
+            onLog?("已补登记内置内核哈希到官方信任清单（自愈旧版签名前算哈希遗留）")
+        } else {
+            onLog?("内核哈希未登记到官方清单，root 启动可能回退用户模式（可在「设置 → 权限」重新安装特权服务）")
+        }
+    }
+
+    nonisolated private static func kernelVersionString(_ path: String) -> String {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: path)
+        p.arguments = ["-v"]
+        let pipe = Pipe()
+        p.standardOutput = pipe; p.standardError = pipe
+        guard (try? p.run()) != nil else { return "unknown" }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        let out = String(data: data, encoding: .utf8) ?? ""
+        if let r = out.range(of: "v[0-9]+\\.[0-9]+\\.[0-9]+", options: .regularExpression) {
+            return String(out[r])
+        }
+        return "unknown"
+    }
+
+    // MARK: - Port ownership & pre-spawn residue cleanup
+
+    /// PIDs currently listening on TCP `port` (via `lsof`, nonisolated, ~40ms).
+    nonisolated static func listenerPIDs(onTCPPort port: Int) async -> [Int32] {
+        guard port > 0, port < 65536 else { return [] }
+        return await withCheckedContinuation { (cont: CheckedContinuation<[Int32], Never>) in
+            DispatchQueue.global(qos: .utility).async {
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
+                p.arguments = ["-nP", "-iTCP:\(port)", "-sTCP:LISTEN", "-F", "p"]
+                let out = Pipe()
+                p.standardOutput = out
+                p.standardError = Pipe()
+                guard (try? p.run()) != nil else { cont.resume(returning: []); return }
+                let data = out.fileHandleForReading.readDataToEndOfFile()
+                p.waitUntilExit()
+                let text = String(data: data, encoding: .utf8) ?? ""
+                let pids = text.split(separator: "\n").compactMap { line -> Int32? in
+                    guard line.hasPrefix("p") else { return nil }
+                    return Int32(line.dropFirst())
+                }
+                cont.resume(returning: Array(Set(pids)).sorted())
+            }
+        }
+    }
+
+    /// True only when every listener on `port` belongs to ClashHalo's managed kernel
+    /// (and at least one listener exists). Prevents sending `POST /shutdown` or
+    /// adopting a controller port owned by Clash Verge Rev or another app.
+    nonisolated static func portOwnedByManagedKernel(_ port: Int, kernelPath: String) async -> Bool {
+        let listeners = await listenerPIDs(onTCPPort: port)
+        guard !listeners.isEmpty else { return false }
+        let managedPIDs = Set(await managedKernels(at: kernelPath).map { $0.pid })
+        return listeners.allSatisfy { managedPIDs.contains($0) }
+    }
+
+    /// True if `port` is free to bind on 127.0.0.1 (probe bind + close).
+    nonisolated static func isPortBindableOnLoopback(_ port: Int) -> Bool {
+        guard port > 0, port < 65536 else { return false }
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        var yes: Int32 = 0
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = UInt16(port).bigEndian
+        addr.sin_addr = in_addr(s_addr: INADDR_LOOPBACK.bigEndian)
+        let rc = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                bind(fd, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        return rc == 0
+    }
+
+    /// Return the loopback port macOS system proxy currently targets (if enabled on
+    /// 127.0.0.1 / localhost), or nil when system proxy is off or non-loopback.
+    nonisolated static func currentLoopbackSystemProxyPort() -> Int? {
+        guard let dict = SCDynamicStoreCopyProxies(nil) as? [String: Any] else { return nil }
+        func check(_ hostKey: String, _ portKey: String, _ enKey: String) -> Int? {
+            guard (dict[enKey] as? Int) == 1,
+                  let h = dict[hostKey] as? String,
+                  h == "127.0.0.1" || h == "localhost" || h == "::1",
+                  let p = dict[portKey] as? Int else { return nil }
+            return p
+        }
+        if let p = check(kCFNetworkProxiesHTTPEnable as String, kCFNetworkProxiesHTTPProxy as String, kCFNetworkProxiesHTTPEnable as String) { return p }
+        if let p = check(kCFNetworkProxiesHTTPSEnable as String, kCFNetworkProxiesHTTPSProxy as String, kCFNetworkProxiesHTTPSEnable as String) { return p }
+        if let p = check(kCFNetworkProxiesSOCKSEnable as String, kCFNetworkProxiesSOCKSPort as String, kCFNetworkProxiesSOCKSEnable as String) { return p }
+        return nil
+    }
+
+    nonisolated static func effectiveSystemProxyMatches(port: Int) -> Bool {
+        guard let current = currentLoopbackSystemProxyPort() else { return true }
+        return current == port
+    }
+
+    /// True when TCP `port` has no listener at all, or every listener is one of
+    /// ClashHalo's managed kernels. Used by startup residual-proxy cleanup so a
+    /// leftover system proxy is only cleared when it points at our own (dead)
+    /// kernel — never when another client's live proxy owns that port.
+    nonisolated static func portIsFreeOrOwnedByManagedKernel(_ port: Int, kernelPath: String) async -> Bool {
+        let listeners = await listenerPIDs(onTCPPort: port)
+        if listeners.isEmpty { return true }
+        let managedPIDs = Set(await managedKernels(at: kernelPath).map { $0.pid })
+        return listeners.allSatisfy { managedPIDs.contains($0) }
+    }
+
+    /// Pre-spawn port check: move ClashHalo's `external-controller` / `mixed-port` off
+    /// ports currently owned by foreign processes (Clash Verge Rev, etc.).
+    private func avoidForeignPortConflicts() async {
+        guard let text = try? String(contentsOfFile: configFilePath, encoding: .utf8) else { return }
+        let managed = Set(await Self.managedKernels(at: kernelPath).map { $0.pid })
+
+        func isForeignlyOccupied(_ port: Int) async -> Bool {
+            let listeners = await Self.listenerPIDs(onTCPPort: port)
+            if listeners.isEmpty { return false }
+            // Already our own managed kernel listening → not a foreign conflict.
+            if listeners.allSatisfy({ managed.contains($0) }) { return false }
+            return true
+        }
+
+        // 1. Controller port: occupied by another app means API probe would fail
+        //    or talk to another kernel's controller.
+        let currentEC = KernelStartupPlan.topLevelScalar("external-controller", in: text)
+        let controllerPort = KernelStartupPlan.controllerPort(inExternalController: currentEC, defaultPort: 9092)
+        if await isForeignlyOccupied(controllerPort) {
+            let picked = KernelStartupPlan.chooseAvailablePort(preferred: 9092, fallbackRange: 19092...19150) {
+                Self.isPortBindableOnLoopback($0)
+            }
+            if let newPort = picked {
+                setTopLevelScalars(["external-controller": "127.0.0.1:\(newPort)"], writer: "avoidForeignPortConflicts.ec")
+                onLog?("控制端口 \(controllerPort) 已被其他程序占用，本次启动改用 127.0.0.1:\(newPort)")
+            } else {
+                onLog?("⚠️ 控制端口 \(controllerPort) 被其他程序占用，且未找到可用替代端口")
+            }
+        }
+
+        // 2. Mixed-port: if a foreign app owns it, mihomo would fail `bind` yet stay
+        //    alive with only an internal log line, and system proxy would point at
+        //    the other app's port. Move ours to a free mixed-port instead.
+        if let refreshed = try? String(contentsOfFile: configFilePath, encoding: .utf8) {
+            let currentMix = KernelStartupPlan.mixedPort(
+                inValue: KernelStartupPlan.topLevelScalar("mixed-port", in: refreshed), defaultPort: 7890)
+            if await isForeignlyOccupied(currentMix) {
+                let upper = min(currentMix + 40, 65000)
+                let range = min(currentMix + 1, 65000)...max(min(currentMix + 1, 65000), upper)
+                let picked = KernelStartupPlan.chooseAvailablePort(preferred: currentMix, fallbackRange: range) {
+                    Self.isPortBindableOnLoopback($0)
+                }
+                if let newPort = picked, newPort != currentMix {
+                    setTopLevelScalars(["mixed-port": newPort], writer: "avoidForeignPortConflicts.mixed")
+                    onLog?("mixed-port \(currentMix) 已被其他程序（如其他代理客户端）占用，本实例改用 \(newPort)")
+                } else {
+                    onLog?("⚠️ mixed-port \(currentMix) 被外部程序占用，自动更换端口失败")
+                }
+            }
+        }
+
+        // 3. Keep `api` pointed at whatever endpoint is now on disk.
+        api.applyController(fromConfigAt: configFilePath)
+    }
+
+    /// Kill ONLY ClashHalo-managed kernels that are running in the process table while
+    /// the controller is unreachable. Fixes the v1.8.0 "process alive, API -1004, every
+    /// toggle no-ops forever" loop without ever touching another client's mihomo.
+    private func reapUnreachableOwnKernelsBeforeSpawn() async {
+        let managed = await Self.managedKernels(at: kernelPath)
+        guard !managed.isEmpty else { return }
+
+        // Before killing, give one full-length chance on BOTH the disk endpoint and
+        // the last endpoint that actually answered us (disk may have drifted).
+        await api.probe(timeout: 2.0)
+        if api.reachable { return }
+        if let confirmed = api.confirmedEndpoint, let colon = confirmed.lastIndex(of: ":"),
+           let confirmedPort = Int(confirmed[confirmed.index(after: colon)...]) {
+            let oldHost = api.host, oldPort = api.port, oldSecret = api.secret
+            api.host = String(confirmed[..<colon])
+            api.port = confirmedPort
+            api.secret = api.confirmedSecret ?? oldSecret
+            await api.probe(timeout: 1.0)
+            if api.reachable {
+                onLog?("磁盘控制面配置与实际监听不一致，已找回运行中内核（\(confirmed)）")
+                setTopLevelScalars(["external-controller": confirmed, "secret": api.secret],
+                                   writer: "reapUnreachable.adoptConfirmed")
+                return
+            }
+            api.host = oldHost; api.port = oldPort; api.secret = oldSecret
+        }
+
+        let rootOwned = managed.contains(where: { $0.root })
+        onLog?("检测到本 App 残留内核进程（\(managed.map { String($0.pid) }.joined(separator: ", "))）在运行但控制面不可达，回收后重启…")
+        if rootOwned, await XPCManager.shared.verifyConnectivity() {
+            _ = await XPCManager.shared.callStopMihomo(timeout: 3.0)
+        }
+        for m in managed where !m.root { kill(m.pid, SIGTERM) }
+        if !(await Self.managedKernelsGone(at: kernelPath, within: 1.2)) {
+            if rootOwned, await XPCManager.shared.verifyConnectivity() {
+                _ = await XPCManager.shared.callStopMihomo(timeout: 3.0)
+            }
+            for m in await Self.managedKernels(at: kernelPath) where !m.root { kill(m.pid, SIGKILL) }
+            _ = await Self.managedKernelsGone(at: kernelPath, within: 0.8)
+        }
+        if userProcess?.isRunning != true { userProcess = nil }
     }
 
     /// Kill leftover kernels from a previous session before spawning a new one.
@@ -1716,15 +1972,57 @@ import SystemConfiguration
                 let p = Process()
                 p.executableURL = URL(fileURLWithPath: bin)
                 p.arguments = args
-                let pipe = Pipe(); p.standardOutput = pipe; p.standardError = pipe
+                let pipe = Pipe()
+                p.standardOutput = pipe
+                p.standardError = pipe
+
+                // Drain pipe on a dedicated thread so a >64KB output never fills the
+                // pipe buffer and deadlocks `waitUntilExit()`. EOF closes on exit.
+                final class Box { var data = Data() }
+                let box = Box()
+                let ioGroup = DispatchGroup()
+                ioGroup.enter()
+                DispatchQueue.global(qos: .utility).async {
+                    let d = pipe.fileHandleForReading.readDataToEndOfFile()
+                    box.data = d
+                    ioGroup.leave()
+                }
+
                 do { try p.run() } catch {
+                    try? pipe.fileHandleForReading.close()
                     cont.resume(returning: (.unavailable("无法启动 \(bin)：\(error.localizedDescription)"), ""))
                     return
                 }
-                let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                p.waitUntilExit()
+
+                let procGroup = DispatchGroup()
+                procGroup.enter()
+                DispatchQueue.global(qos: .utility).async {
+                    p.waitUntilExit()
+                    procGroup.leave()
+                }
+
+                let timeout: TimeInterval = 12
+                if procGroup.wait(timeout: .now() + timeout) == .timedOut {
+                    // Timeout on `-t` is an environment/geo-download issue, NOT a
+                    // syntax verdict — never block a user's import on it.
+                    if p.isRunning { p.terminate() }
+                    if procGroup.wait(timeout: .now() + 0.5) == .timedOut, p.isRunning {
+                        kill(p.processIdentifier, SIGKILL)
+                        _ = procGroup.wait(timeout: .now() + 1.0)
+                    }
+                    _ = ioGroup.wait(timeout: .now() + 0.5)
+                    cont.resume(returning: (
+                        .unavailable("配置预检超过 \(Int(timeout)) 秒未完成（可能是离线拉取 geo 数据），已跳过预检，重载时由内核判定"),
+                        "validation timeout after \(Int(timeout))s"
+                    ))
+                    return
+                }
+
+                _ = ioGroup.wait(timeout: .now() + 2.0)
+                let status = p.terminationStatus
+                let data = box.data
                 let out = String(data: data, encoding: .utf8) ?? ""
-                let verdict = ConfigValidationReport.classify(exitStatus: p.terminationStatus, output: out)
+                let verdict = ConfigValidationReport.classify(exitStatus: status, output: out)
                 let tail = out.split(separator: "\n", omittingEmptySubsequences: false)
                     .map { $0.trimmingCharacters(in: .whitespaces) }
                     .filter { !$0.isEmpty }
@@ -1756,6 +2054,22 @@ import SystemConfiguration
         }
         do {
             hardenControllerConfig()   // ensure controller binds loopback + strong secret
+            // Pin the live controller endpoint & secret AFTER hardenControllerConfig:
+            // `PUT /configs?force=true` neither rebinds external-controller nor
+            // rotates secret on the running kernel. Without this pin, writing a
+            // profile that lacks secret (or has its own port 9090) caused the file
+            // to get a new random secret / new port while the running kernel kept
+            // the old ones — next `applyController` then lost the kernel forever.
+            let liveEndpoint = await confirmedLiveEndpoint()
+            let liveSecret = api.confirmedSecret
+            if let liveEndpoint, let liveSecret,
+               let current = try? String(contentsOfFile: path, encoding: .utf8) {
+                let pinned = KernelStartupPlan.pinningLiveController(
+                    current, liveExternalController: liveEndpoint, liveSecret: liveSecret)
+                if pinned != current {
+                    _ = writeConfig(pinned, to: path, writer: "setConfig.pinLiveController")
+                }
+            }
             injectMemoryOptimization() // Apply kernel memory optimization settings
             // Reload 会让内核重读 config.yaml，而盘上 tun.enable 恒 false（TUN 是
             // 运行时 PATCH 能力）。旧实现在这里无条件 forceTUNDisabled()，等于
@@ -1780,6 +2094,16 @@ import SystemConfiguration
         } catch {
             return (false, error.localizedDescription)
         }
+    }
+
+    /// Endpoint that the running kernel actually accepts on right now.
+    /// Prefers the endpoint verified by the most recent HTTP 200 probe; if the
+    /// probe came from a file-driven port that doesn't answer, tries the endpoint
+    /// in `config.yaml` and remembers whichever one responds.
+    private func confirmedLiveEndpoint() async -> String? {
+        await api.probe(timeout: 1.0)
+        if api.reachable, let ep = api.confirmedEndpoint { return ep }
+        return nil
     }
 
     /// Live runtime `tun.enable` straight from the kernel (`GET /configs`).
@@ -1888,13 +2212,20 @@ import SystemConfiguration
         userProcess = nil
 
         // Attempt graceful shutdown via REST API if reachable (hard 1.5s budget).
-        if api.reachable, let url = URL(string: "http://\(api.host):\(api.port)/shutdown") {
+        // CRITICAL: only POST /shutdown when the listener on api.port is one of OUR
+        // managed kernels — never shut down Clash Verge Rev's kernel just because
+        // its controller happens to be reachable on a port we also probed.
+        let controllerPort = api.port
+        let endpointOwned = await Self.portOwnedByManagedKernel(controllerPort, kernelPath: kernelPath)
+        if api.reachable, endpointOwned, let url = URL(string: "http://\(api.host):\(controllerPort)/shutdown") {
             var req = URLRequest(url: url)
             req.httpMethod = "POST"
             req.timeoutInterval = 1.5
             if !api.secret.isEmpty { req.setValue("Bearer \(api.secret)", forHTTPHeaderField: "Authorization") }
             _ = try? await Self.noProxySession.data(for: req)   // P1-6：无代理直连
             gracefulAttempted = true
+        } else if api.reachable, !endpointOwned {
+            onLog?("跳过 REST /shutdown：端口 \(controllerPort) 不属于本应用管理的内核进程，避免误停其他客户端")
         }
 
         // With a graceful channel (SIGTERM / REST shutdown) the exit lands within
@@ -1920,6 +2251,7 @@ import SystemConfiguration
         // /configs response (enable && runningAsRoot && hasInterface).
         runningAsRoot = false
         api.reachable = false
+        api.resetConfirmedController()
 
         // Give it a moment to release ports / the binary. On the fast path the
         // confirmed process exit already released them — no extra wait needed.
@@ -2300,6 +2632,17 @@ import SystemConfiguration
 
     @discardableResult
     func setSystemProxy(enabled: Bool, port: Int) async -> Bool {
+        // Ownership guard for DISABLE (GUI-side, works with Helper 1.0.36 too without
+        // requiring an upgrade): never turn off system proxy when macOS's current
+        // proxy target is another loopback port (e.g. Clash Verge Rev on 7897).
+        if !enabled, port > 0, !Self.effectiveSystemProxyMatches(port: port) {
+            // Also check if any enabled loopback service is already off — if current
+            // proxy points to a *different* loopback port, it's not ours to touch.
+            if let currentPort = Self.currentLoopbackSystemProxyPort(), currentPort != port {
+                onLog?("系统代理当前指向端口 \(currentPort)（非本实例 \(port)），跳过关闭以免干扰其他代理应用")
+                return true
+            }
+        }
         // Go through a fresh helper connection (callSystemProxy). The cached
         // helper() proxy silently dropped these calls — the helper never logged
         // them — so the toggle reported "系统代理设置失败". A nil result means the
@@ -2493,6 +2836,21 @@ import SystemConfiguration
                 NSLog("[ClashHalo] setSystemProxyFallback: 拒绝写系统代理 — 127.0.0.1:\(port) 无监听（内核未起或端口不符）")
                 return false
             }
+        } else if port > 0 {
+            // Ownership guard: only disable proxy on services currently pointing
+            // at OUR loopback port — never turn off Clash Verge Rev's system proxy.
+            let owned = services.filter { svc in
+                for cmd in ["-getwebproxy", "-getsecurewebproxy", "-getsocksfirewallproxy"] {
+                    guard let out = runNetworkSetupOutputSync([cmd, svc], timeout: 1.2) else { continue }
+                    let p = ProxyServicePlan.parseGetProxyOutput(out)
+                    let loopback = p.host == "127.0.0.1" || p.host == "::1" || p.host == "localhost"
+                    if p.enabled && loopback && p.port == port { return true }
+                }
+                return false
+            }
+            guard !owned.isEmpty else { return true }
+            let outcome = await applySystemProxyLocally(services: owned, enabled: false, port: port)
+            return outcome.isSuccess
         }
         let outcome = await applySystemProxyLocally(services: services, enabled: enabled, port: port)
         if outcome.isSuccess { return true }
@@ -2540,9 +2898,27 @@ import SystemConfiguration
             defer { sema.signal() }
             let services = ProxyServicePlan.liveTargetServices()
             guard !services.isEmpty else { return }
+            // Scope to OUR configured mixed-port so quitting ClashHalo never
+            // switches off a co-resident proxy client's system proxy.
+            let diskText = try? String(contentsOfFile:
+                NSHomeDirectory() + "/Library/Application Support/ClashHalo/config.yaml", encoding: .utf8)
+            let ourPort = diskText.flatMap {
+                KernelStartupPlan.mixedPort(inValue: KernelStartupPlan.topLevelScalar("mixed-port", in: $0), defaultPort: 7890)
+            } ?? 7890
+            let ownedServices = services.filter { svc in
+                for cmd in ["-getwebproxy", "-getsecurewebproxy", "-getsocksfirewallproxy"] {
+                    guard let out = runNetworkSetupOutputSync([cmd, svc], timeout: 1.0) else { continue }
+                    let p = ProxyServicePlan.parseGetProxyOutput(out)
+                    let loopback = p.host == "127.0.0.1" || p.host == "::1" || p.host == "localhost"
+                    if p.enabled && loopback && p.port == ourPort { return true }
+                }
+                return false
+            }
+            guard !ownedServices.isEmpty else { return }
+            let targetServices = ownedServices
             let deadline = Date().addingTimeInterval(2.5)
             var allOK = true
-            for svc in services {
+            for svc in targetServices {
                 for cmd in [["-setwebproxystate", svc, "off"],
                             ["-setsecurewebproxystate", svc, "off"],
                             ["-setsocksfirewallproxystate", svc, "off"]] {
@@ -2557,6 +2933,28 @@ import SystemConfiguration
         }
         guard sema.wait(timeout: .now() + 3.0) == .success else { return false }
         return outcome.ok
+    }
+
+    private static func runNetworkSetupOutputSync(_ args: [String], timeout: TimeInterval) -> String? {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/sbin/networksetup")
+        p.arguments = args
+        let pipe = Pipe()
+        p.standardOutput = pipe; p.standardError = Pipe()
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global())
+        timer.schedule(deadline: .now() + timeout)
+        timer.setEventHandler { if p.isRunning { p.terminate() } }
+        do {
+            try p.run()
+            timer.resume()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            p.waitUntilExit()
+            timer.cancel()
+            return String(data: data, encoding: .utf8)
+        } catch {
+            timer.cancel()
+            return nil
+        }
     }
 
     /// 同步版 networksetup runner，仅供 `clearSystemProxyLocalSync` 在后台队列

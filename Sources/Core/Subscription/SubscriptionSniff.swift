@@ -58,11 +58,26 @@ public enum SubscriptionSniff {
     /// 规则订阅、纯 `dns` / `tun` / `listeners` 配置都是合法配置，旧口径会把它们
     /// 判成「不是配置」，于是合法订阅被判「更新失败」。
     static let topLevelKeys: Set<String> = [
+        // 代理与规则结构
         "proxies", "proxy-groups", "proxy-providers", "rule-providers", "rules",
-        "mixed-port", "port", "socks-port", "redir-port", "tproxy-port",
-        "allow-lan", "bind-address", "mode", "log-level",
-        "external-controller", "secret", "dns", "tun", "sniffer",
-        "listeners", "hosts", "profile", "geodata-mode", "geox-url",
+        "sub-rules",
+        // 入站端口（包含 http-port 等此前漏掉导致最小配置被判死的键）
+        "mixed-port", "port", "http-port", "socks-port", "redir-port", "tproxy-port",
+        "ss-config", "vmess-config", "tuic-server", "iptables", "listeners",
+        // 入站与访问控制
+        "allow-lan", "bind-address", "ipv6", "authentication", "skip-auth-prefixes",
+        "lan-allowed-ips", "lan-disallowed-ips", "inbound-tfo", "inbound-mptcp",
+        // 运行模式与行为
+        "mode", "log-level", "keep-alive-interval", "disable-keep-alive", "unified-delay",
+        "tcp-concurrent", "find-process-mode", "global-client-fingerprint", "etag-support",
+        // 控制面与外部资源
+        "external-controller", "external-controller-routing-mark", "external-controller-pipe",
+        "external-controller-unix", "external-ui", "external-ui-name", "external-ui-url",
+        "external-doh-server", "secret", "interface-name", "routing-mark",
+        // 子系统配置块
+        "dns", "hosts", "tun", "sniffer", "profile", "ntp", "experiment",
+        // Geo 数据
+        "geodata-mode", "geodata-loader", "geo-auto-update", "geo-update-interval", "geox-url",
     ]
 
     // MARK: - 归一化
@@ -169,22 +184,108 @@ public enum SubscriptionSniff {
             guard !stripped.isEmpty, !stripped.hasPrefix("#") else { continue }
 
             if stripped.hasPrefix("{") {
-                // 流式根对象 `{proxies: [...]}` 也是合法 Clash YAML。
-                if stripped.contains("proxies") || stripped.contains("proxy-groups")
-                    || stripped.contains("proxy-providers") || stripped.contains("rules") {
-                    return true
-                }
+                // 流式根对象 `{proxies: [...]}` 或 `{"proxies": [...]}` 也是合法 Clash YAML。
+                for key in flowRootKeys(stripped) where topLevelKeys.contains(key) { return true }
                 continue
             }
-            // 缩进行是嵌套键，不是顶层键。
+            // 缩进行是嵌套键，不是顶层键（0 缩进序列项 `- name:` 也不是顶层键）。
             guard !line.hasPrefix(" "), !line.hasPrefix("\t") else { continue }
             guard !stripped.hasPrefix("-"), !stripped.hasPrefix("---") else { continue }
-            guard let colon = stripped.firstIndex(of: ":") else { continue }
-            let key = stripped[..<colon].trimmingCharacters(in: .whitespaces)
-            guard !key.isEmpty, !key.contains(" "), !key.contains("#") else { continue }
-            if topLevelKeys.contains(key) { return true }
+            if let key = mappingKey(in: stripped), topLevelKeys.contains(key) { return true }
         }
         return false
+    }
+
+    /// Extract an unquoted mapping key from a `key: value` line (supports quoted keys
+    /// like `"proxies":` / `'proxies':` and `key:value` without space — YAML flow-less
+    /// JSON-style block mappings). nil when the line has no top-level colon delimiter.
+    static func mappingKey(in line: String) -> String? {
+        let s = line.trimmingCharacters(in: .whitespaces)
+        if s.hasPrefix("\"") || s.hasPrefix("'") {
+            let q = s.first!
+            var i = s.index(after: s.startIndex)
+            var key = ""
+            while i < s.endIndex {
+                let ch = s[i]
+                if ch == "\\" && q == "\"" {
+                    let n = s.index(after: i)
+                    guard n < s.endIndex else { return nil }
+                    key.append(s[n]); i = s.index(after: n); continue
+                }
+                if ch == q {
+                    if q == "'" {
+                        let n = s.index(after: i)
+                        if n < s.endIndex && s[n] == "'" {
+                            key.append("'"); i = s.index(after: n); continue
+                        }
+                    }
+                    let rest = s[s.index(after: i)...].drop(while: { $0 == " " || $0 == "\t" })
+                    guard rest.first == ":" else { return nil }
+                    return key
+                }
+                key.append(ch)
+                i = s.index(after: i)
+            }
+            return nil
+        }
+        guard let colon = s.firstIndex(of: ":") else { return nil }
+        let key = String(s[..<colon]).trimmingCharacters(in: .whitespaces)
+        guard !key.isEmpty, !key.contains(" "), !key.contains("#") else { return nil }
+        return key
+    }
+
+    private static func flowRootKeys(_ s: String) -> [String] {
+        var keys: [String] = []
+        var current = ""
+        var quote: Character?
+        var escaped = false
+        var expectingKey = true
+        for ch in s {
+            if let q = quote {
+                if escaped { current.append(ch); escaped = false; continue }
+                if q == "\"" && ch == "\\" { escaped = true; continue }
+                if ch == q { quote = nil; continue }
+                current.append(ch)
+                continue
+            }
+            if ch == "\"" || ch == "'" {
+                quote = ch
+                if expectingKey { current = "" }
+                continue
+            }
+            if expectingKey {
+                if ch == "{" { current = ""; continue }
+                if ch == ":" {
+                    let k = current.trimmingCharacters(in: .whitespaces)
+                    if !k.isEmpty { keys.append(k) }
+                    current = ""
+                    expectingKey = false
+                } else {
+                    current.append(ch)
+                }
+            } else {
+                if ch == "," || ch == "}" { expectingKey = true; current = "" }
+            }
+        }
+        return keys
+    }
+
+    /// 判断一段「未被规则识别」的文本是否仍像 YAML 结构（而非纯散文或乱码）：
+    /// 若像，则交给内置 mihomo `-t` 做权威裁决，不再由行扫描一票否决。
+    public static func looksLikeStructuredYAML(_ raw: String) -> Bool {
+        let text = normalize(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !text.hasPrefix("<") else { return false }
+        if text.hasPrefix("{") || text.hasPrefix("[") { return true }
+        // 至少两行形如 `某键: 值` 或包含顶层块头 + 缩进行。
+        var kvLines = 0
+        var hasIndentedChild = false
+        for line in text.components(separatedBy: "\n").prefix(80) {
+            let t = line.trimmingCharacters(in: .whitespaces)
+            if t.isEmpty || t.hasPrefix("#") { continue }
+            if line.hasPrefix(" ") || line.hasPrefix("\t") { hasIndentedChild = true }
+            if mappingKey(in: line) != nil { kvLines += 1 }
+        }
+        return kvLines >= 2 || (kvLines >= 1 && hasIndentedChild)
     }
 
     /// 内容里是否含节点链接（等价于 `NodeSubscription.detect == .shareLinks`，但不抛）。

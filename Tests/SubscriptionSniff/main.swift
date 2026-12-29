@@ -104,5 +104,18 @@ expect(!masked.contains("EXAMPLE_SECRET"), "secret 值被抹掉")
 expect(!masked.contains(fakeToken), "长 base64 token 被抹掉")
 expect(masked.contains("vless://***") || masked.contains("***"), "保留了「这里有个链接」的形状")
 
+
+section("扩展顶层键与引号键识别（Verge 兼容）")
+expect(SubscriptionSniff.detect("\"proxies\":\n  - {name: a, type: ss, server: 1.1.1.1, port: 443}\n").kind == .mihomoYAML, "双引号顶层键 proxies 识别为配置")
+expect(SubscriptionSniff.detect("'proxy-groups': []\n").kind == .mihomoYAML, "单引号顶层键 proxy-groups 识别为配置")
+expect(SubscriptionSniff.detect("{\"proxies\": []}").kind == .mihomoYAML, "JSON 风格 flow 根映射识别")
+expect(SubscriptionSniff.detect("http-port: 7890\nmode: rule\n").kind == .mihomoYAML, "仅 http-port/mode 最小配置识别")
+expect(SubscriptionSniff.detect("external-ui: ui\nunified-delay: true\n").kind == .mihomoYAML, "external-ui / unified-delay 顶层键识别")
+expect(SubscriptionSniff.looksLikeStructuredYAML("custom-port: 1\n  child: 2\n  child2: 3\n"), "非白名单 YAML 结构判定为可供内核兜底预检")
+expect(!SubscriptionSniff.looksLikeStructuredYAML("您的账号已过期，请前往官网续费后重试"), "普通中文提示语不进入内核兜底预检")
+expect(!SubscriptionSniff.looksLikeStructuredYAML("<html><body>Login</body></html>"), "HTML 页面不进入内核兜底预检")
+
+
+
 print("\n\(failures == 0 ? "PASS" : "FAIL")：\(checks) 项断言，\(failures) 项失败")
 exit(failures == 0 ? 0 : 1)

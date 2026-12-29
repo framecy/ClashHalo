@@ -988,6 +988,26 @@ public enum KernelTrust {
         return entries.contains { normalizeSHA256($0.sha256) == normalized }
     }
 
+    /// Merge incoming official entries into existing ones without dropping
+    /// previously registered kernel hashes. `installDaemon` used to overwrite
+    /// the whole root-owned official manifest with only the bundled hash,
+    /// wiping every kernel version the user had downloaded and trusted — the
+    /// next boot after a Helper install/upgrade then rejected root start.
+    public static func mergedEntries(existing: [Entry], incoming: [Entry]) -> [Entry] {
+        var byHash: [String: Entry] = [:]
+        for entry in existing {
+            guard let hash = normalizeSHA256(entry.sha256) else { continue }
+            byHash[hash] = Entry(sha256: hash, version: entry.version,
+                                 source: entry.source, trustedAt: entry.trustedAt)
+        }
+        for entry in incoming {
+            guard let hash = normalizeSHA256(entry.sha256) else { continue }
+            byHash[hash] = Entry(sha256: hash, version: entry.version,
+                                 source: entry.source, trustedAt: entry.trustedAt)
+        }
+        return byHash.values.sorted { $0.sha256 < $1.sha256 }
+    }
+
     public static func rootRepoPath(for hash: String) -> String? {
         guard let normalized = normalizeSHA256(hash) else { return nil }
         return rootRepoDirectory + "/\(normalized)/mihomo"

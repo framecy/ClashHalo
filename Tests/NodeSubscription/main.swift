@@ -174,7 +174,34 @@ expect(YamlScalar.quoteIfNeeded("\"quoted\"") == "\"\\\"quoted\\\"\"", "首字�
 
 // MARK: - 汇总
 
-print("\n════════════════════════════════════════════════")
+section("SSR / AnyTLS / Socks5 协议转换")
+
+func b64urlNew(_ str: String) -> String {
+    Data(str.utf8).base64EncodedString()
+        .replacingOccurrences(of: "+", with: "-")
+        .replacingOccurrences(of: "/", with: "_")
+        .replacingOccurrences(of: "=", with: "")
+}
+
+let ssrMain = "hk.example.com:8443:auth_sha1_v4:aes-256-cfb:tls1.2_ticket_auth:\(b64urlNew("pw@123"))"
+let ssrQuery = "remarks=\(b64urlNew("香港 SSR 01"))&protoparam=\(b64urlNew("paramX"))&obfsparam=\(b64urlNew("obfsY"))"
+let ssrRender = NodeSubscription.render("ssr://" + b64urlNew(ssrMain + "/?" + ssrQuery))
+expect(ssrRender.yaml != nil && ssrRender.skipped.isEmpty, "合法 SSR 链接可解析（跳过：\(ssrRender.skipped)）")
+let ssrYaml = ssrRender.yaml ?? ""
+expect(ssrYaml.contains("type: ssr") && ssrYaml.contains("protocol: auth_sha1_v4") && ssrYaml.contains("obfs: tls1.2_ticket_auth"), "SSR 协议/obfs 字段输出完整")
+expect(ssrYaml.contains("香港 SSR 01") && ssrYaml.contains("protocol-param: paramX") && ssrYaml.contains("obfs-param: obfsY"), "SSR 名称与协议/obfs 参数从 base64 query 还原")
+
+let anytlsRender = NodeSubscription.render("anytls://secretpass@any.example.com:8443?sni=sni.example.com&insecure=1#Any节点")
+expect(anytlsRender.yaml != nil && anytlsRender.skipped.isEmpty, "合法 AnyTLS 链接可解析（跳过：\(anytlsRender.skipped)）")
+let anyYaml = anytlsRender.yaml ?? ""
+expect(anyYaml.contains("type: anytls") && anyYaml.contains("sni: sni.example.com") && anyYaml.contains("skip-cert-verify: true"), "AnyTLS 字段映射正确")
+
+let socksRender = NodeSubscription.render("socks5://user:pass@127.0.0.2:1080#本地SOCKS")
+expect(socksRender.yaml != nil && (socksRender.yaml ?? "").contains("type: socks5") && (socksRender.yaml ?? "").contains("username: user"), "SOCKS5 链接转换正确")
+
+let noisy = NodeSubscription.render("\(vlessLine)\n# 注释行\nhttps://portal.example.com\n您的订阅已到期")
+expect(noisy.skipped.count == 1 && noisy.skipped.first?.contains("您的订阅已到期") == true, "注释与官网链接静默跳过，公告文字如实报告（实得 \(noisy.skipped)）")
+
 if failures == 0 {
     print("NodeSubscription: PASS \(checks) 断言")
     exit(0)

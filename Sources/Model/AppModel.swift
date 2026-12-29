@@ -1116,7 +1116,17 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
             // it so the kernel start does not queue behind it.
             let residualCleanup = Task { @MainActor in
                 guard !alive else { return }
-                _ = await engine.setSystemProxy(enabled: false, port: proxyPort)
+                // Only clear a leftover loopback system proxy when its target port is
+                // free or owned by ClashHalo's own kernel. If Clash Verge Rev (or another
+                // proxy app) is actively listening on 7890 and owning the system proxy,
+                // never switch it off.
+                let canClear = await EngineControl.portIsFreeOrOwnedByManagedKernel(
+                    proxyPort, kernelPath: NSHomeDirectory() + "/Library/Application Support/ClashHalo/bin/mihomo")
+                if canClear {
+                    _ = await engine.setSystemProxy(enabled: false, port: proxyPort)
+                } else {
+                    logKernel("mixed-port \(proxyPort) 由其他应用监听，保留现有系统代理设置不做清理")
+                }
                 await restoreTunnelDNS()
                 syncSystemProxyState()
                 mark("residual cleanup")
@@ -1179,9 +1189,18 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
                 // 有 2 s 缓存，这里几乎零成本。
                 engine.isRoot = await XPCManager.shared.verifyConnectivity()
                 await engine.ensureRunningAsync(preferRoot: engine.isRoot)
-                mark("kernel spawned(root=\(engine.isRoot))")
-                _ = await waitForKernelReady(maxAttempts: 8)
-                mark("kernel ready")
+                mark("kernel spawned(root=\(engine.runningAsRoot), helper=\(engine.isRoot))")
+                let bootReady = await waitForKernelReady(maxAttempts: 8)
+                mark("kernel ready(reachable=\(bootReady))")
+                if !bootReady {
+                    let verdict = await engine.validateConfig()
+                    if let cfgErr = verdict.message, !verdict.isEnvironmentFailure {
+                        logKernel("配置校验未通过，内核无法启动：\(cfgErr)")
+                        showToast("内核启动失败：配置无效（\(cfgErr.prefix(60))）", kind: .error)
+                    } else {
+                        logKernel("内核启动后控制面未应答（若与其它代理客户端同机运行，请查看上方端口占用提示或 mihomo-user.log）")
+                    }
+                }
             }
             await reconnect()
             mark("reconnect")
@@ -1301,12 +1320,47 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
         let wasReachable = self.reachable
         await api.probe()
         if !api.reachable {
-            // P1-2：原先只在“刚才还活着”（`wasReachable`）时才补探一次。冷启动 /
-            // 合盖唤醒后网络栈还在抖，第一次探测落空就判死会级联到 unreachable
-            // teardown（tunOn 被关、DNS 被还原、系统代理被关）。改成任何一次失败
-            // 都补一次 300 ms 后的确认，代价只有在“真死”时多一次 300 ms。
-            try? await Task.sleep(nanoseconds: 300_000_000)
-            await api.probe()
+            // Disk `external-controller` may differ from the port the running
+            // kernel is actually bound to (hot reload does not rebind REST).
+            // Before declaring the kernel dead, try the last endpoint that
+            // answered us with HTTP 200 and, if it works, pin disk back to it.
+            if let confirmed = api.confirmedEndpoint, let colon = confirmed.lastIndex(of: ":"),
+               let confirmedPort = Int(confirmed[confirmed.index(after: colon)...]) {
+                let diskHost = api.host, diskPort = api.port, diskSecret = api.secret
+                let liveHost = String(confirmed[..<colon])
+                api.host = liveHost
+                api.port = confirmedPort
+                api.secret = api.confirmedSecret ?? diskSecret
+                await api.probe(timeout: 0.8)
+                if api.reachable {
+                    logKernel("控制器端点已对齐运行中内核（\(confirmed)，磁盘配置曾指向 \(diskHost):\(diskPort)）")
+                    engine.setTopLevelScalars(
+                        ["external-controller": "127.0.0.1:\(confirmedPort)", "secret": api.secret],
+                        writer: "reconnect.alignConfirmed")
+                } else {
+                    api.host = diskHost; api.port = diskPort; api.secret = diskSecret
+                }
+            }
+            if !api.reachable {
+                // P1-2：原先只在“刚才还活着”（`wasReachable`）时才补探一次。冷启动 /
+                // 合盖唤醒后网络栈还在抖，第一次探测落空就判死会级联到 unreachable
+                // teardown（tunOn 被关、DNS 被还原、系统代理被关）。改成任何一次失败
+                // 都补一次 300 ms 后的确认，代价只有在“真死”时多一次 300 ms。
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                await api.probe()
+            }
+        }
+        // Ownership check on adoption (unreachable → reachable): never adopt another
+        // proxy client's kernel just because its unauthenticated controller answered
+        // `/version`. Only checked on the transition so steady-state costs zero forks.
+        if api.reachable && !wasReachable {
+            let endpointOwned = await EngineControl.portOwnedByManagedKernel(
+                api.port, kernelPath: NSHomeDirectory() + "/Library/Application Support/ClashHalo/bin/mihomo")
+            if !endpointOwned {
+                logKernel("⚠️ 拒绝接入端口 \(api.port) 上的控制器：监听进程不属于 ClashHalo 管理的内核（可能是其他代理客户端）")
+                api.reachable = false
+                api.lastProbeErrorOverride = "端口 \(api.port) 由非本应用内核进程监听（端口冲突）"
+            }
         }
         // LIFE-9 同款等值短路（审查 2026-11-17）：不可达期间 reconnect 每 3 s
         // 跑一次，等值写 false→false 也会触发 objectWillChange，白刷整棵视图树。

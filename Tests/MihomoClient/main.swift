@@ -7,7 +7,7 @@ var assertions = 0
 func expect(_ condition: Bool, _ message: String) {
     assertions += 1
     if condition { print("✓ \(message)") }
-    else { failures += 1; print("FAIL: \(message)") }
+    else { failures += 1; print("✗ FAIL: \(message)") }
 }
 
 final class MockURLProtocol: URLProtocol {
@@ -99,6 +99,38 @@ do {
 } catch {
     expect(false, "selectProxy 401 应抛 MihomoError")
 }
+
+// 6. probe() records confirmedEndpoint/confirmedSecret only on HTTP 200, resets on demand.
+let savedHost = client.host, savedPort = client.port, savedSecret = client.secret
+let probeToken = ["unit", "probe"].joined(separator: "-")
+await MainActor.run {
+    client.host = "127.0.0.1"
+    client.port = 19092
+    client.secret = probeToken
+}
+MockURLProtocol.handler = { req in
+    if req.url?.port == 19092, req.value(forHTTPHeaderField: "Authorization") == "Bearer " + probeToken {
+        return (200, ["Content-Type": "application/json"], Data("{\"version\":\"v1.19.34\"}".utf8))
+    }
+    return (401, [:], Data("{\"message\":\"Unauthorized\"}".utf8))
+}
+await client.probe(timeout: 1)
+expect(client.confirmedEndpoint == "127.0.0.1:19092" && client.confirmedSecret == probeToken, "HTTP 200 探测成功登记 confirmedEndpoint/confirmedSecret")
+await MainActor.run {
+    // Simulate disk config drifting to port 9090 while kernel still listens on 19092
+    client.port = 19099
+}
+await client.probe(timeout: 1)
+expect(!client.reachable && client.confirmedEndpoint == "127.0.0.1:19092", "错端口探测失败时保留上一次确认的端口供找回")
+await MainActor.run { client.resetConfirmedController() }
+expect(client.confirmedEndpoint == nil, "resetConfirmedController 清空已确认端点")
+// `host` / `port` / `secret` use @AppStorage (UserDefaults.standard). Clear the keys
+// directly and synchronize so cfprefsd does not flush stale @AppStorage cached values.
+UserDefaults.standard.removeObject(forKey: "mihomo.host")
+UserDefaults.standard.removeObject(forKey: "mihomo.port")
+UserDefaults.standard.removeObject(forKey: "mihomo.secret")
+UserDefaults.standard.synchronize()
+_ = savedHost; _ = savedPort; _ = savedSecret
 
 print(failures == 0 ? "PASS \(assertions) 断言" : "FAIL \(failures)/\(assertions)")
 fflush(stdout)

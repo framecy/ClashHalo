@@ -422,31 +422,39 @@ public class XPCManager {
     /// `kernel-manifest.json`; when absent (plain Debug builds), derive the same
     /// entry from the bundled binary so Helper can still verify root starts.
     private static func officialKernelManifestJSON() -> String? {
+        var entries: [KernelTrust.Entry] = []
         if let url = Bundle.main.url(forResource: "kernel-manifest", withExtension: "json"),
            let data = try? Data(contentsOf: url),
-           let entries = try? JSONDecoder().decode([KernelTrust.Entry].self, from: data),
-           !entries.isEmpty,
-           let encoded = try? JSONEncoder().encode(entries),
-           let text = String(data: encoded, encoding: .utf8) {
-            return text
-        }
-        let bundled = Bundle.main.bundlePath + "/Contents/MacOS/mihomo"
-        guard let hash = KernelTrust.sha256(ofFileAt: bundled) else { return nil }
-        var version = ""
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: bundled)
-        p.arguments = ["-v"]
-        let pipe = Pipe()
-        p.standardOutput = pipe; p.standardError = pipe
-        if (try? p.run()) != nil {
-            p.waitUntilExit()
-            let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-            if let r = out.range(of: "v?[0-9]+\\.[0-9]+\\.[0-9]+", options: .regularExpression) {
-                version = String(out[r])
+           let decoded = try? JSONDecoder().decode([KernelTrust.Entry].self, from: data),
+           !decoded.isEmpty {
+            entries = decoded
+        } else {
+            let bundled = Bundle.main.bundlePath + "/Contents/MacOS/mihomo"
+            if let hash = KernelTrust.sha256(ofFileAt: bundled) {
+                var version = ""
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: bundled)
+                p.arguments = ["-v"]
+                let pipe = Pipe()
+                p.standardOutput = pipe; p.standardError = pipe
+                if (try? p.run()) != nil {
+                    p.waitUntilExit()
+                    let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                    if let r = out.range(of: "v?[0-9]+\\.[0-9]+\\.[0-9]+", options: .regularExpression) {
+                        version = String(out[r])
+                    }
+                }
+                entries = [KernelTrust.Entry(sha256: hash, version: version, source: "bundled", trustedAt: nil)]
             }
         }
-        let entry = KernelTrust.Entry(sha256: hash, version: version, source: "bundled", trustedAt: nil)
-        guard let encoded = try? JSONEncoder().encode([entry]),
+        // Merge with the existing root-owned official manifest so re-installing
+        // or upgrading the Helper never forgets previously trusted kernels.
+        let merged = KernelTrust.mergedEntries(
+            existing: KernelTrust.readEntries(at: KernelTrust.officialManifestPath),
+            incoming: entries
+        )
+        guard !merged.isEmpty,
+              let encoded = try? JSONEncoder().encode(merged),
               let text = String(data: encoded, encoding: .utf8) else { return nil }
         return text
     }

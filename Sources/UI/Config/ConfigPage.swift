@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 // MARK: - Config (dual-mode editor: YAML source + structured form)
 
@@ -343,527 +344,11 @@ struct ConfigOverlayCard: View {
     }
 }
 
-// MARK: - Import / edit sheets
-
-// MARK: - Two-stage import sheets (Phase 1: import isolation)
+// MARK: - Profile YAML editor sheet (existing profile edit)
 //
-// Both sheets share the same lifecycle: `.pick` → `.preview`. The preview
-// stage is reached **without touching the kernel**: the YAML is downloaded
-// (remote) or read from disk (local), then a lightweight row-scan summary
-// is shown. The user then chooses:
-//   - 放弃 / 取消        : in-memory draft is dropped, nothing on disk
-//   - 添加到配置列表      : profile lands on disk as `isApplied = false` (a
-//                          draft, visible in the card list with a 「待应用」
-//                          badge until the user taps it)
-//   - 导入并应用          : draft lands on disk and is immediately pushed to
-//                          the running kernel via `selectForApply`
-
-struct ImportRemoteSheet: View {
-    @EnvironmentObject var M: AppModel
-    @Environment(\.dismiss) var dismiss
-    @State private var name = ""
-    @State private var url = ""
-    @State private var busy = false
-    /// UI-11：nil = 无错误。错误行固定占位（Text(err ?? " ")），出现/消失
-    /// 不改变表单高度、不挤动底部按钮（design.md §6.4）。
-    @State private var err: String? = nil
-    @State private var stage: Stage = .pick
-    @State private var previewContent = ""
-    @State private var preview = YAMLPreview()
-    /// 非 nil = 这次下载的内容是 base64 分享链接订阅，已自动转成配置。
-    /// 订阅源给「N 个节点」而预览是别的数字时，这行是唯一的解释。
-    @State private var conversionNote: String? = nil
-    /// 识别结论（「Clash 配置」/「base64 节点链接列表」/「网页」）。预览页第一行，
-    /// 让用户一眼知道拿到的是什么——旧实现只回一句「不是 YAML」。
-    @State private var headline: String? = nil
-    /// 非 nil = 识别失败或内核预检失败：禁止「导入并应用」，但保留「添加到配置列表」
-    /// （写进列表后用户仍可手动修，不被半坏的内容写进运行配置）。
-    @State private var diagnosis: ImportDiagnostics.Diagnosis? = nil
-    @State private var showDiagnosis = false
-    /// 预检结论（通过 / 跳过及其原因）。失败时 diagnosis 承担原因。
-    @State private var preflightNote: String? = nil
-    enum Stage { case pick, preview }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: DS.Spacing.l) {
-            if stage == .pick {
-                Text("导入远程配置或订阅").font(.dsCardLabel)
-                TextField("名称", text: $name).inputStyle()
-                    .onSubmit { Task { await fetchPreview() } }
-                TextField("https://…/clash 或订阅链接", text: $url).inputStyle().font(.dsMono)
-                    .onSubmit { Task { await fetchPreview() } }
-                messageRow
-                HStack {
-                    Button("取消") { dismiss() }.dsButton()
-                    Spacer()
-                    Button { Task { await fetchPreview() } } label: {
-                        if busy { ProgressView().controlSize(.small) } else { Text("下载预览") }
-                    }
-                    .dsButton(.prominent).disabled(url.isEmpty || busy)
-                    .keyboardShortcut(.defaultAction)
-                }
-
-            } else {
-                Text("导入预览").font(.dsCardLabel)
-                if let headline {
-                    Label(headline, systemImage: "doc.text.magnifyingglass")
-                        .font(.dsBody).foregroundColor(.secondary)
-                }
-                previewSummary
-                if let preflightNote {
-                    Label(preflightNote, systemImage: "checkmark.shield")
-                        .font(.dsBody).foregroundColor(.secondary)
-                }
-                messageRow
-                HStack {
-                    Button("放弃") { stage = .pick }.dsButton()
-                    Spacer()
-                    Button("添加到配置列表") { Task { await saveOnly() } }.dsButton()
-                        .disabled(name.isEmpty || busy)
-                    Button("导入并应用") { Task { await saveAndApply() } }
-                        .dsButton(.prominent)
-                        .disabled(name.isEmpty || busy || diagnosis != nil)
-                        .keyboardShortcut(.defaultAction)
-                }
-
-            }
-        }
-        .padding(DS.Spacing.xl).frame(minWidth: 440, idealWidth: 480, maxWidth: 600)
-        .sheet(isPresented: $showDiagnosis) {
-            if let diagnosis { ImportDiagnosisSheet(diagnosis: diagnosis) }
-        }
-    }
-
-    /// 错误行 + 「查看详情」。固定占位，出现/消失不挤动按钮（design.md §6.4）。
-    private var messageRow: some View {
-        HStack(alignment: .firstTextBaseline, spacing: DS.Spacing.s) {
-            Text(err ?? " ")
-                .font(.dsBody)
-                .foregroundColor(err == nil ? .clear : DS.Palette.errorText)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-            if diagnosis != nil {
-                Button("查看详情") { showDiagnosis = true }
-                    .dsButton(.plain)
-            }
-        }
-    }
-
-    private var previewSummary: some View {
-        VStack(alignment: .leading, spacing: DS.Spacing.s) {
-            Text("检测到 \(preview.nodeCount) 个节点、\(preview.groupCount) 个分组、\(preview.ruleCount) 条规则")
-                .font(.dsBody).foregroundColor(.secondary)
-            Text("文件大小：\(preview.bytes) 字节")
-                .font(.dsBody).foregroundColor(.secondary)
-            if preview.hasProxyProviders {
-                Label("包含 proxy-providers，将在线拉取节点", systemImage: "icloud.and.arrow.down")
-                    .font(.dsBody).foregroundColor(.secondary)
-            }
-            if let conversionNote {
-                Label(conversionNote, systemImage: "arrow.triangle.2.circlepath")
-                    .font(.dsBody).foregroundColor(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
-
-    /// 下载 → 识别 → 预检 → 进预览。
-    ///
-    /// 旧实现用 `URLSession.shared`（继承系统代理，换内核的 30 s 窗口里必然失败）
-    /// + `String(data:encoding:.utf8)`（非 UTF-8 直接变空串→「下载失败」）
-    /// + `contains(":")`（base64 没有冒号，于是所有 .txt 订阅被判成非 YAML）。
-    private func fetchPreview() async {
-        busy = true; err = nil; diagnosis = nil; headline = nil; preflightNote = nil
-        guard URL(string: url) != nil else { err = "链接无效"; busy = false; return }
-        let payload: RawPayload
-        switch await M.store.fetchPayload(url) {
-        case .success(let value):
-            payload = value
-        case .failure(let failure):
-            let d = ImportDiagnostics.fetchFailure(failure)
-            err = d.headline
-            diagnosis = d
-            busy = false
-            return
-        }
-        await apply(payload.text, suggestedName: URL(string: url)?.host)
-        busy = false
-    }
-
-    /// 把已拿到的原文变成预览（两个导入入口共用这里的判定与预检）。
-    private func apply(_ text: String, suggestedName: String?) async {
-        let built = ImportPreviewBuilder.build(text: text, store: M.store)
-        headline = built.headline
-        if let failure = built.failure {
-            err = failure.headline
-            diagnosis = failure
-            return
-        }
-        previewContent = built.content
-        preview = built.preview
-        conversionNote = built.note
-        if name.isEmpty, let suggestedName { name = suggestedName }
-        switch await ImportPreflight.run(content: built.content, engine: M.engine) {
-        case .passed:
-            preflightNote = "内核预检通过"
-        case .skipped(let reason):
-            preflightNote = "已跳过内核预检（\(reason)）"
-        case .failed(let d):
-            preflightNote = nil
-            err = d.headline
-            diagnosis = d
-        }
-        stage = .preview
-    }
-
-    private func saveOnly() async {
-        guard !previewContent.isEmpty else {
-            err = "内容没有被识别成可用配置，无法保存"
-            return
-        }
-        let nameToUse = name.isEmpty ? (URL(string: url)?.host ?? "远程配置") : name
-        let saved: String?
-        if url.lowercased().hasPrefix("http://") || url.lowercased().hasPrefix("https://") {
-            saved = M.store.importRemoteDraft(name: nameToUse, url: url, content: previewContent)
-        } else {
-            saved = M.store.importLocalDraft(name: nameToUse, content: previewContent)
-        }
-        guard saved != nil else {
-            err = "写入配置文件失败（检查磁盘空间与权限）"
-            return
-        }
-        dismiss()
-    }
-
-    private func saveAndApply() async {
-        guard !previewContent.isEmpty, diagnosis == nil else { dismiss(); return }
-        let nameToUse = name.isEmpty ? (URL(string: url)?.host ?? "远程配置") : name
-        let saved: String?
-        if url.lowercased().hasPrefix("http://") || url.lowercased().hasPrefix("https://") {
-            saved = M.store.importRemoteDraft(name: nameToUse, url: url, content: previewContent)
-        } else {
-            saved = M.store.importLocalDraft(name: nameToUse, content: previewContent)
-        }
-        guard let id = saved else {
-            err = "写入配置文件失败（检查磁盘空间与权限）"
-            return
-        }
-        M.selectForApply(id)
-        dismiss()
-    }
-}
-
-struct AddLocalSheet: View {
-    @EnvironmentObject var M: AppModel
-    @Environment(\.dismiss) var dismiss
-    @State private var name = ""
-    @State private var stage: Stage = .pick
-    @State private var draftContent = ""
-    @State private var preview = YAMLPreview()
-    /// 非 nil = 选中的文件是 base64 分享链接订阅（.txt），已转成配置。
-    @State private var conversionNote: String? = nil
-    @State private var headline: String? = nil
-    @State private var busy = false
-    @State private var err: String? = nil
-    @State private var diagnosis: ImportDiagnostics.Diagnosis? = nil
-    @State private var showDiagnosis = false
-    @State private var preflightNote: String? = nil
-    enum Stage { case pick, preview }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: DS.Spacing.l) {
-            if stage == .pick {
-                Text("添加本地配置").font(.dsCardLabel)
-                TextField("名称", text: $name).inputStyle()
-                messageRow
-                HStack {
-                    Button("从文件导入…") { pickFile() }.dsButton()
-                    Spacer()
-                    Button("取消") { dismiss() }.dsButton()
-                }
-
-            } else {
-                Text("导入预览").font(.dsCardLabel)
-                if let headline {
-                    Label(headline, systemImage: "doc.text.magnifyingglass")
-                        .font(.dsBody).foregroundColor(.secondary)
-                }
-                Text("检测到 \(preview.nodeCount) 个节点、\(preview.groupCount) 个分组、\(preview.ruleCount) 条规则")
-                    .font(.dsBody).foregroundColor(.secondary)
-                Text("文件大小：\(preview.bytes) 字节")
-                    .font(.dsBody).foregroundColor(.secondary)
-                if preview.hasProxyProviders {
-                    Label("包含 proxy-providers，将在线拉取节点", systemImage: "icloud.and.arrow.down")
-                        .font(.dsBody).foregroundColor(.secondary)
-                }
-                if let conversionNote {
-                    Label(conversionNote, systemImage: "arrow.triangle.2.circlepath")
-                        .font(.dsBody).foregroundColor(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if let preflightNote {
-                    Label(preflightNote, systemImage: "checkmark.shield")
-                        .font(.dsBody).foregroundColor(.secondary)
-                }
-                messageRow
-                HStack {
-                    Button("放弃") { stage = .pick }.dsButton()
-                    Spacer()
-                    Button("添加到配置列表") { Task { await saveDraft(apply: false) } }.dsButton()
-                        .disabled(name.isEmpty || busy)
-                    Button("导入并应用") { Task { await saveDraft(apply: true) } }
-                        .dsButton(.prominent)
-                        .disabled(name.isEmpty || busy || diagnosis != nil)
-                        .keyboardShortcut(.defaultAction)
-                }
-
-            }
-        }
-        .padding(DS.Spacing.xl).frame(minWidth: 440, idealWidth: 480, maxWidth: 600)
-        .sheet(isPresented: $showDiagnosis) {
-            if let diagnosis { ImportDiagnosisSheet(diagnosis: diagnosis) }
-        }
-    }
-
-    private var messageRow: some View {
-        HStack(alignment: .firstTextBaseline, spacing: DS.Spacing.s) {
-            Text(err ?? " ")
-                .font(.dsBody)
-                .foregroundColor(err == nil ? .clear : DS.Palette.errorText)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-            if diagnosis != nil {
-                Button("查看详情") { showDiagnosis = true }
-                    .dsButton(.plain)
-            }
-        }
-    }
-
-    private func pickFile() {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.yaml, .plainText]
-        panel.allowsMultipleSelection = false
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        Task { await load(url) }
-    }
-
-    /// 读取本地文件 → 识别 → 预检。
-    ///
-    /// 旧实现只 `String(contentsOf:encoding:.utf8)`：GBK / UTF-16 导出的配置
-    /// 直接抛错或读成乱码；base64 的 `.txt` 又因为不转换而显示 0 个节点。
-    private func load(_ url: URL) async {
-        busy = true; err = nil; diagnosis = nil; headline = nil; preflightNote = nil
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        let text: String
-        switch SubscriptionFetch.readLocal(url) {
-        case .success(let payload):
-            text = payload.text
-        case .failure(let failure):
-            let d = ImportDiagnostics.fetchFailure(failure)
-            err = d.headline
-            diagnosis = d
-            busy = false
-            return
-        }
-        let built = ImportPreviewBuilder.build(text: text, store: M.store)
-        headline = built.headline
-        if let failure = built.failure {
-            err = failure.headline
-            diagnosis = failure
-            busy = false
-            return
-        }
-        draftContent = built.content
-        preview = built.preview
-        conversionNote = built.note
-        if name.isEmpty { name = url.deletingPathExtension().lastPathComponent }
-        switch await ImportPreflight.run(content: built.content, engine: M.engine) {
-        case .passed:
-            preflightNote = "内核预检通过"
-        case .skipped(let reason):
-            preflightNote = "已跳过内核预检（\(reason)）"
-        case .failed(let d):
-            preflightNote = nil
-            err = d.headline
-            diagnosis = d
-        }
-        stage = .preview
-        busy = false
-    }
-
-    private func saveDraft(apply: Bool) async {
-        guard diagnosis == nil else { dismiss(); return }
-        guard !draftContent.isEmpty else {
-            err = "内容没有被识别成可用配置，无法保存"
-            return
-        }
-        guard let id = M.store.importLocalDraft(name: name.isEmpty ? "未命名配置" : name,
-                                               content: draftContent) else {
-            err = "写入配置文件失败（检查磁盘空间与权限）"
-            return
-        }
-        if apply { M.selectForApply(id) }
-        dismiss()
-    }
-}
-
-// MARK: - 导入预览 / 预检 / 诊断（两个导入弹窗共用一套口径）
-
-/// 原始文本 → 可写盘内容 + 预览 + 识别结论 + 失败诊断。
-struct ImportPreview {
-    var content = ""
-    var preview = YAMLPreview()
-    var headline = ""
-    var note: String?
-    var failure: ImportDiagnostics.Diagnosis?
-}
-
-/// 导入预览的唯一构建入口（远程 / 本地两个弹窗共用）。
-///
-/// 旧实现有三套判据：ConfigPage 用 `contains(":")`、ConfigStore 用 6 个顶层键、
-/// NodeSubscription 又自带一份——同一条订阅在两条入口命运不同。现在统一走
-/// `SubscriptionSniff` + `ConfigStore.normalizedForProfile`。
-@MainActor
-enum ImportPreviewBuilder {
-    static func build(text: String, store: ConfigStore) -> ImportPreview {
-        let sniff = SubscriptionSniff.detect(text)
-        var result = ImportPreview()
-        result.headline = headline(for: sniff)
-        switch sniff.kind {
-        case .mihomoYAML:
-            let yaml = SubscriptionSniff.normalize(text)
-            result.content = yaml
-            result.preview = store.previewOfContent(yaml)
-        case .shareLinks:
-            let normalized = ConfigStore.normalizedForProfile(text)
-            guard normalized.converted, !normalized.yaml.isEmpty else {
-                result.failure = ImportDiagnostics.message(for: sniff)
-                return result
-            }
-            result.content = normalized.yaml
-            result.preview = store.previewOfContent(normalized.yaml)
-            result.note = normalized.skipped.isEmpty
-                ? "已从节点链接列表转换为 mihomo 配置"
-                : "已转换；\(normalized.skipped.count) 条被跳过：\(normalized.skipped.joined(separator: "；"))"
-        case .empty, .htmlPage, .singboxJSON, .surgeLike, .unknownText:
-            result.failure = ImportDiagnostics.message(for: sniff)
-        }
-        return result
-    }
-
-    static func headline(for sniff: SubscriptionSniff.Result) -> String {
-        switch sniff.kind {
-        case .mihomoYAML: return "Clash 配置"
-        case .shareLinks: return sniff.isBase64 ? "base64 节点链接列表" : "节点链接列表"
-        case .singboxJSON: return "sing-box 配置（JSON）"
-        case .surgeLike: return "Surge / Quantumult X 格式"
-        case .htmlPage: return "网页（HTML）"
-        case .unknownText: return "无法识别的文本"
-        case .empty: return "空内容"
-        }
-    }
-}
-
-/// 写盘/应用前的内核预检：复用 `EngineControl.validateConfig(candidate:)` 的
-/// `-t` 调用（约 1 s），不另起一套进程管理。
-@MainActor
-enum ImportPreflight {
-    enum Verdict: Equatable {
-        case passed
-        case skipped(String)
-        case failed(ImportDiagnostics.Diagnosis)
-    }
-
-    static func run(content: String, engine: EngineControl) async -> Verdict {
-        switch await engine.validateConfig(candidate: content) {
-        case .valid:
-            return .passed
-        case .unavailable(let message):
-            return .skipped(message)
-        case .invalid(let message):
-            return .failed(ImportDiagnostics.translateKernel(message) { line in
-                ImportDiagnostics.excerpt(line: line, in: content)
-            })
-        }
-    }
-}
-
-/// 诊断详情：内核原文 + 中文结论 + 出错行 + 建议，可整段复制给支持/机场。
-struct ImportDiagnosisSheet: View {
-    let diagnosis: ImportDiagnostics.Diagnosis
-    @Environment(\.dismiss) var dismiss
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: DS.Spacing.m) {
-            Text(diagnosis.title).font(.dsCardLabel)
-            if !diagnosis.summary.isEmpty {
-                Text(diagnosis.summary)
-                    .font(.dsBody)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if let line = diagnosis.lineNumber, let excerpt = diagnosis.lineExcerpt {
-                VStack(alignment: .leading, spacing: DS.Spacing.xs) {
-                    Text("出问题的行（第 \(line) 行）").font(.dsBody).foregroundColor(.secondary)
-                    Text(excerpt)
-                        .font(.dsMono)
-                        .textSelection(.enabled)
-                        .padding(DS.Spacing.s)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(DS.Palette.insetBg, in: RoundedRectangle(cornerRadius: DS.Radius.control))
-                        .overlay(RoundedRectangle(cornerRadius: DS.Radius.control).stroke(DS.Palette.border))
-                }
-            }
-            if let detail = diagnosis.detail, !detail.isEmpty {
-                Text(detail)
-                    .font(.dsBody)
-                    .foregroundColor(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if !diagnosis.suggestion.isEmpty {
-                Label(diagnosis.suggestion, systemImage: "lightbulb")
-                    .font(.dsBody)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if let raw = diagnosis.rawMessage, !raw.isEmpty {
-                ScrollView {
-                    Text(raw)
-                        .font(.dsMono)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .frame(maxHeight: 120)
-                .padding(DS.Spacing.s)
-                .background(DS.Palette.insetBg, in: RoundedRectangle(cornerRadius: DS.Radius.control))
-                        .overlay(RoundedRectangle(cornerRadius: DS.Radius.control).stroke(DS.Palette.border))
-            }
-            HStack {
-                Button("复制诊断") {
-                    let text = Self.copyText(for: diagnosis)
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(text, forType: .string)
-                }.dsButton()
-                Spacer()
-                Button("关闭") { dismiss() }.dsButton(.prominent)
-                    .keyboardShortcut(.defaultAction)
-            }
-        }
-        .padding(DS.Spacing.xl)
-        .frame(minWidth: 460, idealWidth: 560, maxWidth: 720)
-    }
-
-    private static func copyText(for diagnosis: ImportDiagnostics.Diagnosis) -> String {
-        var rows: [String] = [diagnosis.title]
-        if !diagnosis.summary.isEmpty { rows.append(diagnosis.summary) }
-        if let line = diagnosis.lineNumber {
-            rows.append("第 \(line) 行：\(diagnosis.lineExcerpt ?? "")")
-        }
-        if let detail = diagnosis.detail, !detail.isEmpty { rows.append(detail) }
-        if !diagnosis.suggestion.isEmpty { rows.append("建议：\(diagnosis.suggestion)") }
-        if let raw = diagnosis.rawMessage, !raw.isEmpty { rows.append("内核原文：\(raw)") }
-        return rows.joined(separator: "\n")
-    }
-}
+// 导入弹窗（ImportRemoteSheet / AddLocalSheet / YamlImportSheet / ImportDiagnosisSheet）
+// 与 YAML 编辑器组件（YAMLEditor）分别位于同目录 `YamlImportSheet.swift` 与
+// `YamlEditorView.swift`，避免本文件巨型表达式导致类型检查超时。
 
 struct ProfileEditSheet: View {
     @EnvironmentObject var M: AppModel
@@ -877,6 +362,13 @@ struct ProfileEditSheet: View {
             HStack {
                 Text("编辑配置").font(.dsCardLabel)
                 Spacer()
+                Button("格式化") {
+                    text = YamlTextTools.format(text).text
+                    saveError = nil
+                }
+                .dsButton().disabled(text.isEmpty)
+                Button("导出 YAML…") { exportProfile() }
+                    .dsButton().disabled(text.isEmpty)
                 Button("取消") { dismiss() }.dsButton()
                 Button("保存并应用") { saveAndApply() }
                     .dsButton(.prominent)
@@ -895,105 +387,42 @@ struct ProfileEditSheet: View {
             Divider().overlay(DS.Palette.separator)
             // 输入过程中只清除错误，不新报错（§6.4）。
             YAMLEditor(text: $text, onChange: { saveError = nil })
+                .padding(DS.Spacing.s)
+                .background(DS.Palette.controlBg)
         }
         .frame(minWidth: 680, idealWidth: 720, maxWidth: 900, minHeight: 560, idealHeight: 620, maxHeight: 800)
         .onAppear { text = M.store.content(profileID) }
     }
 
+    private func exportProfile() {
+        let profile = M.store.profiles.first(where: { $0.id == profileID })
+        let fileName = YamlTextTools.exportFileName(
+            name: profile?.name ?? "", content: text,
+            groupNames: ProviderUsage.groupNames(in: text))
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.yaml]
+        panel.canCreateDirectories = true
+        panel.nameFieldStringValue = fileName
+        panel.title = "导出 YAML 配置"
+        panel.directoryURL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+        guard panel.runModal() == .OK, let target = panel.url else { return }
+        do {
+            try text.write(to: target, atomically: true, encoding: .utf8)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: target.path)
+            M.showToast("已导出 \(target.lastPathComponent)", kind: .ok)
+        } catch {
+            saveError = "导出失败：\(error.localizedDescription)"
+        }
+    }
+
     private func saveAndApply() {
-        M.store.saveContent(profileID, text)
-        // UI-14：saveContent 目前吞掉写盘错误（配置域将把返回值改为 Bool，
-        // 届时直接消费返回值）。签名未变前先读回验证：磁盘内容不等于提交
-        // 内容 = 写入未生效，保留弹窗报错，绝不继续 apply 旧内容。
-        guard M.store.content(profileID) == text else {
+        let saved = M.store.saveContent(profileID, text)
+        guard saved, M.store.content(profileID) == text else {
             saveError = "保存失败：磁盘写入未生效，请检查磁盘空间与权限后重试"
             return
         }
         if M.store.activeID == profileID { M.activateProfile(profileID) }
         dismiss()
-    }
-}
-
-// MARK: - YAML syntax-highlighting editor (NSTextView)
-
-struct YAMLEditor: NSViewRepresentable {
-    @Binding var text: String
-    var onChange: () -> Void
-
-    func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSTextView.scrollableTextView()
-        guard let tv = scroll.documentView as? NSTextView else { return scroll }
-        tv.delegate = context.coordinator
-        tv.isRichText = false
-        tv.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
-        tv.isAutomaticQuoteSubstitutionEnabled = false
-        tv.isAutomaticDashSubstitutionEnabled = false
-        tv.allowsUndo = true
-        tv.backgroundColor = .textBackgroundColor
-        tv.textContainerInset = NSSize(width: 8, height: 8)
-        context.coordinator.textView = tv
-        tv.string = text
-        context.coordinator.highlight()
-        return scroll
-    }
-
-    func updateNSView(_ nsView: NSScrollView, context: Context) {
-        guard let tv = context.coordinator.textView else { return }
-        if tv.string != text {
-            tv.string = text
-            context.coordinator.highlight()
-        }
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
-
-    final class Coordinator: NSObject, NSTextViewDelegate {
-        let parent: YAMLEditor
-        weak var textView: NSTextView?
-        private var highlightTimer: Timer?
-        init(_ p: YAMLEditor) { parent = p }
-
-        func textDidChange(_ notification: Notification) {
-            guard let tv = textView else { return }
-            parent.text = tv.string
-            parent.onChange()
-            scheduleHighlight()
-        }
-
-        /// Debounce highlight: wait 150ms of idle after the last keystroke
-        /// before running the full regex pass. Prevents stutter on large files.
-        private func scheduleHighlight() {
-            highlightTimer?.invalidate()
-            highlightTimer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: false) { [weak self] _ in
-                self?.highlight()
-            }
-        }
-
-        // Lightweight line-based YAML highlighter.
-        // P3：颜色走 DS.Palette（Light/Dark 动态色），不再用 raw 系统色。
-        // NSColor(Color) 对 Color(nsColor:) 取回原动态 NSColor，主题切换仍自适应；
-        // 注释走系统语义灰（design.md §3.1 文本优先系统语义）。
-        func highlight() {
-            guard let tv = textView, let storage = tv.textStorage else { return }
-            let full = tv.string as NSString
-            let sel = tv.selectedRange()
-            storage.beginEditing()
-            storage.addAttribute(.foregroundColor, value: NSColor.textColor, range: NSRange(location: 0, length: full.length))
-            storage.addAttribute(.font, value: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular), range: NSRange(location: 0, length: full.length))
-            apply(#"#[^\n]*"#, .secondaryLabelColor, full, storage)                  // comments
-            apply(#"^\s*[-]?\s*[\w.\-]+(?=\s*:)"#, NSColor(DS.Palette.info), full, storage)      // keys
-            apply(#":\s*[\"'][^\"'\n]*[\"']"#, NSColor(DS.Palette.download), full, storage)      // quoted values
-            apply(#":\s*-?\d+(\.\d+)?\b"#, NSColor(DS.Palette.warn), full, storage)             // numbers
-            apply(#"\b(true|false|null)\b"#, NSColor(DS.Palette.accent), full, storage)         // literals
-            storage.endEditing()
-            tv.setSelectedRange(sel)
-        }
-        private func apply(_ pattern: String, _ color: NSColor, _ s: NSString, _ storage: NSTextStorage) {
-            guard let re = try? NSRegularExpression(pattern: pattern, options: [.anchorsMatchLines]) else { return }
-            re.enumerateMatches(in: s as String, range: NSRange(location: 0, length: s.length)) { m, _, _ in
-                if let r = m?.range { storage.addAttribute(.foregroundColor, value: color, range: r) }
-            }
-        }
     }
 }
 

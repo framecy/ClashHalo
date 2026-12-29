@@ -71,24 +71,23 @@ swiftc \
     -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker "$HELPER_PLIST"
 chmod 755 "$APP/Contents/MacOS/com.clashhalo.helper"
 
-# P0-3: ship the official kernel hash manifest with the app. XPCManager installs
-# this root-owned manifest alongside the Helper, and the Helper refuses any
-# binary whose SHA-256 is not present in it (or an explicit custom trust record).
-if [ -s "$PROJECT_DIR/Resources/Kernel/mihomo" ]; then
-    KERNEL_HASH=$(shasum -a 256 "$PROJECT_DIR/Resources/Kernel/mihomo" | awk '{print $1}')
-    KERNEL_VERSION=$("$PROJECT_DIR/Resources/Kernel/mihomo" -v 2>/dev/null | grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' | head -1)
-    mkdir -p "$APP/Contents/Resources"
-    printf '[{"sha256":"%s","version":"%s","source":"bundled"}]\n' \
-        "$KERNEL_HASH" "${KERNEL_VERSION:-unknown}" > "$APP/Contents/Resources/kernel-manifest.json"
-    echo "      Embedded kernel manifest: $KERNEL_VERSION $KERNEL_HASH"
-fi
-
 # Step 2: Code sign.
 # mihomo MUST NOT get hardened runtime (--options runtime): it blocks the
 # AF_SYSTEM sockets (utun creation) mihomo needs for TUN even as root.
 # Sign nested binaries first, then the bundle WITHOUT --deep — --deep would
 # re-sign mihomo with runtime and break TUN (see make.sh signing comments).
 echo "[2/4] Code signing..."
+# Embed the pinned repo kernel into Contents/MacOS/mihomo (xcodebuild alone does
+# not copy it; previously package.sh wrote a manifest for a binary that was never
+# inside the bundle).
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+rm -f "$APP/Contents/Resources/kernel-manifest.json"
+if [ -s "$PROJECT_DIR/Resources/Kernel/mihomo" ]; then
+    cp "$PROJECT_DIR/Resources/Kernel/mihomo" "$APP/Contents/MacOS/mihomo"
+    chmod 755 "$APP/Contents/MacOS/mihomo"
+else
+    echo "⚠️ WARN: in-repo kernel missing ($PROJECT_DIR/Resources/Kernel/mihomo)" >&2
+fi
 codesign --force --verify --verbose \
     --options runtime \
     --sign "$SIGNING_IDENTITY" \
@@ -97,6 +96,12 @@ if [ -f "$APP/Contents/MacOS/mihomo" ]; then
     codesign --force --verify --verbose \
         --sign "$SIGNING_IDENTITY" \
         "$APP/Contents/MacOS/mihomo"
+    # P0-3: hash AFTER signing — codesign rewrites the Mach-O and changes SHA-256.
+    KERNEL_HASH=$(shasum -a 256 "$APP/Contents/MacOS/mihomo" | awk '{print $1}')
+    KERNEL_VERSION=$("$APP/Contents/MacOS/mihomo" -v 2>/dev/null | grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' | head -1)
+    printf '[{"sha256":"%s","version":"%s","source":"bundled"}]\n' \
+        "$KERNEL_HASH" "${KERNEL_VERSION:-unknown}" > "$APP/Contents/Resources/kernel-manifest.json"
+    echo "      Embedded kernel manifest: $KERNEL_VERSION $KERNEL_HASH"
 fi
 codesign --force --verify --verbose \
     --options runtime \
@@ -106,6 +111,13 @@ codesign --force --verify --verbose \
 
 # Verify signature
 codesign --verify --deep --strict "$APP"
+if [ -f "$APP/Contents/MacOS/mihomo" ]; then
+    ACTUAL_KERNEL_HASH=$(shasum -a 256 "$APP/Contents/MacOS/mihomo" | awk '{print $1}')
+    grep -q "$ACTUAL_KERNEL_HASH" "$APP/Contents/Resources/kernel-manifest.json" || {
+        echo "❌ KERNEL MANIFEST MISMATCH after signing: $ACTUAL_KERNEL_HASH" >&2
+        exit 1
+    }
+fi
 echo "  Signing complete"
 
 # Step 3: Create DMG

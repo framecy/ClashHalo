@@ -325,6 +325,25 @@ import SwiftUI
     /// 只需要进日志。`secret` 不匹配（HTTP 401）是最常见的“内核活着但 App 说不可达”，
     /// 它和“内核没起来（连接被拒）”的处置完全不同，日志里必须能分辨。
     private(set) var lastProbeError: String?
+    var lastProbeErrorOverride: String? {
+        get { lastProbeError }
+        set { lastProbeError = newValue }
+    }
+    /// Ground-truth endpoint and secret that the currently running kernel actually
+    /// accepted with HTTP 200. Disk `config.yaml` may have been rewritten (e.g. a
+    /// profile carrying its own `external-controller: 9090` or empty `secret:`) while
+    /// `PUT /configs?force=true` does NOT rebind the REST listener or rotate the
+    /// running secret. Hot reloads must pin these values, not blindly re-read disk.
+    private(set) var confirmedEndpoint: String?
+    private(set) var confirmedSecret: String?
+
+    /// Drop the remembered live endpoint whenever the kernel process is stopped or
+    /// about to be replaced, so `confirmedEndpoint` only ever describes the current
+    /// process — never a previous process's port after an intentional port change.
+    func resetConfirmedController() {
+        confirmedEndpoint = nil
+        confirmedSecret = nil
+    }
 
     func probe(timeout: TimeInterval = 1.0) async {
         guard let url = URL(string: apiBase + "/version") else {
@@ -332,9 +351,12 @@ import SwiftUI
             lastProbeError = "无效的 API 地址（\(apiBase)）"
             return
         }
+        let probedSecret = secret
+        let probedHost = host
+        let probedPort = port
         var r = URLRequest(url: url)
         r.timeoutInterval = timeout
-        if !secret.isEmpty { r.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization") }
+        if !probedSecret.isEmpty { r.setValue("Bearer \(probedSecret)", forHTTPHeaderField: "Authorization") }
 
         do {
             let (data, resp) = try await session.data(for: r)
@@ -346,6 +368,11 @@ import SwiftUI
             }
             let v = try autoreleasepool {
                 try JSONDecoder().decode(MihomoVersion.self, from: data)
+            }
+            // 只有端口与密钥在请求期间没变过时，才登记为已确认的控制面真值。
+            if port == probedPort, host == probedHost, secret == probedSecret {
+                confirmedEndpoint = "\(probedHost):\(probedPort)"
+                confirmedSecret = probedSecret
             }
             version = v.version
             reachable = true

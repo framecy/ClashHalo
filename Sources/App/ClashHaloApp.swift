@@ -187,16 +187,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             _ = historyFlush.wait(timeout: .now() + 1)
         }
 
-        // 1. System proxy OFF (privileged, fresh connection).
-        let proxyCleared = callHelperSync { helper, done in
-            helper.setSystemProxy(enabled: false, port: 0) { _ in done() }
-        }
-        if !proxyCleared {
-            // LIFE-1：Helper 缺席/超时（拒装 Helper、Debug 构建）时 callHelperSync
-            // 直接返回 false。开启侧 setSystemProxy 有本地 networksetup fallback，
-            // 退出侧也必须有——否则下面 killall 杀掉内核后，系统代理仍指向
-            // 127.0.0.1:死端口，用户退出即全网断网。同步本地关闭，不走 XPC。
-            _ = EngineControl.clearSystemProxyLocalSync()
+        // 1. System proxy OFF — ONLY if macOS system proxy currently points to OUR
+        // mixed-port. If a co-resident proxy client (e.g. Clash Verge Rev) currently
+        // owns the system proxy on another loopback port, do not touch it.
+        let configText = (try? String(contentsOfFile:
+            NSHomeDirectory() + "/Library/Application Support/ClashHalo/config.yaml", encoding: .utf8)) ?? ""
+        let ourProxyPort = KernelStartupPlan.mixedPort(
+            inValue: KernelStartupPlan.topLevelScalar("mixed-port", in: configText), defaultPort: 7890)
+        let currentLoopbackPort = EngineControl.currentLoopbackSystemProxyPort()
+        if currentLoopbackPort == ourProxyPort || currentLoopbackPort == nil {
+            let proxyCleared = callHelperSync { helper, done in
+                helper.setSystemProxy(enabled: false, port: ourProxyPort) { _ in done() }
+            }
+            if !proxyCleared {
+                _ = EngineControl.clearSystemProxyLocalSync()
+            }
         }
 
         // 2. Restore system DNS if TUN had redirected it into the (now dying)

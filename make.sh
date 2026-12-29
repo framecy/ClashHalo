@@ -179,9 +179,6 @@ if [ -s "$MIHOMO_DST" ]; then
         exit 1
     fi
     echo "      mihomo kernel bundled ✓ ($MIHOMO_VERSION)"
-    KERNEL_HASH=$(shasum -a 256 "$MIHOMO_DST" | awk '{print $1}')
-    printf '[{"sha256":"%s","version":"%s","source":"bundled"}]\n' \
-        "$KERNEL_HASH" "$MIHOMO_VERSION" > "$RES/kernel-manifest.json"
 else
     echo "      ============================================================"
     echo "      ⚠️  WARN: mihomo 内核未内置！App 将在首次启动时自动下载。"
@@ -203,6 +200,13 @@ fi
 # Pre-signing before the bundle step prevents --deep from overriding this.
 if [ -f "$APP/Contents/MacOS/mihomo" ]; then
     codesign --force --sign "$SIGN_ID" "$APP/Contents/MacOS/mihomo"
+    # Hash MUST be taken AFTER signing: codesign writes LC_CODE_SIGNATURE into
+    # the Mach-O, changing its bytes. Hashing before codesign made every
+    # ad-hoc Release DMG fail Helper verification ("Root 模式启动失败").
+    KERNEL_HASH=$(shasum -a 256 "$MIHOMO_DST" | awk '{print $1}')
+    printf '[{"sha256":"%s","version":"%s","source":"bundled"}]\n' \
+        "$KERNEL_HASH" "$MIHOMO_VERSION" > "$RES/kernel-manifest.json"
+    echo "      Kernel manifest written AFTER codesign ($KERNEL_HASH)"
 fi
 # Sign the app bundle WITHOUT --deep (--deep would re-sign mihomo with runtime,
 # breaking TUN). Pre-signed nested binaries are preserved in the bundle seal.
@@ -403,6 +407,21 @@ if [ "$BUNDLED_VER" != "$VERSION" ] || [ "$BUNDLED_BUILD" != "$NEW_BUILD" ]; the
     sed -i '' "s/CURRENT_PROJECT_VERSION = $NEW_BUILD;/CURRENT_PROJECT_VERSION = $ORIG_BUILD_NUM;/g" "$ROOT/ClashHalo.xcodeproj/project.pbxproj"
     echo "   Rolled back CURRENT_PROJECT_VERSION: $NEW_BUILD -> $ORIG_BUILD_NUM"
     exit 1
+fi
+# Kernel trust-manifest gate: the Helper refuses root start when SHA-256 of the
+# signed binary on disk is absent from kernel-manifest.json. Never ship a DMG
+# whose manifest and signed kernel disagree.
+if [ -f "$MIHOMO_DST" ] && [ -f "$RES/kernel-manifest.json" ]; then
+    ACTUAL_KERNEL_HASH=$(shasum -a 256 "$MIHOMO_DST" | awk '{print $1}')
+    if ! grep -q "$ACTUAL_KERNEL_HASH" "$RES/kernel-manifest.json"; then
+        echo ""
+        echo "❌ KERNEL MANIFEST MISMATCH! $ACTUAL_KERNEL_HASH not in kernel-manifest.json"
+        echo "   manifest=$(cat "$RES/kernel-manifest.json")"
+        sed -i '' "s/CURRENT_PROJECT_VERSION = $NEW_BUILD;/CURRENT_PROJECT_VERSION = $ORIG_BUILD_NUM;/g" "$ROOT/ClashHalo.xcodeproj/project.pbxproj"
+        echo "   Rolled back CURRENT_PROJECT_VERSION: $NEW_BUILD -> $ORIG_BUILD_NUM"
+        exit 1
+    fi
+    echo "      Kernel manifest matches signed mihomo ✓"
 fi
 # Helper minos gate: the Helper is compiled by bare swiftc outside Xcode, so
 # the pbxproj deployment target does not apply to it. minos > 14.0 means dyld

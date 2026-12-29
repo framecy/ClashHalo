@@ -43,8 +43,8 @@ struct YAMLPreview: Equatable {
 
     func path(_ id: String) -> String { dir + "/\(id).yaml" }
 
-    /// 用订阅专用（直连、不吃系统代理）会话取回一份远程内容。
-    /// 返回值只看 HTTP 200 + UTF-8；内容格式由 `NodeSubscription` 判定。
+    /// 抓取远程内容：直连优先，直连遇 DNS/超时/连接拒绝/403 自动回退当前系统代理一次。
+    /// 所有调用点都会把实际路径（直连 / 系统代理回退）与失败原因写进启动日志与 app.log。
     // `download(_:)` 已删除：它把「没网 / 401 / 网页 / 非 UTF-8」全部折叠成 nil。
     // 所有调用点改用 `fetchPayload(_:)`，失败原因才能显示到界面上。
 
@@ -303,8 +303,18 @@ struct YAMLPreview: Equatable {
     ///
     /// 旧实现把「没网 / DNS 失败 / 401 / 200 的 HTML 页面 / GBK 编码」全部折叠成
     /// `nil`，界面只能说「下载失败」，用户无法判断该改链接、换网络还是到期了。
-    func fetchPayload(_ url: String) async -> Result<RawPayload, SubscriptionFetchFailure> {
-        await SubscriptionFetch.fetch(url)
+    func fetchPayload(_ url: String, progress: ((String) -> Void)? = nil) async -> Result<RawPayload, SubscriptionFetchFailure> {
+        let result = await SubscriptionFetch.fetchWithProxyFallback(url) { msg in
+            AppModel.shared.logKernel("[订阅下载] \(msg)")
+            progress?(msg)
+        }
+        switch result {
+        case .success(let payload):
+            AppModel.shared.logKernel("[订阅下载] 下载成功（\(payload.route.label)，\(payload.byteCount) 字节，编码 \(payload.encoding)）")
+        case .failure(let failure):
+            AppModel.shared.logKernel("[订阅下载] 下载失败：\(failure.message)（已尝试直连及系统代理回退）")
+        }
+        return result
     }
 
     func importRemoteDraft(name: String, url: String) async -> String? {
@@ -312,8 +322,20 @@ struct YAMLPreview: Equatable {
         case .success(let payload):
             // 内容格式由 `importRemoteDraft(content:)` 里的识别与归一化判定；
             // 这里不再用 `contains(":")` 预筛（base64 字母表不含冒号）。
-            return importRemoteDraft(name: name, url: url, content: payload.text)
+            let sniff = SubscriptionSniff.detect(payload.text)
+            if case .empty = sniff.kind {
+                AppModel.shared.logKernel("[订阅导入] 「\(name)」失败：内容为空")
+                return nil
+            }
+            let id = importRemoteDraft(name: name, url: url, content: payload.text)
+            if id == nil {
+                AppModel.shared.logKernel("[订阅导入] 「\(name)」写入配置文件失败")
+            } else {
+                AppModel.shared.logKernel("[订阅导入] 「\(name)」已存为草稿（识别：\(sniff.reason)，路径：\(payload.route.label)）")
+            }
+            return id
         case .failure(let failure):
+            AppModel.shared.logKernel("[订阅导入] 「\(name)」失败：\(failure.message)")
             AppModel.appendAppLog("[Subscriptions] 导入「\(name)」失败：\(failure.message)")
             return nil
         }
@@ -369,7 +391,8 @@ struct YAMLPreview: Equatable {
         }
 
         let sniff = SubscriptionSniff.detect(payload.text)
-        let normalized: String
+        var normalized = ""
+        var acceptedViaKernelFallback = false
         switch sniff.kind {
         case .mihomoYAML:
             normalized = SubscriptionSniff.normalize(payload.text)
@@ -379,21 +402,48 @@ struct YAMLPreview: Equatable {
             let converted = Self.normalizedForProfile(payload.text)
             guard converted.converted, !converted.yaml.isEmpty else {
                 let message = "分享链接列表无法转换成配置：\(converted.skipped.joined(separator: "；"))"
+                logRefreshFailure(p.name, message)
                 return .failed(message)
             }
             normalized = converted.yaml
         case .empty:
+            logRefreshFailure(p.name, "订阅返回了空内容（可能是限流或链接失效）")
             return .failed("订阅返回了空内容（可能是限流或链接失效）")
-        case .htmlPage, .singboxJSON, .surgeLike, .unknownText:
+        case .htmlPage, .singboxJSON, .surgeLike:
             let message = ImportDiagnostics.message(for: sniff, asProfile: true).summary
-            AppModel.appendAppLog("[Subscriptions] 刷新「\(p.name)」失败：\(message)")
+            logRefreshFailure(p.name, message)
             return .failed(message)
+        case .unknownText:
+            // 行扫描白名单没认出来，但文本可能是合法 YAML（如冷门顶层键 / 锚点结构）：
+            // 让内置 mihomo `-t` 做权威裁决；内核认可则照样允许更新。
+            let candidate = SubscriptionSniff.normalize(payload.text)
+            let verdict = await engineValidate(candidate)
+            guard case .valid = verdict else {
+                let message = "未识别为 Clash 配置，且内核校验未通过（\(sniff.reason)）"
+                logRefreshFailure(p.name, message)
+                return .failed(message)
+            }
+            normalized = candidate
+            acceptedViaKernelFallback = true
         }
 
-        // 内容必须带 mihomo 配置特征（CFG-18）：旧版只查 contains(":")，200 的
-        // HTML 错误页（<title>Error: …</title> 也含冒号）拦不住，一次覆写就毁掉
-        // 订阅文件。现在由识别器保证，这里再兜一次。
-        guard Self.looksLikeMihomoConfig(normalized) else {
+        if acceptedViaKernelFallback {
+            Self.logSubscriptionRisks(sniff: sniff, payload: payload, name: p.name)
+            guard !providerMutationInFlight, self.content(id) == before,
+                  profiles.contains(where: { $0.id == id }) else { return .failed("刷新期间配置被修改，已放弃写入") }
+            backupProfileFile(id)
+            guard writeProfileFile(id, normalized) else { return .failed("写入配置文件失败（检查磁盘权限）") }
+            touch(id)
+            AppModel.shared.logKernel("[订阅刷新] 「\(p.name)」行扫描未命中白名单键，但内核预检通过，已按 YAML 更新（\(payload.route.label)）")
+            return .ok
+        }
+
+        // 内容必须带 mihomo 配置特征：常规订阅在上方 .mihomoYAML 已保证，
+        // 若未知结构走到这里仅在内核 `-t` 认可时放行，不再只卡 6 个固定键。
+        let looksConfig = Self.looksLikeMihomoConfig(normalized)
+        let kernelAccepts = looksConfig ? true : (await engineValidate(normalized) == .valid)
+        guard looksConfig || kernelAccepts else {
+            logRefreshFailure(p.name, "订阅内容不是 mihomo 配置（缺少 proxies 等顶层键，且内核预检未通过）")
             return .failed("订阅内容不是 mihomo 配置（缺少 proxies 等顶层键）")
         }
 
@@ -402,9 +452,22 @@ struct YAMLPreview: Equatable {
         guard !providerMutationInFlight, self.content(id) == before,
               profiles.contains(where: { $0.id == id }) else { return .failed("刷新期间配置被修改，已放弃写入") }
         backupProfileFile(id)
-        guard writeProfileFile(id, normalized) else { return .failed("写入配置文件失败（检查磁盘权限）") }
+        guard writeProfileFile(id, normalized) else {
+            logRefreshFailure(p.name, "写入配置文件失败（检查磁盘权限）")
+            return .failed("写入配置文件失败（检查磁盘权限）")
+        }
         touch(id)
+        AppModel.shared.logKernel("[订阅刷新] 「\(p.name)」配置文件已更新（\(payload.route.label)，\(normalized.utf8.count) 字节）")
         return .ok
+    }
+
+    private func logRefreshFailure(_ name: String, _ reason: String) {
+        AppModel.shared.logKernel("[订阅刷新] 「\(name)」失败：\(reason)")
+        AppModel.appendAppLog("[Subscriptions] 刷新「\(name)」失败：\(reason)")
+    }
+
+    private func engineValidate(_ text: String) async -> ConfigValidation {
+        await EngineControl.shared.validateConfig(candidate: text)
     }
 
     /// 订阅内容是否像 mihomo 配置：先拒 HTML/XML（配置不会以 `<` 开头），
@@ -651,55 +714,27 @@ struct YAMLPreview: Equatable {
     /// 结构预览仍以行扫描为主；provider 的块/flow/模板检测复用
     /// ProviderConfiguration，与订阅页及源地址读取保持一致。
     func previewOfContent(_ text: String) -> YAMLPreview {
-        var preview = YAMLPreview(); preview.bytes = text.utf8.count
-        preview.hasProxyProviders = !ProviderConfiguration.entries(in: text).isEmpty
-        // 组计数走唯一权威解析（与规则目标校验同口径）：标准组行是
-        // `  - name: X`，行尾没有冒号——旧版要求 hasSuffix(":")，groupCount
-        // 恒 0（CFG-11）。
+        // 组名唯一权威仍是 ProviderUsage.groupNames（与规则目标校验同口径），
+        // 节点 / 规则 / flow 数组 / 引号键计数交给 YamlTextTools（纯逻辑可回归）。
         let groups = ProviderUsage.groupNames(in: text)
-        preview.groupCount = groups.count
-        for name in groups where preview.nodeNames.count < 20 {
-            preview.nodeNames.append(name)
-        }
-        var inProxies = false, inRules = false
-        for line in text.components(separatedBy: "\n") {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
-            // Top-level key detection: zero-indent, ends with `:`.
-            // 序列项（`- name:`）不算顶层键，与 ProviderUsage 口径一致；
-            // 先剥行尾注释，`proxies: # 节点` 也是块键（与 insertRuleLine 同口径）。
-            let bare = YamlScalar.stripInlineComment(trimmed)
-            let isTopKey: Bool
-            if let first = line.first, first == " " || first == "\t" {
-                isTopKey = false
-            } else if bare.hasSuffix(":") && !trimmed.hasPrefix("-") {
-                isTopKey = true
-            } else { isTopKey = false }
-            if isTopKey {
-                let key = String(bare.dropLast())
-                inProxies = (key == "proxies")
-                inRules = (key == "rules")
-                if key == "proxy-providers" { preview.hasProxyProviders = true }
-                continue
-            }
-            if inRules && trimmed.hasPrefix("- ") {
-                preview.ruleCount += 1
-                continue
-            }
-            // proxies: 的节点行。2 空格缩进与 0 缩进序列都是合法 YAML，
-            // 旧版只认前者，0 缩进整段漏计（CFG-11）。
-            let isItem = (line.hasPrefix("  ") && !line.hasPrefix("   "))
-                || (!line.hasPrefix(" ") && !line.hasPrefix("\t") && trimmed.hasPrefix("- "))
-            if inProxies && isItem {
-                preview.nodeCount += 1
-                if preview.nodeNames.count < 20, trimmed.hasPrefix("- name:") {
-                    if let name = ProviderUsage.scalar(String(trimmed.dropFirst("- name:".count))) {
-                        preview.nodeNames.append(name)
-                    }
-                }
-            }
-        }
+        let hasProv = !ProviderConfiguration.entries(in: text).isEmpty || hasTopLevelKey("proxy-providers", in: text)
+        let c = YamlTextTools.counts(in: text, groupNames: groups, hasProxyProviders: hasProv)
+        var preview = YAMLPreview()
+        preview.nodeCount = c.nodeCount
+        preview.groupCount = c.groupCount
+        preview.ruleCount = c.ruleCount
+        preview.hasProxyProviders = c.hasProxyProviders
+        preview.bytes = c.bytes
+        preview.nodeNames = Array((groups + c.nodeNames).prefix(20))
         return preview
+    }
+
+    private func hasTopLevelKey(_ key: String, in text: String) -> Bool {
+        for line in SubscriptionSniff.normalize(text).components(separatedBy: "\n") {
+            guard !line.hasPrefix(" "), !line.hasPrefix("\t"), !line.hasPrefix("-") else { continue }
+            if SubscriptionSniff.mappingKey(in: line) == key { return true }
+        }
+        return false
     }
 
     /// Persist the selected profile as the engine's config.yaml (engine reloads it).

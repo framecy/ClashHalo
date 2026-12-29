@@ -77,6 +77,16 @@ expect(!nonRootCheck.ok, "非 root 属主文件不得作为 root 内核执行")
 expect(!KernelTrust.isPathInsideRootRepo("/tmp/mihomo"), "任意路径不在 root 仓库内")
 expect(KernelTrust.isPathInsideRootRepo(KernelTrust.rootRepoDirectory + "/abc/mihomo"), "root 仓库内路径被识别")
 
+// MARK: - Official kernel manifest merge (never wipe user-downloaded trusted kernels)
+
+let e1 = KernelTrust.Entry(sha256: String(repeating: "a", count: 64), version: "v1.19.30", source: "downloaded")
+let e2 = KernelTrust.Entry(sha256: String(repeating: "b", count: 64), version: "v1.19.34", source: "bundled")
+let e2dup = KernelTrust.Entry(sha256: "sha256:" + String(repeating: "B", count: 64).lowercased(), version: "v1.19.34", source: "bundled")
+let mergedM = KernelTrust.mergedEntries(existing: [e1], incoming: [e2, e2dup])
+expect(mergedM.count == 2, "合并官方清单保留已下载内核的哈希且不重复")
+expect(KernelTrust.isTrusted(hash: e1.sha256, in: mergedM), "合并后旧的内核哈希仍在官方清单中")
+expect(KernelTrust.isTrusted(hash: e2.sha256, in: mergedM), "合并后内置内核哈希在官方清单中")
+
 print(failures == 0 ? "PASS \(assertions) 断言" : "FAIL \(failures)/\(assertions)")
 fflush(stdout)
 exit(failures == 0 ? 0 : 1)

@@ -30,6 +30,10 @@
 		APCH1AAAA0000000000000001 /* ProxyChainConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = BPCH1AAAA0000000000000001 /* ProxyChainConfig.swift */; };
 		5C790C4A1B3744679E83ADA0 /* DnsPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A173B69A3BD4DDA8F992A68 /* DnsPage.swift */; };
 		61523827C4D44A56AB8FA9E9 /* ConfigPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D2C04980A2D415390C45937 /* ConfigPage.swift */; };
+		KSPB00010000000000000001 /* KernelStartupPlan.swift in Sources */ = {isa = PBXBuildFile; fileRef = KSPF00010000000000000001 /* KernelStartupPlan.swift */; };
+		YTTB00010000000000000001 /* YamlTextTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = YTTF00010000000000000001 /* YamlTextTools.swift */; };
+		YEFB00010000000000000001 /* YamlEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = YEFV00010000000000000001 /* YamlEditorView.swift */; };
+		YISB00010000000000000001 /* YamlImportSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = YISF00010000000000000001 /* YamlImportSheet.swift */; };
 		71D6AA8BB9A64328A01B5364 /* MihomoModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3BB008E2BF84DF5A2895FBC /* MihomoModels.swift */; };
 		8BC3EAE990F64B20BA6FA269 /* ConfigStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9641FF3F733D4D03A5FC9B70 /* ConfigStore.swift */; };
 		8F14ED3CECAC0F5F7C81C9A9 /* RuleValidator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4ED2BED37C00E10C70F34AC9 /* RuleValidator.swift */; };
@@ -109,6 +113,10 @@
 		BPCH1AAAA0000000000000001 /* ProxyChainConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Model/ProxyChainConfig.swift; sourceTree = SOURCE_ROOT; };
 		2A173B69A3BD4DDA8F992A68 /* DnsPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/UI/DNS/DnsPage.swift; sourceTree = SOURCE_ROOT; };
 		3D2C04980A2D415390C45937 /* ConfigPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/UI/Config/ConfigPage.swift; sourceTree = SOURCE_ROOT; };
+		KSPF00010000000000000001 /* KernelStartupPlan.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Model/KernelStartupPlan.swift; sourceTree = SOURCE_ROOT; };
+		YTTF00010000000000000001 /* YamlTextTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Core/YamlEditor/YamlTextTools.swift; sourceTree = SOURCE_ROOT; };
+		YEFV00010000000000000001 /* YamlEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/UI/Config/YamlEditorView.swift; sourceTree = SOURCE_ROOT; };
+		YISF00010000000000000001 /* YamlImportSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/UI/Config/YamlImportSheet.swift; sourceTree = SOURCE_ROOT; };
 		BGSC1 /* GettingStartedCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/UI/Config/GettingStartedCard.swift; sourceTree = SOURCE_ROOT; };
 		40F5A17CAAA24A5BBC54C15E /* MihomoClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/XPC/MihomoClient.swift; sourceTree = SOURCE_ROOT; };
 		43A486CB7FAA4FBBAEBFCCE6 /* EngineControl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/XPC/EngineControl.swift; sourceTree = SOURCE_ROOT; };
@@ -507,6 +515,10 @@
 				ATSR1AAAA0000000000000001 /* TailscaleSubnetRouting.swift in Sources */,
 				ATDG1AAAA0000000000000001 /* TUNEnableGate.swift in Sources */,
 				AKBD1AAAA0000000000000001 /* KernelDefaults.swift in Sources */,
+				KSPB00010000000000000001 /* KernelStartupPlan.swift in Sources */,
+				YTTB00010000000000000001 /* YamlTextTools.swift in Sources */,
+				YEFB00010000000000000001 /* YamlEditorView.swift in Sources */,
+				YISB00010000000000000001 /* YamlImportSheet.swift in Sources */,
 				ACWA1 /* ConfigWriteAudit.swift in Sources */,
 				AKMG1 /* KernelMemoryGuard.swift in Sources */,
 				AKRS1 /* KernelRSS.swift in Sources */,

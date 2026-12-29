@@ -982,7 +982,6 @@ extension AppModel {
                 // so DoH nameservers resolve correctly and rules match by host.
                 if on {
                     await self.ensureProxyDNS()
-                    await self.ensureAllowLanForSharing()
                 } else {
                     // Restore system DNS to what it was before proxy mode took
                     // over (DHCP / user config). Without this the system keeps
@@ -1013,7 +1012,6 @@ extension AppModel {
                     // so the DNS redirect / allow-lan follow-ups matter exactly
                     // as they do for a full landing.
                     await self.ensureProxyDNS()
-                    await self.ensureAllowLanForSharing()
                 } else {
                     self.logKernel("系统代理设置失败 (want=\(on), port=\(port))")
                     await self.api.probe()
@@ -1028,35 +1026,9 @@ extension AppModel {
         }
     }
 
-    /// Ensure mihomo accepts LAN inbound connections (HTTP/SOCKS on mixed-port).
-    /// Used when system proxy is on so other devices can point gateway/DNS or
-    /// explicit proxy at this Mac without enabling full Gateway (IP forward).
-    private func ensureAllowLanForSharing() async {
-        guard reachable else { return }
-        let allow = (configs["allow-lan"] as? Bool) == true
-        // bind-address "*" or empty/"0.0.0.0" means all interfaces; some profiles
-        // pin 127.0.0.1 which blocks LAN clients even with allow-lan.
-        let bind = (configs["bind-address"] as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? "*"
-        let bindOK = bind.isEmpty || bind == "*" || bind == "0.0.0.0" || bind == "::"
-        if allow && bindOK { return }
-
-        var patch: [String: Any] = [:]
-        if !allow { patch["allow-lan"] = true }
-        if !bindOK { patch["bind-address"] = "*" }
-        guard !patch.isEmpty else { return }
-
-        // Persist so a profile reload / restart keeps LAN share available while
-        // system proxy remains the user's chosen mode.
-        engine.setTopLevelScalars(patch)
-        do {
-            try await api.patchConfig(patch)
-            await refreshConfigs()
-            logKernel("已开启 allow-lan，供局域网设备经 mixed-port 使用代理")
-        } catch {
-            logKernel("开启 allow-lan 失败：\(error.localizedDescription)")
-        }
-    }
+    // 注：开系统代理不再自动开启 `allow-lan`（历史上 ensureAllowLanForSharing 会擅自把
+    // allow-lan=true / bind-address=* 持久化进 config.yaml，无密码暴露给整个局域网）。
+    // 局域网共享只由用户显式打开「允许局域网连接」或开启网关模式触发。
 
     /// Set system DNS to 127.0.0.1 so domain resolution goes through mihomo's
     /// DNS listener (127.0.0.1:53) instead of the router / ISP DNS. Without TUN's

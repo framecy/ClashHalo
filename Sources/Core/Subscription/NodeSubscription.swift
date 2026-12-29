@@ -25,10 +25,10 @@ public enum NodeSubscription {
         case unknown
     }
 
-    /// 支持的分享链接 scheme。`ssr` 故意不在列表里：mihomo 的 ssr 字段需要
-    /// 二次 base64 拆解，本轮不做，宁可如实报告「暂不支持」也不生成半截配置。
+    /// 支持的分享链接 scheme（均与 mihomo `proxy-adapter` 支持的原生类型对应）。
     static let supportedSchemes: Set<String> = [
-        "vless", "vmess", "trojan", "hysteria2", "hy2", "hysteria", "ss", "tuic"
+        "vless", "vmess", "trojan", "hysteria2", "hy2", "hysteria", "ss", "ssr",
+        "tuic", "anytls", "socks5", "socks"
     ]
 
     public static func detect(_ text: String) -> Kind {
@@ -121,12 +121,19 @@ public enum NodeSubscription {
 
         for line in lines {
             guard isShareLink(line) else {
-                let scheme = line.split(separator: ":", maxSplits: 1).first.map(String.init) ?? "?"
-                if line.hasPrefix("ssr://") {
-                    skipped.append("ssr:// 暂不支持，请让订阅源提供 mihomo 配置")
-                } else {
-                    skipped.append("无法识别的一行（\(scheme.prefix(16))…）")
+                // 订阅正文里常夹带 `# 注释` 与 `https://…官网` 链接：不算坏节点，静默跳过。
+                // 其余非链接行（如「您的订阅已到期」）必须如实报进 skipped 供诊断，不静默吞掉。
+                let lower = line.lowercased()
+                if line.hasPrefix("#") || line.hasPrefix("//")
+                    || lower.hasPrefix("http://") || lower.hasPrefix("https://") {
+                    continue
                 }
+                if !line.contains("://") {
+                    skipped.append("非节点链接文本：\(String(line.prefix(40)))")
+                    continue
+                }
+                let scheme = line.split(separator: ":", maxSplits: 1).first.map(String.init) ?? "?"
+                skipped.append("协议「\(scheme.prefix(24))」暂不支持转换")
                 continue
             }
             do {
@@ -171,7 +178,10 @@ public enum NodeSubscription {
         case "vmess":            return try parseVMess(raw)
         case "trojan":           return try parseTrojan(raw)
         case "ss":               return try parseShadowsocks(raw)
+        case "ssr":              return try parseShadowsocksR(raw)
         case "tuic":             return try parseTUIC(raw)
+        case "anytls":           return try parseAnyTLS(raw)
+        case "socks5", "socks":  return try parseSOCKS5(raw)
         default:
             throw ParseError(message: "\(scheme):// 暂不支持")
         }
@@ -379,6 +389,111 @@ public enum NodeSubscription {
         ]
         if name.isEmpty { name = host }
         return Proxy(name: name, type: "ss", server: host, port: port, fields: fields)
+    }
+
+    // MARK: ssr
+
+    /// `ssr://base64url(server:port:protocol:method:obfs:base64pass/?params#remarks)`
+    /// 字段顺序来自 SSR 规范；query 里的 remarks/obfsparam/protoparam/group 本身又是 base64url。
+    private static func parseShadowsocksR(_ raw: String) throws -> Proxy {
+        var body = String(raw.dropFirst("ssr://".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        if let hash = body.firstIndex(of: "#") { body = String(body[..<hash]) }
+        guard let decoded = decodeBase64(body) else {
+            throw ParseError(message: "ssr：主体 base64 解码失败")
+        }
+        let slashIdx = decoded.range(of: "/?").map { $0.lowerBound }
+        let mainPart = slashIdx.map { String(decoded[..<$0]) } ?? decoded
+        let queryPart = slashIdx.map { String(decoded[decoded.index($0, offsetBy: 2)...]) }
+
+        // 密码本身不含 ':'（先按前 5 个 ':' 拆出固定字段，剩余全部是密码）
+        var rest = mainPart[...]
+        var fields6: [String] = []
+        for _ in 0..<5 {
+            guard let colon = rest.firstIndex(of: ":") else {
+                throw ParseError(message: "ssr：主段字段不足（需 server:port:protocol:method:obfs:password）")
+            }
+            fields6.append(String(rest[..<colon]))
+            rest = rest[rest.index(after: colon)...]
+        }
+        fields6.append(String(rest))
+        let host = fields6[0]
+        guard !host.isEmpty, let port = Int(fields6[1]), port > 0 else {
+            throw ParseError(message: "ssr：服务器或端口无效")
+        }
+        let protocolName = fields6[2].isEmpty ? "origin" : fields6[2]
+        let cipher = fields6[3].isEmpty ? "none" : fields6[3]
+        let obfsName = fields6[4].isEmpty ? "plain" : fields6[4]
+        let password = percentDecode(fields6[5])
+
+        var query: [String: String] = [:]
+        if let queryPart {
+            for pair in queryPart.split(separator: "&") {
+                let kv = pair.split(separator: "=", maxSplits: 1).map(String.init)
+                guard let key = kv.first?.lowercased() else { continue }
+                let rawVal = kv.count > 1 ? kv[1] : ""
+                query[key] = decodeBase64(rawVal) ?? percentDecode(rawVal)
+            }
+        }
+
+        var outFields: [(String, YamlValue)] = [
+            ("cipher", .scalar(quote(cipher))),
+            ("password", .scalar(quote(password))),
+            ("protocol", .scalar(quote(protocolName))),
+            ("obfs", .scalar(quote(obfsName)))
+        ]
+        if let pp = firstNonEmpty(query["protoparam"]), !pp.isEmpty {
+            outFields.append(("protocol-param", .scalar(quote(pp))))
+        }
+        if let op = firstNonEmpty(query["obfsparam"]), !op.isEmpty {
+            outFields.append(("obfs-param", .scalar(quote(op))))
+        }
+        let name = firstNonEmpty(query["remarks"]) ?? host
+        return Proxy(name: name, type: "ssr", server: host, port: port, fields: outFields)
+    }
+
+    // MARK: anytls / socks5
+
+    private static func parseAnyTLS(_ raw: String) throws -> Proxy {
+        guard let c = URLComponents(string: raw),
+              let host = c.host, !host.isEmpty,
+              let port = c.port,
+              let password = c.user, !password.isEmpty else {
+            throw ParseError(message: "anytls：缺少密码 / 服务器 / 端口")
+        }
+        let q = queryMap(c)
+        var fields: [(String, YamlValue)] = [("password", .scalar(quote(password)))]
+        if let sni = firstNonEmpty(q["sni"], q["peer"]) {
+            fields.append(("sni", .scalar(quote(sni))))
+        }
+        if q["insecure"] == "1" || q["allowinsecure"] == "1" || q["allow_insecure"] == "1" {
+            fields.append(("skip-cert-verify", .scalar("true")))
+        }
+        if let fp = firstNonEmpty(q["fp"], q["client-fingerprint"]) {
+            fields.append(("client-fingerprint", .scalar(quote(fp))))
+        }
+        if let alpn = firstNonEmpty(q["alpn"]) {
+            fields.append(("alpn", .scalar(listScalar(alpn))))
+        }
+        return Proxy(name: displayName(c.fragment.map(percentDecode), fallback: host),
+                     type: "anytls", server: host, port: port, fields: fields)
+    }
+
+    private static func parseSOCKS5(_ raw: String) throws -> Proxy {
+        let trimmed = raw.replacingOccurrences(of: "socks://", with: "socks5://", options: [.anchored, .caseInsensitive])
+        guard let c = URLComponents(string: trimmed),
+              let host = c.host, !host.isEmpty,
+              let port = c.port else {
+            throw ParseError(message: "socks5：缺少服务器或端口")
+        }
+        let q = queryMap(c)
+        var fields: [(String, YamlValue)] = [("udp", .scalar("true"))]
+        if let user = c.user, !user.isEmpty { fields.append(("username", .scalar(quote(user)))) }
+        if let pw = c.password, !pw.isEmpty { fields.append(("password", .scalar(quote(pw)))) }
+        if q["insecure"] == "1" || q["allowinsecure"] == "1" {
+            fields.append(("skip-cert-verify", .scalar("true")))
+        }
+        return Proxy(name: displayName(c.fragment.map(percentDecode), fallback: host),
+                     type: "socks5", server: host, port: port, fields: fields)
     }
 
     // MARK: tuic
