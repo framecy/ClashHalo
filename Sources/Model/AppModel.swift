@@ -462,8 +462,7 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
     var kernelExitRecoveryInFlight = false
     /// root 内核退出没有 XPC 事件（见 `KernelProcessProbe`），靠这个 1 s 定时器发现。
     var kernelLivenessTimer: Timer?
-    /// 上一次在进程表里看到的本应用内核 pid；nil 表示「还没起来/已确认退出」。
-    var lastObservedKernelPID: Int32?
+    var kernelLiveness = KernelLivenessTracker()
     /// 撤回旧静态路由后有对端网段失去承载，需要用户点「重建 Tailscale 路由」。
     /// tailscaled 只在 Reconfig 时装路由，外部删掉后不会自愈，所以要在界面上提示。
     @Published var peerRoutingNeedsReplay = false
@@ -835,19 +834,12 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
     func stopKernelLivenessWatch() {
         kernelLivenessTimer?.invalidate()
         kernelLivenessTimer = nil
-        lastObservedKernelPID = nil
+        kernelLiveness.reset()
     }
 
-    /// 只在「见过之后消失」时触发。不能只看 `pid == nil`：App 启动、内核切换、TUN 重建期间
-    /// 进程本来就不存在，那样会引发重连风暴。
     private func checkKernelLiveness() {
         guard !sleeping, !engine.isBusy else { return }
-        if let pid = KernelProcessProbe.pid() {
-            lastObservedKernelPID = pid
-            return
-        }
-        guard let last = lastObservedKernelPID else { return }
-        lastObservedKernelPID = nil
+        guard let last = kernelLiveness.observe(KernelProcessProbe.lookup()) else { return }
         logKernel("内核进程已消失（pid \(last)，1 s 存亡探针）——立即回滚 DNS 并重连")
         // 内核已确认不在，系统 DNS 若还指着 fake-ip 网关就是纯黑洞；这里不依赖
         // `reconnect()` 的 wasReachable 门（App 状态可能先一步变成不可达）。

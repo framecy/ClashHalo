@@ -278,44 +278,28 @@ private func stageVerifiedKernel(sourcePath: String) -> String? {
     return destination
 }
 
-/// PIDs of root-owned mihomo processes launched from our root kernel repository.
-/// Matching on the executable path (not the process name) is what keeps a
-/// co-resident mihomo from another app out of our stop path.
-private func ownedRootKernelPIDs() -> [Int32] {
-    let p = Process()
-    p.executableURL = URL(fileURLWithPath: "/bin/ps")
-    p.arguments = ["-axww", "-o", "pid=,uid=,comm="]
-    let out = Pipe()
-    p.standardOutput = out; p.standardError = Pipe()
-    guard (try? p.run()) != nil else { return [] }
-    let data = out.fileHandleForReading.readDataToEndOfFile()
-    p.waitUntilExit()
-    let text = String(data: data, encoding: .utf8) ?? ""
-    let prefix = KernelTrust.rootRepoDirectory + "/"
-    var pids: [Int32] = []
-    for row in text.split(separator: "\n") {
-        var rest = row.drop { $0 == " " }
-        guard let pidEnd = rest.firstIndex(of: " "), let pid = Int32(rest[..<pidEnd]) else { continue }
-        rest = rest[pidEnd...].drop { $0 == " " }
-        guard let uidEnd = rest.firstIndex(of: " "), let uid = UInt32(rest[..<uidEnd]) else { continue }
-        let comm = String(rest[uidEnd...].drop { $0 == " " })
-        guard uid == 0, comm.hasPrefix(prefix) else { continue }
-        pids.append(pid)
-    }
-    return pids
+/// PIDs of the root kernels this Helper started; nil when the process table could
+/// not be read.
+private func ownedRootKernelPIDs() -> [Int32]? {
+    KernelProcessTable.snapshot().map { KernelProcessTable.helperOwned(in: $0).map(\.pid) }
 }
 
 private func terminateOwnedRootKernelsLocked() {
-    for pid in ownedRootKernelPIDs() {
-        kill(pid, SIGTERM)
-    }
     let deadline = Date().addingTimeInterval(0.4)
-    while !ownedRootKernelPIDs().isEmpty && Date() < deadline {
+    var terminated: Set<Int32> = []
+    // A failed lookup is retried until the deadline: it does not prove the kernels are gone.
+    while true {
+        let pids = ownedRootKernelPIDs()
+        if let pids, pids.isEmpty { return }
+        for pid in pids ?? [] where terminated.insert(pid).inserted { kill(pid, SIGTERM) }
+        guard Date() < deadline else { break }
         Thread.sleep(forTimeInterval: 0.05)
     }
-    for pid in ownedRootKernelPIDs() {
-        kill(pid, SIGKILL)
+    guard let remaining = ownedRootKernelPIDs() else {
+        log("terminateOwnedRootKernels: 无法读取进程列表，不能确认 root 内核是否已停止")
+        return
     }
+    for pid in remaining { kill(pid, SIGKILL) }
 }
 
 /// 尺寸闸是读-改-写，log() 会被多条 XPC 线程并发调用；
@@ -1016,8 +1000,11 @@ class HelperDelegate: NSObject, NSXPCListenerDelegate {
 
     /// Only this helper can spawn a root-owned kernel from the root repository, so
     /// one that survives its dead client is by definition our orphan.
+    ///
+    /// Unknown counts as running: stopping is a no-op when nothing is there, while
+    /// skipping it would leave a root kernel behind.
     private static func isRootMihomoRunning() -> Bool {
-        !ownedRootKernelPIDs().isEmpty
+        ownedRootKernelPIDs()?.isEmpty != true
     }
 
     fileprivate static func handleClientExit(pid: Int32) {

@@ -55,19 +55,34 @@ enum KernelRSS {
 // app looks the process up itself. Matches the same path suffix as
 // `KernelRSS.read`, so "which mihomo is mine" has one answer.
 enum KernelProcessProbe {
-    /// pid of the managed kernel, or nil when it is not running.
+    /// 「没有运行」和「查询失败」必须分开：把后者当成内核退出会误触发 DNS 回滚和重连。
+    enum Lookup: Equatable {
+        case running(Int32)
+        case notRunning
+        case unavailable
+
+        var pid: Int32? {
+            if case .running(let pid) = self { return pid }
+            return nil
+        }
+    }
+
+    nonisolated static func pid(pathSuffix: String = KernelRSS.kernelPathSuffix) -> Int32? {
+        lookup(pathSuffix: pathSuffix).pid
+    }
+
     /// Unlike `proc_pidinfo`'s resident size, `proc_pidpath` works on another uid's
     /// process, so this sees the root kernel too.
-    nonisolated static func pid(pathSuffix: String = KernelRSS.kernelPathSuffix) -> Int32? {
+    nonisolated static func lookup(pathSuffix: String = KernelRSS.kernelPathSuffix) -> Lookup {
         var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0]
         var size = 0
-        guard sysctl(&mib, u_int(mib.count), nil, &size, nil, 0) == 0, size > 0 else { return nil }
+        guard sysctl(&mib, u_int(mib.count), nil, &size, nil, 0) == 0, size > 0 else { return .unavailable }
         let stride = MemoryLayout<kinfo_proc>.stride
-        guard stride > 0 else { return nil }
+        guard stride > 0 else { return .unavailable }
         // +16 absorbs processes spawned between the two sysctl calls.
         var procs = [kinfo_proc](repeating: kinfo_proc(), count: size / stride + 16)
         size = procs.count * stride
-        guard sysctl(&mib, u_int(mib.count), &procs, &size, nil, 0) == 0 else { return nil }
+        guard sysctl(&mib, u_int(mib.count), &procs, &size, nil, 0) == 0 else { return .unavailable }
         let count = min(procs.count, size / stride)
         for i in 0..<count {
             let pid = procs[i].kp_proc.p_pid
@@ -79,8 +94,30 @@ enum KernelProcessProbe {
             var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
             let n = proc_pidpath(pid, &path, UInt32(path.count))
             guard n > 0 else { continue }
-            if String(cString: path).hasSuffix(pathSuffix) { return pid }
+            if String(cString: path).hasSuffix(pathSuffix) { return .running(pid) }
         }
-        return nil
+        return .notRunning
     }
+}
+
+/// 判断内核是不是「见过之后消失」。
+struct KernelLivenessTracker {
+    private var lastSeen: Int32?
+
+    /// 返回刚刚消失的内核 pid；其余情况返回 nil。App 启动、内核切换、TUN 重建期间进程
+    /// 本来就不存在，所以没见过就不算消失。
+    mutating func observe(_ lookup: KernelProcessProbe.Lookup) -> Int32? {
+        switch lookup {
+        case .running(let pid):
+            lastSeen = pid
+            return nil
+        case .unavailable:
+            return nil
+        case .notRunning:
+            defer { lastSeen = nil }
+            return lastSeen
+        }
+    }
+
+    mutating func reset() { lastSeen = nil }
 }

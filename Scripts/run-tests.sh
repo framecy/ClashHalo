@@ -536,6 +536,12 @@ add_suite tunsessionstate-tests \
   "$ROOT/Sources/Model/TUNDataPlaneProbe.swift" \
   "$ROOT/Tests/TunSessionState/main.swift"
 
+# 进程表查询失败不等于内核已退出：否则会跳过强制停止、误改端口、误触发重连。
+add_suite kernelprocess-tests \
+  "$ROOT/Sources/XPC/HelperProtocol.swift" \
+  "$ROOT/Sources/Model/KernelRSS.swift" \
+  "$ROOT/Tests/KernelProcess/main.swift"
+
 add_suite logtail-tests \
   "$ROOT/Sources/Core/LogTail.swift" \
   "$ROOT/Tests/LogTail/main.swift"

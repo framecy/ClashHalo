@@ -729,6 +729,81 @@ public enum RouteInputValidator {
 
 // MARK: - Root kernel trust store
 
+/// Finds this app's own kernel processes. Matched by executable path, never by
+/// name: a `mihomo` started by another client or by the user is not ours.
+///
+/// `nil` always means "could not look", never "nothing is running". Treating a
+/// failed lookup as an empty table makes a live kernel look stopped.
+public enum KernelProcessTable {
+    public struct Entry: Equatable, Sendable {
+        public let pid: Int32
+        public let uid: UInt32
+        public let path: String
+        public var isRoot: Bool { uid == 0 }
+
+        public init(pid: Int32, uid: UInt32, path: String) {
+            self.pid = pid
+            self.uid = uid
+            self.path = path
+        }
+    }
+
+    public static let userKernelSuffix = "/Library/Application Support/ClashHalo/bin/mihomo"
+
+    /// Parses `ps -o pid=,uid=,comm=`. The path is the whole remainder of the row,
+    /// because it can contain spaces. No row at all means the output is unusable:
+    /// a real table always has at least launchd.
+    public static func parse(_ output: String) -> [Entry]? {
+        let entries = output.split(separator: "\n").compactMap { row -> Entry? in
+            let fields = row.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
+            guard fields.count == 3, let pid = Int32(fields[0]), let uid = UInt32(fields[1]) else { return nil }
+            return Entry(pid: pid, uid: uid, path: String(fields[2].drop { $0 == " " }))
+        }
+        return entries.isEmpty ? nil : entries
+    }
+
+    public static func snapshot(ps: String = "/bin/ps") -> [Entry]? {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: ps)
+        p.arguments = ["-axww", "-o", "pid=,uid=,comm="]
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { return nil }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        guard p.terminationStatus == 0 else { return nil }
+        return parse(String(decoding: data, as: UTF8.self))
+    }
+
+    /// User-mode kernels plus root kernels from the Helper's repository. Suffix as
+    /// well as equality: `ps` can report a home path in its firmlinked
+    /// `/System/Volumes/Data/Users/...` form.
+    public static func managed(in table: [Entry], kernelPath: String) -> [Entry] {
+        table.filter {
+            $0.path == kernelPath || $0.path.hasSuffix(userKernelSuffix)
+                || $0.path.hasPrefix(KernelTrust.rootRepoDirectory + "/")
+        }
+    }
+
+    /// Root kernels the Helper started. Only these may be signalled as root.
+    public static func helperOwned(in table: [Entry]) -> [Entry] {
+        table.filter { $0.isRoot && $0.path.hasPrefix(KernelTrust.rootRepoDirectory + "/") }
+    }
+
+    /// Polls until `scan` proves that nothing is left. A failed lookup keeps polling,
+    /// so the caller still runs its forced stop when the deadline passes.
+    public static func waitUntilGone(within seconds: TimeInterval,
+                                     scan: () async -> [Entry]?) async -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while true {
+            if let found = await scan(), found.isEmpty { return true }
+            if Date() >= deadline { return false }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+    }
+}
+
 /// The single place that knows how a kernel binary is allowed to become root.
 /// Official hashes live in a root-owned manifest installed with the Helper;
 /// custom hashes live in a separate root-owned trust record written only after

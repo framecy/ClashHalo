@@ -100,8 +100,8 @@ import SystemConfiguration
     /// Matched by executable path, so another client's mihomo is not mistaken for ours.
     func syncRunningAsRootIfNeeded() async {
         guard !runningAsRoot else { return }
-        let isRootOwned = await Self.managedKernels(at: kernelPath).contains(where: { $0.root })
-        if isRootOwned { runningAsRoot = true }
+        let isRootOwned = await Self.managedKernels(at: kernelPath)?.contains(where: \.isRoot)
+        if isRootOwned == true { runningAsRoot = true }
     }
 
     /// Returns the secret `hardenControllerConfig()` just replaced, if any;
@@ -830,8 +830,11 @@ import SystemConfiguration
                     // 超时 ≠ 没启动：Helper 可能只是慢（start 前的 chown -R 无上限）。
                     // 已有 root mihomo 就等它就绪；此时回退用户态会 spawn 出第二个内核，
                     // 与迟到的 root 启动竞态并撕裂数据目录属主。
-                    if await Self.managedKernels(at: kernelPath).contains(where: { $0.root }) {
-                        onLog?("Root 启动应答超时，但检测到 root 内核已在运行，等待其就绪…")
+                    // 查不到进程表时同样等待，不能当成没有 root 内核。
+                    let running = await Self.managedKernels(at: kernelPath)
+                    if running?.contains(where: \.isRoot) != false {
+                        onLog?(running == nil ? "Root 启动应答超时，且暂时无法读取进程列表，先等待内核就绪…"
+                                              : "Root 启动应答超时，但检测到 root 内核已在运行，等待其就绪…")
                         let deadline = Date().addingTimeInterval(10)
                         while Date() < deadline {
                             await api.probe(timeout: 0.5)
@@ -840,7 +843,7 @@ import SystemConfiguration
                                 return
                             }
                             // 进程已退出就不必等满预算。
-                            if await Self.managedKernels(at: kernelPath).isEmpty { break }
+                            if await Self.managedKernels(at: kernelPath)?.isEmpty == true { break }
                             try? await Task.sleep(nanoseconds: 300_000_000)
                         }
                         onLog?("⚠️ Root 内核等待就绪超时，回退到用户模式")
@@ -932,56 +935,20 @@ import SystemConfiguration
         }
     }
 
-    /// Running `mihomo` processes whose executable is *this app's* managed kernel binary
-    /// (including root kernels in the Helper's root repository), as `(pid, isRoot)`.
-    ///
-    /// Matched by executable path, not process name: a `mihomo` belonging to another client
-    /// or started by the user is not ours to signal.
-    nonisolated private static func managedKernels(at kernelPath: String) async -> [(pid: Int32, root: Bool)] {
-        let suffix = "/Library/Application Support/ClashHalo/bin/mihomo"
-        let rootPrefix = KernelTrust.rootRepoDirectory + "/"
-        return await withCheckedContinuation { (cont: CheckedContinuation<[(pid: Int32, root: Bool)], Never>) in
+    /// This app's own running kernels; nil when the process table could not be read.
+    nonisolated private static func managedKernels(at kernelPath: String) async -> [KernelProcessTable.Entry]? {
+        await withCheckedContinuation { cont in
             DispatchQueue.global().async {
-                let p = Process()
-                p.executableURL = URL(fileURLWithPath: "/bin/ps")
-                p.arguments = ["-axww", "-o", "pid=,uid=,comm="]
-                let out = Pipe()
-                p.standardOutput = out
-                p.standardError = Pipe()
-                guard (try? p.run()) != nil else { cont.resume(returning: []); return }
-                let data = out.fileHandleForReading.readDataToEndOfFile()
-                p.waitUntilExit()
-                let text = String(data: data, encoding: .utf8) ?? ""
-
-                var found: [(pid: Int32, root: Bool)] = []
-                for row in text.split(separator: "\n") {
-                    // Hand-parsed rather than `split(separator: " ")`: the path lives under
-                    // "Application Support" and contains spaces.
-                    var rest = row.drop { $0 == " " }
-                    guard let pidEnd = rest.firstIndex(of: " "),
-                          let pid = Int32(rest[..<pidEnd]) else { continue }
-                    rest = rest[pidEnd...].drop { $0 == " " }
-                    guard let uidEnd = rest.firstIndex(of: " "),
-                          let uid = UInt32(rest[..<uidEnd]) else { continue }
-                    let comm = String(rest[uidEnd...].drop { $0 == " " })
-                    // Suffix as well as equality: `ps` can report the firmlinked
-                    // `/System/Volumes/Data/Users/...` form of a home path, and a near-miss
-                    // here would silently disable the whole reap.
-                    guard comm == kernelPath || comm.hasSuffix(suffix) || comm.hasPrefix(rootPrefix) else { continue }
-                    found.append((pid, uid == 0))
-                }
-                cont.resume(returning: found)
+                cont.resume(returning: KernelProcessTable.snapshot().map {
+                    KernelProcessTable.managed(in: $0, kernelPath: kernelPath)
+                })
             }
         }
     }
 
+    /// False when a kernel is still alive at the deadline, or when that could not be ruled out.
     nonisolated private static func managedKernelsGone(at path: String, within seconds: TimeInterval) async -> Bool {
-        let deadline = Date().addingTimeInterval(seconds)
-        while Date() < deadline {
-            if await managedKernels(at: path).isEmpty { return true }
-            try? await Task.sleep(nanoseconds: 100_000_000)
-        }
-        return await managedKernels(at: path).isEmpty
+        await KernelProcessTable.waitUntilGone(within: seconds) { await managedKernels(at: path) }
     }
 
     /// Register the hash of `bin/mihomo` in the Helper's official manifest, only when that
@@ -1129,7 +1096,7 @@ import SystemConfiguration
         }
 
         let lookup = await Self.listenerLookup(onTCPPort: port)
-        let managedPIDs = await Self.managedKernels(at: kernelPath).map { $0.pid }
+        let managedPIDs = (await Self.managedKernels(at: kernelPath) ?? []).map(\.pid)
         let hasManaged = !managedPIDs.isEmpty
         return KernelStartupPlan.isOwnedController(
             correctSecretWorks: correctWorks,
@@ -1146,7 +1113,7 @@ import SystemConfiguration
     nonisolated static func portIsFreeOrOwnedByManagedKernel(_ port: Int, kernelPath: String) async -> Bool {
         // Works regardless of the listener's uid.
         if !(await isLocalPortListening(port, timeout: 0.5)) { return true }
-        let managed = await managedKernels(at: kernelPath)
+        let managed = await managedKernels(at: kernelPath) ?? []
         if !managed.isEmpty { return true }
         let lookup = await listenerLookup(onTCPPort: port)
         if lookup.pids.isEmpty {
@@ -1162,7 +1129,12 @@ import SystemConfiguration
     /// `lsof` cannot see root sockets.
     private func avoidForeignPortConflicts() async {
         guard let text = try? String(contentsOfFile: configFilePath, encoding: .utf8) else { return }
-        let managed = await Self.managedKernels(at: kernelPath)
+        // 分不清端口是不是自家内核占用时，宁可不避让，也不能改写用户配置里的端口。
+        guard let managed = await Self.managedKernels(at: kernelPath) else {
+            onLog?("暂时无法读取进程列表，本次启动跳过端口占用检查")
+            api.applyController(fromConfigAt: configFilePath)
+            return
+        }
 
         func isForeignlyOccupied(_ port: Int) async -> Bool {
             if Self.isPortBindableOnLoopback(port) { return false }
@@ -1222,7 +1194,10 @@ import SystemConfiguration
     /// Kill ONLY ClashHalo-managed kernels that are running while the controller is
     /// unreachable. Must never touch another client's mihomo.
     private func reapUnreachableOwnKernelsBeforeSpawn() async {
-        let managed = await Self.managedKernels(at: kernelPath)
+        guard let managed = await Self.managedKernels(at: kernelPath) else {
+            onLog?("暂时无法读取进程列表，未能检查残留内核")
+            return
+        }
         guard !managed.isEmpty else { return }
 
         // The disk endpoint may have drifted, so probe both it and the last endpoint
@@ -1245,17 +1220,17 @@ import SystemConfiguration
             api.host = oldHost; api.port = oldPort; api.secret = oldSecret
         }
 
-        let rootOwned = managed.contains(where: { $0.root })
+        let rootOwned = managed.contains(where: \.isRoot)
         onLog?("检测到本 App 残留内核进程（\(managed.map { String($0.pid) }.joined(separator: ", "))）在运行但控制面不可达，回收后重启…")
         if rootOwned, await XPCManager.shared.verifyConnectivity() {
             _ = await XPCManager.shared.callStopMihomo(timeout: 3.0)
         }
-        for m in managed where !m.root { kill(m.pid, SIGTERM) }
+        for m in managed where !m.isRoot { kill(m.pid, SIGTERM) }
         if !(await Self.managedKernelsGone(at: kernelPath, within: 1.2)) {
             if rootOwned, await XPCManager.shared.verifyConnectivity() {
                 _ = await XPCManager.shared.callStopMihomo(timeout: 3.0)
             }
-            for m in await Self.managedKernels(at: kernelPath) where !m.root { kill(m.pid, SIGKILL) }
+            for m in await Self.managedKernels(at: kernelPath) ?? [] where !m.isRoot { kill(m.pid, SIGKILL) }
             _ = await Self.managedKernelsGone(at: kernelPath, within: 0.8)
         }
         if userProcess?.isRunning != true { userProcess = nil }
@@ -1269,7 +1244,10 @@ import SystemConfiguration
     /// external-controller, so a new spawn would fail to bind.
     private func reapOrphanKernels() async {
         let path = kernelPath
-        var orphans = await Self.managedKernels(at: path)
+        guard var orphans = await Self.managedKernels(at: path) else {
+            onLog?("暂时无法读取进程列表，未能检查遗留内核")
+            return
+        }
         guard !orphans.isEmpty else { return }
 
         // The earlier probes were short (0.25 s / 0.3 s), so a kernel still initializing
@@ -1280,25 +1258,25 @@ import SystemConfiguration
             onLog?("内核仍在初始化中（已应答），取消回收")
             return
         }
-        orphans = await Self.managedKernels(at: path)
+        orphans = await Self.managedKernels(at: path) ?? orphans
         guard !orphans.isEmpty else { return }
 
         onLog?("检测到上次会话遗留的内核进程 (\(orphans.map { String($0.pid) }.joined(separator: ", ")))，回收后再启动")
 
         // Root-owned residue cannot be signalled from a user-level process; only the
         // helper can stop it.
-        if orphans.contains(where: { $0.root }) {
+        if orphans.contains(where: \.isRoot) {
             if await XPCManager.shared.verifyConnectivity() {
                 _ = await XPCManager.shared.callStopMihomo()
             } else {
                 onLog?("⚠️ 遗留内核以 root 运行且特权服务不可达，无法回收；请在「网络 → 内核」重装特权服务")
             }
         }
-        for o in orphans where !o.root { kill(o.pid, SIGTERM) }
+        for o in orphans where !o.isRoot { kill(o.pid, SIGTERM) }
 
         // Ports are released on exit, so wait for the process table to clear.
         if await Self.managedKernelsGone(at: path, within: 0.6) { return }
-        for o in await Self.managedKernels(at: path) where !o.root { kill(o.pid, SIGKILL) }
+        for o in await Self.managedKernels(at: path) ?? [] where !o.isRoot { kill(o.pid, SIGKILL) }
         if await Self.managedKernelsGone(at: path, within: 0.9) { return }
         onLog?("⚠️ 遗留内核未退出，新内核可能因端口占用启动失败")
     }
@@ -1791,9 +1769,9 @@ import SystemConfiguration
             await Task.detached(priority: .userInitiated) {
                 _ = await XPCManager.shared.callStopMihomo(timeout: 4.0)
             }.value
-            for o in await Self.managedKernels(at: path) where !o.root { kill(o.pid, SIGTERM) }
+            for o in await Self.managedKernels(at: path) ?? [] where !o.isRoot { kill(o.pid, SIGTERM) }
             if !(await Self.managedKernelsGone(at: path, within: 0.5)) {
-                for o in await Self.managedKernels(at: path) where !o.root { kill(o.pid, SIGKILL) }
+                for o in await Self.managedKernels(at: path) ?? [] where !o.isRoot { kill(o.pid, SIGKILL) }
             }
         }
 
@@ -1809,18 +1787,9 @@ import SystemConfiguration
         }
     }
 
-    /// Poll (100ms steps) until none of this app's managed kernels remain. Returns false
-    /// when the deadline passes with one still alive.
     nonisolated static func waitForMihomoExit(deadline: TimeInterval,
                                               kernelPath: String = NSHomeDirectory() + "/Library/Application Support/ClashHalo/bin/mihomo") async -> Bool {
-        await Task.detached(priority: .userInitiated) {
-            let end = Date().addingTimeInterval(deadline)
-            while true {
-                if await Self.managedKernels(at: kernelPath).isEmpty { return true }
-                if Date() >= end { return false }
-                try? await Task.sleep(nanoseconds: 100_000_000)
-            }
-        }.value
+        await managedKernelsGone(at: kernelPath, within: deadline)
     }
 
     /// Stop and restart the kernel. Awaits the start attempt so callers can immediately

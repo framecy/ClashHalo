@@ -150,24 +150,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Signal only mihomo processes whose executable is ClashHalo's own user
     /// kernel path. Root kernels are owned by the Helper and stopped via XPC.
     private static func terminateUserManagedKernels() {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/bin/ps")
-        p.arguments = ["-axww", "-o", "pid=,uid=,comm="]
-        let out = Pipe()
-        p.standardOutput = out; p.standardError = Pipe()
-        guard (try? p.run()) != nil else { return }
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
-        let text = String(data: data, encoding: .utf8) ?? ""
-        let suffix = "/Library/Application Support/ClashHalo/bin/mihomo"
-        for row in text.split(separator: "\n") {
-            var rest = row.drop { $0 == " " }
-            guard let pidEnd = rest.firstIndex(of: " "), let pid = Int32(rest[..<pidEnd]) else { continue }
-            rest = rest[pidEnd...].drop { $0 == " " }
-            guard let uidEnd = rest.firstIndex(of: " "), let uid = UInt32(rest[..<uidEnd]) else { continue }
-            let comm = String(rest[uidEnd...].drop { $0 == " " })
-            guard uid != 0, comm.hasSuffix(suffix) else { continue }
-            kill(pid, SIGTERM)
+        guard let table = KernelProcessTable.snapshot() else {
+            // `ps` 起不来时改用不需要新建进程的查询，否则内核会在退出后继续运行。
+            if let pid = KernelProcessProbe.pid() { kill(pid, SIGTERM) }
+            return
+        }
+        for entry in table where !entry.isRoot && entry.path.hasSuffix(KernelProcessTable.userKernelSuffix) {
+            kill(entry.pid, SIGTERM)
         }
     }
 
