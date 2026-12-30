@@ -214,6 +214,10 @@ extension AppModel {
         let oldActiveID = store.activeID
         let backupContent = (try? String(contentsOfFile: engine.configFilePath, encoding: .utf8)) ?? ""
         
+        // `commit` 会立即覆盖 config.yaml，运行中隧道的设备名与出网口必须在此之前取出。
+        let tunDevice = engine.tunDevicePin() ?? pinnedTunDevice
+        let tunEgress = engine.readConfigFile()?["interface-name"] as? String ?? ""
+
         guard let content = store.commit(id) else { showToast("配置为空", kind: .error); return false }
         let name = store.profiles.first { $0.id == id }?.name ?? ""
         let wasTunOn = tunOn
@@ -242,6 +246,10 @@ extension AppModel {
             // secret、内核仍持旧 secret，下次 reconnect 读文件即全量 401 且
             // 无法自愈。与 engine.setConfig 的「写盘后立即 harden」同序。
             engine.hardenControllerConfig()
+            if wasTunOn {
+                engine.persistTunState(enabled: true, device: tunDevice)
+                if !tunEgress.isEmpty { engine.setTopLevelScalars(["interface-name": tunEgress]) }
+            }
             store.markApplied(id, hash: last)
             if oldActiveID != id {
                 api.applyController(fromConfigAt: engine.configFilePath)
@@ -257,7 +265,7 @@ extension AppModel {
             pendingApplyID = nil
             engine.isBusy = false
         }
-        var (ok, err) = await engine.setConfig(content)
+        var (ok, err) = await engine.setConfig(content, tunDevice: tunDevice, tunEgress: tunEgress)
         // `setConfig` applies the YAML by hot-reloading a running kernel, so
         // it necessarily fails when there is no kernel — the normal state
         // right after 清空全部, and after any manual stop. The file it just
@@ -275,6 +283,7 @@ extension AppModel {
         if ok {
             store.markApplied(id, hash: Sha1.hex(content))
             noteConfigContentChanged()
+            TunEgressRecord.update(YamlConfigBlocks.parse(content)["interface-name"] as? String ?? "")
             showToast("已切换配置「\(name)」", kind: .ok)
             await reconnect()
             await reapplyTUN(wasOn: wasTunOn, reason: "切换配置")
@@ -352,9 +361,11 @@ extension AppModel {
                 // file to the exact backup bytes (already hardened previously) and
                 // reload / restart the process cleanly.
                 await restoreConfigSnapshot(backupContent, at: engine.configFilePath)
+                // 备份里的 tun.enable 通常是 false，直接重载会把运行中的隧道一起拆掉。
+                if wasTunOn { engine.persistTunState(enabled: true, device: tunDevice) }
                 if reachable {
                     do {
-                        try await api.reloadConfig(path: engine.configFilePath)
+                        try await reloadConfigExpectingTUNWindow(engine.configFilePath)
                     } catch {
                         // Kernel rejected backup too or needs full restart (port changed):
                         await engine.restart(preferRoot: engine.isRoot)
@@ -366,6 +377,12 @@ extension AppModel {
                 }
                 api.applyController(fromConfigAt: engine.configFilePath)
                 await reconnect()
+                if wasTunOn {
+                    await refreshConfigs()
+                    if !tunOn { await reapplyTUN(wasOn: true, reason: "切换配置失败回滚") }
+                    showToast(tunOn ? diagnosis.headline : "\(diagnosis.headline)；TUN 未能恢复，已关闭",
+                              kind: .error)
+                }
             }
             store.save()
             return false
@@ -387,23 +404,7 @@ extension AppModel {
     /// (three duplicate static-route cleanups observed in helper logs). A caller
     /// arriving mid-run awaits the in-flight refresh instead of starting another.
     func refreshConfigs() async {
-        if let inflight = refreshConfigsTask {
-            await inflight.value
-            return
-        }
-        let task = Task {
-            await refreshConfigsBody()
-            // F14：登记由任务自己在跑完时清除。旧实现在调用方 await 之后才清，
-            // 留下「已登记但已完成」的窗口：晚到调用者 join 一个已完成的 task
-            // 立即返回，本轮事件被静默吞掉（快照早于事件，且没有下一轮）。
-            // 自清把窗口缩到零——登记在册的任务必然仍在跑（清除是 task body
-            // 的最后一步，MainActor 上无挂起点），晚到者要么并入在跑的一轮，
-            // 要么发起新刷新。清除只可能是本任务自己的登记：任务在跑期间
-            // 所有到达者都走 join 分支，不会替换登记。
-            refreshConfigsTask = nil
-        }
-        refreshConfigsTask = task
-        await task.value
+        await configRefresh.run { await self.refreshConfigsBody() }
     }
 
     private func refreshConfigsBody() async {
@@ -520,7 +521,7 @@ extension AppModel {
                 engine.isBusy = true
                 logKernel("TUN 接口已连续缺失 \(Int(lossVerdict.confirmedSeconds ?? 0))s（可能与其他 utun 服务冲突），正在自动关闭...")
                 noteTunInterfaceTeardown()
-                Task {
+                RefreshCoalescer.detachedFromRefresh {
                     defer {
                         self.engine.isBusy = false
                         self.tunAutoTeardownInFlight = false
@@ -1721,17 +1722,26 @@ extension AppModel {
         tunIPv6Gate = gate
         switch transition {
         case .none:
-            return
+            guard tunIPv6PatchPending else { return }
         case .wentAlive:
+            tunIPv6PatchPending = true
             logKernel("IPv6 上行恢复（物理路由 + 全球地址 + 主动探测均健康），解除 2000::/3 排除，v6 分流交还规则表")
         case .wentDead:
+            tunIPv6PatchPending = true
             logKernel("IPv6 上行断供（RA 停发/路由缺失/探测不可达），v6 排除出 TUN auto-route：v6 失败发生在内核层，应用毫秒级回退 IPv4")
         }
-        guard applyPatch, tunOn, reachable, !engine.isBusy else { return }
+        guard applyPatch, tunOn, reachable, !engine.isBusy else {
+            // 随后的开启流程会带上最新状态；其余情况保留待办，下一轮巡检补发。
+            if !applyPatch { tunIPv6PatchPending = false }
+            return
+        }
         engine.isBusy = true
         defer { engine.isBusy = false }
         let ok = await engine.patchConfig(["tun": tunPatchBody(enable: true)])
-        if ok { logKernel("TUN 路由表已按 IPv6 健康状态重新下发") }
+        if ok {
+            tunIPv6PatchPending = false
+            logKernel("TUN 路由表已按 IPv6 健康状态重新下发")
+        }
     }
 
     /// 三路采样：物理口 v6 默认路由、未过期全球地址、公共 v6 DNS 的 UDP 可达性。
@@ -2073,9 +2083,11 @@ extension AppModel {
     /// would have seen is re-detected by the 2-minute `verifyTUNConfig` sweep.
     /// - Parameter force: 绕过指纹门强制重推（契约 C1：用户条目写盘重载后，
     ///   自动条目必须重新 PATCH 进运行态，即使拓扑指纹没变）。其余守卫照旧。
-    func reconcileCoexistenceIfChanged(force: Bool = false) async {
-        guard tunOn, reachable, !engine.isBusy, !sleeping else { return }
-        guard Date() >= tunStateSettleUntil else { return }
+    /// - Parameter holdingEngine: 调用方已持有 `engine.isBusy` 且隧道已验收，跳过锁与稳定窗检查；
+    ///   不传就在持锁状态下调用会被静默跳过。
+    func reconcileCoexistenceIfChanged(force: Bool = false, holdingEngine: Bool = false) async {
+        guard tunOn, reachable, holdingEngine || !engine.isBusy, !sleeping else { return }
+        guard holdingEngine || Date() >= tunStateSettleUntil else { return }
         guard !coexistenceReconcileInFlight else { return }
         coexistenceReconcileInFlight = true
         defer { coexistenceReconcileInFlight = false }
@@ -2086,7 +2098,7 @@ extension AppModel {
         // LIFE-3：detect() 是百毫秒级 fork，窗口内用户可能刚关掉 TUN（或有
         // 自动 teardown 持锁）。入口守卫的结论到这里已经过期，PATCH enable:true
         // 之前必须复查，否则会把用户刚关的 TUN 静默重新打开。
-        guard tunOn, reachable, !engine.isBusy, !sleeping, !tunAutoTeardownInFlight else { return }
+        guard tunOn, reachable, holdingEngine || !engine.isBusy, !sleeping, !tunAutoTeardownInFlight else { return }
         let plan = Coexistence.plan(peers)
         let fp = Self.exclusionFingerprint(plan, direct: directExcludeActive)
         guard force || fp != lastCoexistenceFingerprint else { return }
@@ -2708,6 +2720,7 @@ extension AppModel {
                 return
             }
             tunEgressInterface = iface
+            TunEgressRecord.begin(current: engine.readConfigFile()?["interface-name"] as? String ?? "")
             engine.setTopLevelScalars(["interface-name": iface], writer: "applyTUNState(enable)")
             guard engine.readConfigFile()?["interface-name"] as? String == iface else {
                 showToast("出网网卡配置写入失败，TUN 未启用", kind: .error)
@@ -2715,8 +2728,10 @@ extension AppModel {
                 return
             }
         } else {
-            overrides["interface-name"] = ""
+            overrides["interface-name"] = userEgressInterface
         }
+        // 开启中途失败时，临时写入的出网口不得留在配置里。
+        defer { if want && !tunOn { restoreUserEgressInterface() } }
 
         // TUN requires root. Covers: core already up in user-mode, or the
         // !reachable branch above fell back to user-mode.
@@ -2815,7 +2830,7 @@ extension AppModel {
         // Do the local half of the teardown and treat it as done.
         if !want && !reachable {
             engine.forceTUNDisabled(writer: "applyTUNState(disable/unreachable)")
-            engine.setTopLevelScalars(["interface-name": ""], writer: "applyTUNState(disable/unreachable)")
+            restoreUserEgressInterface()
             tunOn = false
             Coexistence.commitProvenance(field: "route-exclude-address", injected: [])
             lastCoexistenceFingerprint = ""
@@ -3082,7 +3097,7 @@ extension AppModel {
                 if !want {
                     // 关闭已获内核确认后，同步撤销落盘的物理口覆盖，避免下次
                     // 非 TUN 启动仍沿用本次隧道的固定出网口。
-                    engine.setTopLevelScalars(["interface-name": ""], writer: "applyTUNState(disable)")
+                    restoreUserEgressInterface()
                     // TUN is now off — restore system DNS before anything else.
                     // The TUN fake-ip gateway (198.18.0.0) only answers while
                     // the tunnel is up; a downed utun black-holes all DNS.
@@ -3129,6 +3144,7 @@ extension AppModel {
                     let rebuilt = await rebuildTunnelByRestart(want: want,
                                                                reason: "\(reason)/PATCH 未被采纳")
                     if rebuilt {
+                        if !want { restoreUserEgressInterface() }
                         if !want, gatewayModeOn {
                             gatewayApplyInFlight = true
                             _ = await engine.setGatewayMode(enabled: false)
@@ -3195,6 +3211,18 @@ extension AppModel {
         }
         logKernel("TUN 重启重建：目标 \(want ? "开启" : "关闭")，实际 tunOn=\(tunOn)（来源：\(reason)）")
         return tunOn == want
+    }
+
+    /// 用户自己的「绑定网卡」设置；TUN 未改写时就是磁盘上的值。
+    private var userEgressInterface: String {
+        TunEgressRecord.userValue() ?? engine.readConfigFile()?["interface-name"] as? String ?? ""
+    }
+
+    func restoreUserEgressInterface() {
+        guard let value = TunEgressRecord.userValue() else { return }
+        if engine.setTopLevelScalars(["interface-name": value], writer: "restoreUserEgressInterface") {
+            TunEgressRecord.end()
+        }
     }
 
     /// 启用 TUN 前的运行态出网口确认。失败必须阻止 enable，而不是让
@@ -3335,15 +3363,17 @@ extension AppModel {
     func scheduleTUNDataPlaneProbe(reason: String, delay: TimeInterval = 0) {
         guard tunOn, reachable, !sleeping else { return }
         guard !tunDataPlaneRecoveryInFlight else { return }
-        guard !engine.isBusy, !tunAutoTeardownInFlight else { return }
-        guard Date() >= tunStateSettleUntil else { return }
+        guard !tunAutoTeardownInFlight else { return }
         guard Date() >= tunDataPlaneRecoveryCooldownUntil else { return }
 
         let now = Date()
+        let settleRemaining = tunStateSettleUntil.timeIntervalSince(now)
+        guard let delay = TUNProbeSchedule.delay(requested: delay, settleRemaining: settleRemaining,
+                                                 busy: engine.isBusy) else { return }
         // 饿死保底判据：距上次实际开跑超过 2×delay。delay==0 的调用本身
         // 就是立即排程，无饿死可言；lastRunDate==nil（从未跑过）也不算——
         // 首次调度后合并逻辑已保证任务不会被推晚。
-        let starved = delay > 0
+        let starved = settleRemaining <= 0 && delay > 0
             && tunProbeLastRunDate.map { now.timeIntervalSince($0) > delay * 2 } == true
 
         // 已有轮在跑：并入该轮。旧实现会 cancel 运行中的轮再重排——既打断
@@ -3381,6 +3411,9 @@ extension AppModel {
             if fireAfter > 0 {
                 try? await Task.sleep(nanoseconds: UInt64(fireAfter * 1_000_000_000))
             }
+            // 排程之后稳定窗可能又被延长，到点仍在窗内就再等一次，而不是丢掉这轮探测。
+            let settle = self.tunStateSettleUntil.timeIntervalSinceNow
+            if settle > 0 { try? await Task.sleep(nanoseconds: UInt64((settle + 0.5) * 1_000_000_000)) }
             guard !Task.isCancelled else { return }
             self.tunProbeScheduledFireDate = nil
             self.tunProbeRunning = true
@@ -3870,11 +3903,8 @@ extension AppModel {
             tunOn = true
             tunStateSettleUntil = Date().addingTimeInterval(Self.kTunBringUpSettleWindow)
             await enableTunnelDNS()
-            await reconcileCoexistenceIfChanged()
-            // Force a coexistence push even if fingerprint matches the pre-crash
-            // plan: static routes may have been wiped with the residual cleanup.
-            lastCoexistenceFingerprint = ""
-            await reconcileCoexistenceIfChanged()
+            // 残留清理可能抹掉了排除项，拓扑没变也要重推。
+            await reconcileCoexistenceIfChanged(force: true, holdingEngine: true)
         }
         let ifaceElapsed = String(format: "%.1f", Date().timeIntervalSince(t0))
         logKernel("TUN 自愈阶段: utun\(up ? "就绪" : "仍缺失") +\(ifaceElapsed)s")
@@ -4462,6 +4492,12 @@ extension AppModel {
     @discardableResult
     private func patchPersistentTransactionalBody(_ overrides: [String: Any]) async -> Bool {
         guard !overrides.isEmpty else { return true }
+        var overrides = overrides
+        let newEgress = overrides["interface-name"] as? String
+        if newEgress?.isEmpty == true, TunEgressRecord.userValue() != nil {
+            // 「自动」要等 TUN 关闭后生效：隧道运行时没有固定出网口会形成回环。
+            overrides["interface-name"] = engine.readConfigFile()?["interface-name"] as? String ?? ""
+        }
         let path = engine.configFilePath
         guard let backup = try? String(contentsOfFile: path, encoding: .utf8) else {
             // 读不到就没有回滚能力。宁可拒绝写入，也不能把一份没法还原的文件改坏。
@@ -4532,6 +4568,7 @@ extension AppModel {
             // `configs`；少了这一步，界面会停在旧值上直到下一次 60s 慢兜底。
             await refreshConfigs()
             noteConfigContentChanged()
+            if let newEgress { TunEgressRecord.update(newEgress) }
             return true
         }
 
@@ -4539,6 +4576,7 @@ extension AppModel {
             try await reloadConfigExpectingTUNWindow(path)
             await refreshConfigs()
             noteConfigContentChanged()
+            if let newEgress { TunEgressRecord.update(newEgress) }
             return true
         } catch {
             // 内核明确拒绝了这份配置：文件已经改过，必须还原，否则下次启动

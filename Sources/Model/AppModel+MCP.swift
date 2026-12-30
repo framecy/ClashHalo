@@ -1041,7 +1041,9 @@ extension AppModel {
                 // then verify interface + data-plane probe.
                 self.lastTunEnableAcceptedAt = .distantPast
                 self.tunStateSettleUntil = .distantPast
-                await self.applyTUNState(true, reason: "MCP run_self_heal 重建缺失的 TUN 接口")
+                _ = await awaitEngineIdle("MCP 重建 TUN 接口", timeout: 60) {
+                    await self.applyTUNState(true, reason: "MCP run_self_heal 重建缺失的 TUN 接口")
+                }
                 actions.append("rebuild_missing_tun_interface")
                 NetScanner.invalidateTunCache()
                 let ifaceAfter = await NetScanner.mihomoTunInterface(maxAge: 0)

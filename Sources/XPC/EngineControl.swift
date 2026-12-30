@@ -1994,20 +1994,10 @@ import SystemConfiguration
         }
     }
 
-    func setConfig(_ yaml: String) async -> (ok: Bool, error: String?) {
+    /// - Parameters tunDevice / tunEgress: 运行中隧道的设备名与出网口。调用方须在覆盖
+    ///   config.yaml 之前取出；丢失会让隧道换到别的接口名或从错误的网卡出去。
+    func setConfig(_ yaml: String, tunDevice: String?, tunEgress: String) async -> (ok: Bool, error: String?) {
         let path = configFilePath
-        // The pinned utun name lives in the file, but profiles don't carry it.
-        // Capture it before the write below overwrites the file: a reload that
-        // restores `tun.enable` without the pin brings the tunnel back on a
-        // kernel-assigned utun while the health check still accepts only the
-        // pinned name — see `persistTunState` for the teardown loop that causes.
-        let previousTunDevice = tunDevicePin()
-        // 同一个理由也适用于出网口：profile 里没有 `interface-name`，丢掉的后果是
-        // TUN 退回 auto-detect-interface 自己挑网卡——多网卡机器上就是「代理从错误
-        // 的网卡出去」。2026-11-27 实测磁盘上的 interface-name 在一次开启成功后被
-        // 清成 ""，而审计日志只记到 `setTopLevelScalars(_:)` 这一级，定位不到调用点；
-        // 所以这里写盘前抓取、reload 前补回，让 profile 重载不再可能抹掉它。
-        let previousInterfaceName = (readConfigFile()?["interface-name"] as? String) ?? ""
         // CFG-3：写盘失败必须传播。旧实现忽略 writeConfig 的 Bool，磁盘满/权限
         // 坏时照样 reload 旧文件并报「已切换」——假成功。
         guard writeConfig(yaml, to: path) else {
@@ -2041,9 +2031,9 @@ import SystemConfiguration
             // 原样写回，让 reload 在同一接口上带回隧道；内核不可达或 TUN 本来
             // 没开才保持 false——“不让 profile 自动带起 TUN”的原语义不变。
             if await runtimeTunEnabled() {
-                persistTunState(enabled: true, device: previousTunDevice, writer: "setConfig.reload")
-                if !previousInterfaceName.isEmpty {
-                    setTopLevelScalars(["interface-name": previousInterfaceName],
+                persistTunState(enabled: true, device: tunDevice, writer: "setConfig.reload")
+                if !tunEgress.isEmpty {
+                    setTopLevelScalars(["interface-name": tunEgress],
                                        writer: "setConfig.preserveEgress")
                 }
             } else {

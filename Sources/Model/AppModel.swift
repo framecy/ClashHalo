@@ -475,7 +475,9 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
     /// 即按断供处理，`tunPatchBody` 据此增删 `2000::/3` 排除项。运行时状态，
     /// 不落盘；由 30s 巡检 / 唤醒 / applyTUNState 前置采样推进。setter 故意
     /// internal：唯一推进点是 AppModel+Config 的 `refreshTUNIPv6Gate`。
-    internal(set) var tunIPv6Gate = TUNIPv6Health.Gate()
+    var tunIPv6Gate = TUNIPv6Health.Gate()
+    /// 闸门状态已变但尚未下发到内核。
+    var tunIPv6PatchPending = false
     /// True while a TUN *data-plane* self-heal is mid-flight (probe-confirmed
     /// dead fd → full process rebuild). Distinct from `tunAutoTeardownInFlight`
     /// (which tears TUN *off* when the interface is gone) because recovery keeps
@@ -647,10 +649,7 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
     /// the field as paired "检测到网络拓扑变化"/"静态路由同步 成功" lines 85 ms
     /// apart, i.e. two whole-block `tun` PATCHes for one topology change.
     var coexistenceReconcileInFlight = false
-    /// Coalesces concurrent refreshConfigs callers onto one in-flight run
-    /// (see refreshConfigs) — the path-update storm used to stack 3+ parallel
-    /// runs that raced the static-route inject/cleanup XPC calls.
-    var refreshConfigsTask: Task<Void, Never>?
+    let configRefresh = RefreshCoalescer()
     /// User intent for 网关中枢. Persisted so a restart restores a deliberate ON,
     /// but never auto-flips from residual config (see refreshConfigs).
     /// Kept as `@Published` (not `@AppStorage`) so EnvironmentObject views
@@ -1107,6 +1106,8 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
             await api.probe(timeout: 0.25)
             let alive = api.reachable
             mark("probe(reachable=\(alive))")
+            // 上次带着 TUN 异常退出时，临时出网口仍留在配置里。
+            if !alive { restoreUserEgressInterface() }
 
             // Residual cleanup only applies when no kernel is running, and it is
             // the slow part (networksetup forks behind an XPC round trip). Detach
@@ -2263,40 +2264,25 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
                         // forever and block all later toggles (see the analogous
                         // teardown pattern in verifyTUNConfig / refreshConfigs B10).
                         engine.isBusy = true
-                        defer { engine.isBusy = false }
-                        let currentIface = await EngineControl.defaultInterface()
-                        let ifaceMoved = currentIface != nil && currentIface != lastInterface
-                        // Recorded unconditionally, so a value left stale by the
-                        // settle window below cannot fire a rebuild once it closes.
-                        if let iface = currentIface { lastInterface = iface }
-                        // Bringing TUN up *is* a path change: creating utun100 and
-                        // injecting the exclude routes moves the default interface,
-                        // and NWPathMonitor reports it milliseconds later. Reading
-                        // that as an external NIC switch made the enable rebuild the
-                        // tunnel it had just finished building — two
-                        // `PATCH(enable=true)` 250 ms apart, each dropping every live
-                        // connection. The settle window already guards refreshConfigs,
-                        // verifyTUNConfig and the coexistence paths against this same
-                        // storm; this was the one handler still reacting to it, and
-                        // the only one that answered by rebuilding the tunnel.
-                        //
-                        // A genuine NIC change inside the 10 s window is therefore
-                        // deferred, not lost: verifyTUNConfig re-checks on its 30 s
-                        // cadence once the window closes.
-                        if (onlineChanged || ifaceMoved) && Date() >= tunStateSettleUntil
-                            && !tunFlapAbandoned && !sleeping {
-                            await applyTUNState(true, reason: "网络路径变化")
-                        } else {
-                            // No NIC change, but a peer tunnel may have connected,
-                            // disconnected, or had its accepted subnets change —
-                            // none of which moves the default route. Cheap because
-                            // it PATCHes only when the plan fingerprint moves.
-                            await reconcileCoexistenceIfChanged()
+                        var rebuilt = false, ifaceMoved = false
+                        do {
+                            defer { engine.isBusy = false }
+                            let currentIface = await EngineControl.defaultInterface()
+                            ifaceMoved = currentIface != nil && currentIface != lastInterface
+                            // Recorded unconditionally, so a value left stale by the
+                            // settle window below cannot fire a rebuild once it closes.
+                            if let iface = currentIface { lastInterface = iface }
+                            // Bringing TUN up *is* a path change: the settle window keeps
+                            // its own path-update storm from rebuilding the tunnel again.
+                            if (onlineChanged || ifaceMoved) && Date() >= tunStateSettleUntil
+                                && !tunFlapAbandoned && !sleeping {
+                                await applyTUNState(true, reason: "网络路径变化")
+                                rebuilt = true
+                            }
                         }
-                        // Topology change itself never restarts the kernel for a
-                        // data-plane fault — normal detach/attach is common and
-                        // must not thrash mihomo. After the route table settles,
-                        // a DNS probe decides whether the fd is still live.
+                        // 必须在放锁之后：对账与探测都会拒绝在内核忙时执行。
+                        // 对端隧道上下线、网段增减不会移动默认路由，只能靠这次对账发现。
+                        if !rebuilt { await reconcileCoexistenceIfChanged() }
                         if onlineChanged || ifaceMoved {
                             scheduleTUNDataPlaneProbe(reason: "网络拓扑变化", delay: 2.5)
                         }

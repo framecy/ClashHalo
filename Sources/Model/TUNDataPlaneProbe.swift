@@ -362,3 +362,13 @@ struct TUNDataPlaneHealthState {
         alternateTripLatch = false
     }
 }
+
+/// 数据面探测的排程时刻。
+enum TUNProbeSchedule {
+    /// 稳定窗内的请求顺延到窗口结束，而不是丢弃；持锁时只接受稍后执行的请求，
+    /// 到点由执行方再次检查锁。返回 nil 表示本次不排程。
+    static func delay(requested: TimeInterval, settleRemaining: TimeInterval, busy: Bool) -> TimeInterval? {
+        let delay = settleRemaining > 0 ? max(requested, settleRemaining + 0.5) : requested
+        return busy && delay <= 0 ? nil : delay
+    }
+}
