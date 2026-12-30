@@ -698,6 +698,71 @@ public enum ProxyServicePlan {
 
 // MARK: - Helper input validation
 
+/// Decides which loopback proxies the Helper may switch off after its client died.
+/// Judged per service and per protocol, so another proxy app's settings survive
+/// even on a service that also carries ours.
+public enum LoopbackProxyCleanup {
+    public enum ProxyKind: String, CaseIterable {
+        case http = "webproxy"
+        case https = "securewebproxy"
+        case socks = "socksfirewallproxy"
+
+        public var readCommand: String { "-get" + rawValue }
+        public var stateCommand: String { "-set" + rawValue + "state" }
+    }
+
+    public struct Target: Equatable {
+        public let service: String
+        public let kind: ProxyKind
+        public let port: Int
+
+        public init(service: String, kind: ProxyKind, port: Int) {
+            self.service = service
+            self.kind = kind
+            self.port = port
+        }
+    }
+
+    public struct Scan: Equatable {
+        public var targets: [Target] = []
+        /// Services with a setting that could not be read; left untouched.
+        public var unreadable: [String] = []
+
+        public init() {}
+    }
+
+    /// - Parameter ourPort: The port this Helper last wrote, nil when it restarted
+    ///   and forgot. Then only dead ports qualify: they are broken no matter who set
+    ///   them, while a live one may belong to another proxy app.
+    /// - Parameter isDead: Must return true only when nothing is proven to listen.
+    public static func scan(services: [String], ourPort: Int?,
+                            read: (String, ProxyKind) -> String?,
+                            isDead: (Int) -> Bool) -> Scan {
+        var result = Scan()
+        var deadPorts: [Int: Bool] = [:]
+        for service in services {
+            for kind in ProxyKind.allCases {
+                guard let output = read(service, kind) else {
+                    if !result.unreadable.contains(service) { result.unreadable.append(service) }
+                    continue
+                }
+                let proxy = ProxyServicePlan.parseGetProxyOutput(output)
+                guard proxy.enabled, let port = proxy.port,
+                      ["127.0.0.1", "::1", "localhost"].contains(proxy.host ?? "") else { continue }
+                if port != ourPort {
+                    // The probe is IPv4 only, so it says nothing about a listener on ::1.
+                    guard proxy.host == "127.0.0.1" else { continue }
+                    let dead = deadPorts[port] ?? isDead(port)
+                    deadPorts[port] = dead
+                    guard dead else { continue }
+                }
+                result.targets.append(Target(service: service, kind: kind, port: port))
+            }
+        }
+        return result
+    }
+}
+
 /// Strict shapes for values crossing the XPC boundary into `route`/`ifconfig`.
 /// This is the last gate that keeps a malformed request from becoming a
 /// surprising shell argument.

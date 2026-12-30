@@ -9,13 +9,24 @@ public class ProxyManager {
     /// 确认 127.0.0.1:port 有内核在监听。mixed-port 没在监听时写系统代理，
     /// 等于把整机流量指进黑洞。
     private static func loopbackListenerAlive(port: Int) -> Bool {
-        guard port > 0, port <= 65535 else { return false }
+        loopbackConnectError(port: port) == 0
+    }
+
+    /// 只有连接被明确拒绝才算无人监听；超时或本机资源不足时不能下结论，
+    /// 否则会把别人正在用的代理当成残留。
+    private static func loopbackPortIsDead(_ port: Int) -> Bool {
+        loopbackConnectError(port: port) == ECONNREFUSED
+    }
+
+    /// 0 表示连上了；其余为 errno。
+    private static func loopbackConnectError(port: Int) -> Int32 {
+        guard port > 0, port <= 65535 else { return EINVAL }
         let fd = socket(AF_INET, SOCK_STREAM, 0)
-        guard fd >= 0 else { return false }
+        guard fd >= 0 else { return errno }
         defer { close(fd) }
         // 非阻塞 connect + 0.5s poll 上限，连不上时不拖住 Helper 线程。
         let flags = fcntl(fd, F_GETFL, 0)
-        guard flags >= 0 else { return false }
+        guard flags >= 0 else { return errno }
         _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
         var addr = sockaddr_in()
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
@@ -27,14 +38,14 @@ public class ProxyManager {
                 connect(fd, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
             }
         }
-        if connectResult == 0 { return true }
-        guard errno == EINPROGRESS else { return false }
+        if connectResult == 0 { return 0 }
+        guard errno == EINPROGRESS else { return errno }
         var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
-        guard poll(&pfd, 1, 500) > 0 else { return false }
+        guard poll(&pfd, 1, 500) > 0 else { return ETIMEDOUT }
         var soErr: Int32 = 0
         var len = socklen_t(MemoryLayout<Int32>.size)
-        getsockopt(fd, SOL_SOCKET, SO_ERROR, &soErr, &len)
-        return soErr == 0
+        guard getsockopt(fd, SOL_SOCKET, SO_ERROR, &soErr, &len) == 0 else { return errno }
+        return soErr
     }
 
     /// Apply system-proxy settings to every non-virtual active service and report
@@ -306,24 +317,23 @@ public class ProxyManager {
         return httpOn && httpHost == "127.0.0.1"
     }
 
-    /// Whether any enabled network service routes HTTP/HTTPS/SOCKS through a
-    /// loopback proxy. Queried via `networksetup` because the dynamic-store proxy
-    /// snapshot is unreliable inside a root LaunchDaemon with no user session.
-    /// - Parameter port: Only a proxy on THAT port counts as ours, so another proxy
-    ///   app's settings survive. nil matches any loopback proxy, for a helper that
-    ///   restarted and forgot the port: there, avoiding a dead proxy wins.
-    public static func anyServiceProxiesToLoopback(port: Int? = nil) -> Bool {
-        for svc in enabledNetworkServices() {
-            for cmd in ["-getwebproxy", "-getsecurewebproxy", "-getsocksfirewallproxy"] {
-                guard let out = runOutput([cmd, svc]) else { continue }
-                let parsed = ProxyServicePlan.parseGetProxyOutput(out)
-                let loopback = parsed.host == "127.0.0.1" || parsed.host == "::1"
-                    || parsed.host == "localhost"
-                let portMatches = port.map { $0 == parsed.port } ?? true
-                if parsed.enabled && loopback && portMatches { return true }
-            }
-        }
-        return false
+    /// Loopback proxies that may be switched off after the client died, on every enabled
+    /// service including offline adapters. Queried via `networksetup` because the
+    /// dynamic-store proxy snapshot is unreliable inside a root LaunchDaemon with no
+    /// user session.
+    public static func scanLeftoverProxies(ourPort: Int?) -> LoopbackProxyCleanup.Scan {
+        LoopbackProxyCleanup.scan(
+            services: enabledNetworkServices(), ourPort: ourPort,
+            read: { service, kind in
+                runOutput([kind.readCommand, service])
+                    ?? runOutput([kind.readCommand, service], timeout: writeCmdTimeout)
+            },
+            isDead: loopbackPortIsDead)
+    }
+
+    /// Returns the targets that could not be switched off.
+    public static func turnOff(_ targets: [LoopbackProxyCleanup.Target]) -> [LoopbackProxyCleanup.Target] {
+        targets.filter { !run([$0.kind.stateCommand, $0.service, "off"]) }
     }
 
     /// Clean up TUN residual after mihomo exits.

@@ -1053,14 +1053,10 @@ class HelperDelegate: NSObject, NSXPCListenerDelegate {
         Helper.stateLock.lock()
         let rememberedPort = Helper.stateLastProxyPort
         Helper.stateLock.unlock()
-        // A loopback proxy is ours to clear only when it points at the port we last
-        // wrote; an unscoped match would wipe a co-resident proxy app's settings
-        // (Surge / ClashX). Unscoped remains only as the fallback when the helper
-        // restarted and forgot the port, where avoiding a blackout takes priority.
-        let loopbackProxyLive = ProxyManager.anyServiceProxiesToLoopback(
-            port: rememberedPort > 0 ? rememberedPort : nil)
+        let ourPort = rememberedPort > 0 ? rememberedPort : nil
+        let leftoverProxies = ProxyManager.scanLeftoverProxies(ourPort: ourPort)
         let orphanRootKernel = isRootMihomoRunning()
-        let cleanProxy = hadProxy || loopbackProxyLive
+        let cleanProxy = hadProxy || !leftoverProxies.targets.isEmpty
         let cleanKernel = hadMihomo || orphanRootKernel
 
         guard cleanKernel || cleanProxy || hadGateway else {
@@ -1076,7 +1072,7 @@ class HelperDelegate: NSObject, NSXPCListenerDelegate {
             return
         }
 
-        log("handleClientExit for pid \(pid): cleaning (mihomo=\(hadMihomo)/orphanRoot=\(orphanRootKernel) proxy=\(hadProxy)/loopbackLive=\(loopbackProxyLive) gateway=\(hadGateway))")
+        log("handleClientExit for pid \(pid): cleaning (mihomo=\(hadMihomo)/orphanRoot=\(orphanRootKernel) proxy=\(hadProxy)/leftover=\(leftoverProxies.targets.count) gateway=\(hadGateway))")
 
         if cleanKernel {
             Helper.stopMihomoInternal()
@@ -1086,11 +1082,13 @@ class HelperDelegate: NSObject, NSXPCListenerDelegate {
         Helper.cleanupAllExcludeRoutesInternal()
         Helper.routesLock.unlock()
 
-        // A loopback proxy with no kernel behind it is a blackout, so clear it
-        // regardless of session memory.
-        if cleanProxy {
-            let proxyReset = ProxyManager.setSystemProxy(enabled: false, port: 7890)
-            log("handleClientExit: system proxy disabled (\(proxyReset))")
+        // A loopback proxy with no kernel behind it is a blackout. Scan again now that the
+        // kernel is stopped: if the port was forgotten, only a dead port reveals our proxy.
+        if cleanProxy || cleanKernel {
+            let scan = ProxyManager.scanLeftoverProxies(ourPort: ourPort)
+            let failed = ProxyManager.turnOff(scan.targets)
+            let done = scan.targets.filter { !failed.contains($0) }.map { "\($0.service)/\($0.kind.rawValue):\($0.port)" }
+            log("handleClientExit: system proxy cleared=\(done) failed=\(failed.map(\.service)) unreadable=\(scan.unreadable)")
         }
 
         // Both steps are no-ops when there is nothing to undo, so run them

@@ -153,6 +153,48 @@ for name in ["Shadowrocket", "WireGuard", "Tailscale Tunnel", "ZeroTier One", "O
 expect(!ProxyServicePlan.isSkippableService("Wi-Fi"), "Wi-Fi 不被排除")
 expect(!ProxyServicePlan.isSkippableService("USB 10/100/1000 LAN"), "USB 物理网卡不被排除")
 
+section("LoopbackProxyCleanup — 客户端退出后只清理自己的代理")
+typealias Cleanup = LoopbackProxyCleanup
+func readback(_ port: Int, host: String = "127.0.0.1", on: Bool = true) -> String {
+    "Enabled: \(on ? "Yes" : "No")\nServer: \(host)\nPort: \(port)\nAuthenticated Proxy Enabled: 0\n"
+}
+func cleaned(_ settings: [String: [Cleanup.ProxyKind: String]], ourPort: Int?, live: Set<Int>,
+             unreadable: Set<String> = []) -> (targets: [String], unreadable: [String]) {
+    let scan = Cleanup.scan(services: settings.keys.sorted(), ourPort: ourPort,
+                            read: { unreadable.contains($0) ? nil : settings[$0]?[$1] ?? readback(0, host: "", on: false) },
+                            isDead: { !live.contains($0) })
+    return (scan.targets.map { "\($0.service)/\($0.kind.rawValue)" }, scan.unreadable)
+}
+func all(_ text: String) -> [Cleanup.ProxyKind: String] { [.http: text, .https: text, .socks: text] }
+
+let ours = cleaned(["Wi-Fi": all(readback(7890)), "已拔线网卡": all(readback(7890)), "Surge 网卡": all(readback(6152))],
+                   ourPort: 7890, live: [7890, 6152])
+expect(ours.targets.filter { $0.hasPrefix("Wi-Fi/") }.count == 3, "自己的三种代理都关闭")
+expect(ours.targets.filter { $0.hasPrefix("已拔线网卡/") }.count == 3, "离线网卡上的残留也关闭")
+expect(!ours.targets.contains { $0.hasPrefix("Surge") }, "其他应用正在使用的代理不受影响")
+
+let mixed = cleaned(["Wi-Fi": [.http: readback(7890), .https: readback(7890), .socks: readback(6153)]],
+                    ourPort: 7890, live: [6153])
+expect(mixed.targets == ["Wi-Fi/webproxy", "Wi-Fi/securewebproxy"], "同一网卡上别人的 SOCKS 代理保留")
+
+expect(cleaned(["Wi-Fi": all(readback(6152))], ourPort: 7890, live: [6152]).targets.isEmpty,
+       "代理已被其他应用接管时什么都不关")
+expect(cleaned(["Wi-Fi": all(readback(6152))], ourPort: nil, live: [6152]).targets.isEmpty,
+       "Helper 重启忘记端口时，不碰仍在工作的代理")
+expect(cleaned(["Wi-Fi": all(readback(7890))], ourPort: nil, live: []).targets.count == 3,
+       "Helper 重启忘记端口时，无人监听的代理仍会清掉，避免断网")
+expect(cleaned(["Wi-Fi": all(readback(8080, host: "proxy.example.com"))], ourPort: 8080, live: []).targets.isEmpty,
+       "公司等远程代理不碰，即使端口相同")
+expect(cleaned(["Wi-Fi": all(readback(7890, on: false))], ourPort: 7890, live: []).targets.isEmpty, "已关闭的代理不重复处理")
+expect(cleaned(["Wi-Fi": all(readback(6152, host: "::1"))], ourPort: 7890, live: []).targets.isEmpty,
+       "别人只监听 IPv6 的代理不会被当成无人监听")
+let partly = cleaned(["A": all(readback(7890)), "B": all(readback(7890))], ourPort: 7890, live: [], unreadable: ["A"])
+expect(partly.unreadable == ["A"] && partly.targets.count == 3, "读不到的网卡单独报告，不影响其余网卡")
+expect(Cleanup.ProxyKind.allCases.map(\.stateCommand)
+        == ["-setwebproxystate", "-setsecurewebproxystate", "-setsocksfirewallproxystate"]
+       && Cleanup.ProxyKind.allCases.map(\.readCommand)
+        == ["-getwebproxy", "-getsecurewebproxy", "-getsocksfirewallproxy"], "networksetup 命令名正确")
+
 print("")
 if failures > 0 {
     print("✗ \(failures)/\(checks) 项失败")
