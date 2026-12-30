@@ -2,32 +2,18 @@ import Foundation
 
 // MARK: - 订阅（proxy-provider）→ 策略组（proxy-group）归属
 //
-// 纯逻辑：无 SwiftUI、无文件 IO、无 MainActor，可单独编译进回归套件
-// （`Tests/ProviderGroupBinding`，登记在 `Scripts/run-tests.sh`）。
+// 订阅归属改写的唯一入口。订阅节点只有被某个策略组的 `use:` 引用才会出现在「代理节点」页。
 //
-// 为什么需要它：订阅节点只有被某个策略组的 `use:` 引用才会出现在「代理节点」
-// 页。旧实现（`EngineControl.writeProxyProviders` 第 4 步）把**第一个**策略组的
-// `use:` 整块重写成「当前全部 provider」——用户无法按组分配，改名还会静默退出
-// 所有组。这里把「解析组 / 查归属 / 按目标归属改写 YAML」收敛成唯一入口。
-//
-// 解析口径与 `ProviderUsage` 完全一致（同一份行扫描，不引入第二套 YAML 理解）：
-//   - 使用 ProviderUsage 的任意空格缩进 scanner，不再维护第二份组边界；
-//   - `use:` 支持块状列表与带转义的内联数组两种写法；
-//   - 不解析锚点、多行标量、`use: [` 换行续写的流式数组；看不懂的行原样保留。
-//
-// 改写原则（回归套件逐字节钉住）：
-//   - 只动目标组里的 `use:`；未受影响的组、`proxies:`、`rules:`、注释全部原样；
-//   - 已有条目顺序不重排，新条目追加到末尾；块内注释不删除；
-//   - 名字统一加双引号写入；比较时走 `ProviderUsage.scalar` 去引号/注释。
+// 解析必须复用 `ProviderUsage` 的扫描器，不另建第二套组边界；看不懂的行原样保留。
+// 改写只动目标组里的 `use:`：其他内容与注释原样保留，已有条目不重排，新条目追加到末尾。
 
 enum ProviderGroupBinding {
 
     typealias Group = ProviderUsage.Group
 
-    /// 读取与 ProviderUsage.groupNames 使用同一 scanner，不另建名称正则。
     static func groups(in yaml: String) -> [Group] { ProviderUsage.scanGroups(in: yaml) }
 
-    /// IO 前能力预检；有不支持的组时不能“成功”返回一半改写。
+    /// 写盘前的能力预检：有不支持的组时必须拒绝，不能返回只改了一半的结果。
     static func supportsRewrite(_ yaml: String,
                                 desired: [String: Set<String>],
                                 removed: Set<String>,
@@ -61,10 +47,8 @@ enum ProviderGroupBinding {
         return true
     }
 
-    /// provider → 显式引用它的组名（按文件顺序，组内去重）。
-    ///
-    /// 只统计 `use:`；`include-all-providers` 组的成员来自全部订阅，不算显式引用
-    /// （UI 另有展示，避免把「组里能看到节点」误报成「用户选了这个组」）。
+    /// provider → 显式引用它的组名。只统计 `use:`；`include-all-providers` 组不算，
+    /// 否则会把「组里能看到节点」误报成「用户选了这个组」。
     static func membership(in yaml: String) -> [String: [String]] {
         var map: [String: [String]] = [:]
         for group in groups(in: yaml) {
@@ -80,12 +64,9 @@ enum ProviderGroupBinding {
 
     // MARK: - 改写
 
-    /// 按目标归属改写 YAML。
-    /// - `desired`: 本次要调整归属的 provider → 目标组集合（只包含被编辑的订阅）。
-    /// - `removed`: 本次删除的 provider（从所有组的 `use:` 里清掉）。
-    /// - `renamed`: 旧名 → 新名（先把引用原位换名，再按 `desired` 收敛）。
-    ///
-    /// 未出现在 `desired` 里的 provider 不受影响；`include-all-providers` 组跳过。
+    /// - `desired`: 被编辑的订阅 → 目标组集合；未出现的 provider 不受影响。
+    /// - `removed`: 从所有组的 `use:` 里清掉。
+    /// - `renamed`: 旧名 → 新名，先原位换名，再按 `desired` 收敛。
     static func rewrite(_ yaml: String,
                         desired: [String: Set<String>],
                         removed: Set<String>,
@@ -133,7 +114,6 @@ enum ProviderGroupBinding {
                 }
             }
 
-            // 目标里包含了被删的 provider：以 removed 为准。
             if final.contains(where: { removed.contains($0) }) {
                 final.removeAll { removed.contains($0) }
                 needsChange = true
@@ -180,7 +160,6 @@ enum ProviderGroupBinding {
         var out = lines
         let itemIndent = group.itemIndent ?? (group.fieldIndent + 2)
 
-        // 收集块状条目行（注释/空行跳过，遇到同缩进字段或组边界即结束）。
         var entryLines: [Int] = []
         var j = useLine + 1
         while j < out.count {
@@ -194,7 +173,6 @@ enum ProviderGroupBinding {
             j += 1
         }
 
-        // 逐条决定保留/换名/删除，保持原顺序。
         var emitted = Set<String>()
         var deleteIndexes: [Int] = []
         for idx in entryLines {
@@ -216,7 +194,6 @@ enum ProviderGroupBinding {
         }
         for idx in deleteIndexes.reversed() { out.remove(at: idx) }
 
-        // 追加新增条目：接在最后一个块状条目之后；没有条目就接在 use: 之后。
         let additions = final.filter { !emitted.contains($0) }
         if !additions.isEmpty {
             var insertAt = useLine + 1
@@ -236,7 +213,7 @@ enum ProviderGroupBinding {
             out.insert(contentsOf: additions.map { prefix + "- \"\(escape($0))\"" + eol }, at: insertAt)
         }
 
-        // 最后一条也删掉：整块 use: 移除（块内注释/空行留给组，不误删）。
+        // 没有条目时移除 use: 行，块内注释和空行保留。
         if final.isEmpty {
             out.remove(at: useLine)
         }
@@ -249,7 +226,6 @@ enum ProviderGroupBinding {
         var block = [indent + "use:"]
         block += final.map { indent + "  - \"\(escape($0))\"" }
 
-        // 插在 type: 之后；没有 type 就插在组起始行之后。
         var anchor = group.startLine
         var k = group.startLine + 1
         while k < min(group.endLine, out.count) {
@@ -263,11 +239,8 @@ enum ProviderGroupBinding {
         return out
     }
 
-    /// 把行尾注释从正文里拆出来（`    # 备注`，含分隔空白）。
-    ///
-    /// 不能用 `YamlScalar.stripInlineComment` 的长度差来切：它会把**行首缩进**
-    /// 一起 trim 掉，缩进行里算出来的后缀会错位（实测把 `"OLD"` 又拼回了一截）。
-    /// 这里只做一件事：跳过引号内的 `#`，找到空白分隔的注释起点。
+    /// 不能用 `YamlScalar.stripInlineComment` 的长度差来切：它会把行首缩进一起去掉，
+    /// 算出来的后缀会错位。
     private static func splitComment(_ raw: String) -> (body: String, comment: String) {
         ProviderConfiguration.splitComment(raw)
     }

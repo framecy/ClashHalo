@@ -36,51 +36,40 @@ struct ConnectionsPage: View {
         let id = UUID()
         let node: RuleNode?
         let conn: Conn
-        /// 打开弹窗那一刻的真实目标名快照（策略组 + 节点 + 内置 + config.yaml 里的组）。
-        /// 用快照而不是每次求值：`AppModel.ruleTargetNames` 会读一次 config.yaml，
-        /// 不能放在 body / sheet 闭包的渲染路径上反复执行。
+        /// 打开弹窗那一刻的快照。`AppModel.ruleTargetNames` 会读一次 config.yaml，
+        /// 不能放在 body / sheet 闭包里反复求值。
         let knownTargets: Set<String>
-        /// 同一刻的节点名快照（内存态，无读盘）。CFG-17：目标下拉要把节点名
-        /// 与文件独有组区分开（节点标「（节点）」），只有 knownTargets 推不出类型。
+        /// 同一刻的节点名快照。目标下拉要区分节点与文件独有组，只有 knownTargets 推不出类型。
         let nodeNames: Set<String>
     }
 
-    /// Domain-aggregated row for "聚合" view: folds every active Conn sharing
-    /// the same host into one expandable row. Useful when a single backend
-    /// (e.g. gateway.icloud.com) opens dozens of independent sessions — one
-    /// collapsed row surfaces "who keeps phoning home" cleanly.
     struct ConnGroup: Identifiable {
-        let id: String          // host, falls back to dstIP
+        let id: String
         var host: String
-        var dstIPHint: String   // representative IP:port from first member
-        var processes: String   // joined unique processes (top 2 + "+N")
-        var rule: String        // representative rule of max-rate member
-        var chain: String       // representative chain
+        var dstIPHint: String
+        var processes: String
+        var rule: String
+        var chain: String
         var count: Int
         var isDirect: Bool
         var upRate: Int64
         var downRate: Int64
         var upTotal: Int64
         var downTotal: Int64
-        var members: [Conn]    // sorted by combined rate desc
+        var members: [Conn]
     }
 
-    // Sort & Selection
     @State private var sortOrder = [KeyPathComparator(\Conn.downRate, order: .reverse)]
     @State private var selection: Conn.ID? = nil
 
-    // Rule Editor
     @StateObject private var ruleModel = RuleEditorModel(targetFilePath: "")
     @State private var activeRuleEdit: RuleEditContext? = nil
 
-    // Cached filter/sort — recompute only when inputs change (not every body pass).
     @State private var filteredRows: [Conn] = []
     @State private var filterFingerprint: String = ""
 
     private func recomputeFilteredRowsIfNeeded() {
         let source = selectedTab == 0 ? VM.conns : VM.closedConnections
-        // Fingerprint source identity + query + tab + sort keys. Conn is Equatable;
-        // using count + first/last id + rate sum is a cheap churn detector.
         let rateSum = source.reduce(into: Int64(0)) { $0 += $1.downRate &+ $1.upRate }
         let head = source.first?.id ?? "-"
         let tail = source.last?.id ?? "-"
@@ -93,12 +82,9 @@ struct ConnectionsPage: View {
     }
 
     var body: some View {
-        // UI-4：聚合 tab 的计数与列表必须同源。filteredRows 在 tab=2 时落到
-        // VM.closedConnections（聚合只统计活跃连接），拿它计数会显示已关闭条数。
-        // 这里算一次，顶栏计数与聚合视图共用，避免 body 每拍重复聚合两遍。
+        // 聚合 tab 的计数与列表必须同源：此时 filteredRows 取的是已关闭连接，不能拿来计数。
         let aggGroups = selectedTab == 2 ? aggregateGroups() : []
         return VStack(spacing: 0) {
-            // 单一 57pt 顶栏：协议下拉进 leading，高级筛选收进「筛选」Popover，不再常驻第二横条。
             PageToolbar(title: "连接", leading: {
                 DSSegmentedControl(selection: $selectedTab, choices: [
                     DSChoice("连接中", 0),
@@ -231,9 +217,8 @@ struct ConnectionsPage: View {
         .onChange(of: sortOrder) { _, _ in recomputeFilteredRowsIfNeeded() }
         .onChange(of: VM.conns) { _, _ in if !paused { recomputeFilteredRowsIfNeeded() } }
         .onChange(of: VM.closedConnections) { _, _ in if !paused { recomputeFilteredRowsIfNeeded() } }
-        // UI-1：内核未就绪时打开本页，start() 的 reachable guard 会直接返回，
-        // 之后内核恢复也没有人再调 start —— 页面永久失联，只能切走再切回。
-        // reachable 变真时补一次 start（start 内部的 guard 保留，幂等）。
+        // 内核未就绪时 start() 会直接返回，所以 reachable 变真时必须补一次 start（幂等），
+        // 否则页面一直收不到数据。
         .onChange(of: M.reachable) { _, up in
             if up { VM.start() }
         }
@@ -262,15 +247,12 @@ struct ConnectionsPage: View {
                     ruleModel.addNode(newNode)
                 }
 
-                // Transactional path (backup + reload + rollback on failure) —
-                // the previous direct `ruleModel.save()` + reload had no
-                // validation and no rollback, diverging from RulesPage.
+                // Must go through the transactional path: backup, reload, and rollback on failure.
                 M.applyRuleEditorSave(save: { ruleModel.save() }) { ok in
                     if ok {
                         M.closeConnection(id: ctx.conn.id)
                     }
-                    // UI-9：保存失败（写入被拒 / reload 回滚 / 抢不到锁）时
-                    // 弹窗保留，编辑内容不丢；成功才由表单自己 dismiss。
+                    // 保存失败时弹窗保留，编辑内容不丢。
                     finished(ok)
                 }
             }
@@ -293,9 +275,8 @@ struct ConnectionsPage: View {
             || c.rule.localizedCaseInsensitiveContains(q)
     }
 
-    /// 表格「来源」列的判定。本机地址集合用 `M.localIPs`（连接快照每拍刷新一次），
-    /// 不在这里逐行调 `getifaddrs`——表格一次渲染有 N 行，系统调用会被放大成开销。
-    /// `srcIP == "?"` 是 `Conn` 的「字段缺失」占位，必须当空串交给判定器。
+    /// 本机地址用 `M.localIPs`，不在这里调 `getifaddrs`：每行都会执行一次。
+    /// `srcIP == "?"` 表示字段缺失，必须当空串交给判定器。
     private func origin(for c: Conn) -> ConnOrigin {
         ConnOriginClassifier.classify(
             inboundName: c.inboundName,
@@ -305,12 +286,11 @@ struct ConnectionsPage: View {
         )
     }
 
-    /// 连接表单独成一个属性：`Table` 的列构造器是巨型表达式，嵌在页面 body 里
-    /// 再加一列就越过类型检查预算（实测加到 8 列即超时）。拆开后各自推导。
+    /// `Table` 的列构造器是巨型表达式，必须独立成属性、单元格也各自拆成方法，否则类型检查超时
+    /// （实测 8 列即触发）。
     ///
-    /// 「来源」列是常驻列，不做显隐切换：条件列（`if`）在 `TableColumnBuilder` 里
-    /// 需要 macOS 14.4+，本工程部署目标 14.0；用 `TableColumnCustomization` 隐藏
-    /// 会多出一条「表头右键」的控制路径，与自绘开关不同步。列宽压到 88pt 即可。
+    /// 「来源」列不做显隐切换：`TableColumnBuilder` 的条件列需要 macOS 14.4+，部署目标是 14.0；
+    /// `TableColumnCustomization` 会多出表头右键的控制路径，与自绘开关不同步。
     private var connTable: some View {
         Table(filteredRows, selection: $selection, sortOrder: $sortOrder) {
             TableColumn("目标", value: \.host) { c in
@@ -355,9 +335,7 @@ struct ConnectionsPage: View {
                     prepareRuleEdit(for: c)
                 }
 
-                // 一键「独立制裁」：写规则 → 校验 → reload → 断开。
-                // 决策（写哪种规则、能不能写）在 `QuickRule`（纯逻辑、有回归套件），
-                // 这里只把结果交给既有事务，不另起保存路径。
+                // 决策在 `QuickRule`，这里只把结果交给既有事务，不另起保存路径。
                 Divider().overlay(DS.Palette.separator)
                 quickRuleSection(for: c)
 
@@ -372,15 +350,9 @@ struct ConnectionsPage: View {
     }
 
     // MARK: - 表格单元格
-    //
-    // 每个单元格都抽成独立 `@ViewBuilder`：`Table` 的列构造器是一个巨型表达式，
-    // 单元格写在里面时再加一列就会「unable to type-check in reasonable time」。
-    // 拆出来之后每个单元格各自推导，列定义只剩 `TableColumn(...) { cell(c) }`。
 
-    /// 系统 Table 的选中行是蓝色实心高亮（系统强调色），显式设置了
-    /// `.foregroundColor(accent / .secondary)` 的文字不会自动反白——
-    /// 实测浅紫 accent 压在蓝底上对比只有 1.31:1（Light）/ 2.51:1（Dark）。
-    /// 统一在选中行切到纯白字（层级靠字重区分），在蓝底上对比 5.47–6.36:1。
+    /// 系统 Table 的选中行是强调色实心高亮，显式设置了颜色的文字不会自动反白
+    /// （accent 压在蓝底上对比只有 1.31:1），所以选中行要统一切到白字。
     private func isRowSelected(_ c: Conn) -> Bool { selection == c.id }
 
     @ViewBuilder
@@ -455,8 +427,7 @@ struct ConnectionsPage: View {
         }
     }
 
-    /// 「来源」列的单元格。单独抽成 `@ViewBuilder` 方法，是为了让类型检查在
-    /// 这里收口——直接写进 `Table` 的列构造器会把那一大团表达式的推导顶到超时。
+    /// 单独抽成 `@ViewBuilder` 方法，避免 `Table` 列构造器的类型检查超时。
     @ViewBuilder
     private func sourceCell(_ c: Conn) -> some View {
         let o = origin(for: c)
@@ -468,15 +439,13 @@ struct ConnectionsPage: View {
             .help(sourceHelp(c, o))
     }
 
-    /// 「来源」列的完整证据（悬停提示）：标题 + 入站副标题。列里只放短标签，
-    /// 完整判定过程放进 help，避免为了一列多占宽度。
     private func sourceHelp(_ c: Conn, _ o: ConnOrigin) -> String {
         let src = c.srcIP == "?" ? "" : c.srcIP
         return "\(o.title(process: c.process)) · \(o.subtitle(sourceIP: src))"
     }
 
-    /// CFG-5：单 IP → CIDR 的唯一口径：v4 写 /32，v6 写 /128。
-    /// v6 的 /32 是 2^96 个地址的巨段——DIRECT 时整段绕过代理，REJECT 时整段断网。
+    /// 单 IP 转 CIDR 的唯一口径：v4 写 /32，v6 写 /128。
+    /// v6 的 /32 覆盖 2^96 个地址：DIRECT 时整段绕过代理，REJECT 时整段断网。
     static func singleIPCIDR(_ ip: String) -> (type: MihomoRuleType, match: String) {
         ip.contains(":") ? (.ipCidr6, "\(ip)/128") : (.ipCidr, "\(ip)/32")
     }
@@ -507,8 +476,7 @@ struct ConnectionsPage: View {
                 case .domain, .domainSuffix, .domainKeyword, .domainWildcard, .domainRegex:
                     match = c.host != c.dstIP ? c.host : c.dstIP
                 case .ipCidr, .ipCidr6:
-                    // CFG-5：单 IP 的 CIDR 前缀按地址 family 走——v6 写 /32 是
-                    // 2^96 个地址的巨段（DIRECT 整段绕过代理、REJECT 整段断网）。
+                    // 前缀长度必须按地址 family 取，见 `singleIPCIDR`。
                     let cidr = Self.singleIPCIDR(c.dstIP)
                     type = cidr.type
                     match = cidr.match
@@ -519,7 +487,7 @@ struct ConnectionsPage: View {
                 case .port, .dstPort, .inPort:
                     match = c.port
                 case .srcPort:
-                    match = "" // Fallback
+                    match = ""
                 case .processPath:
                     let rawPath = c.processPath != "—" && !c.processPath.isEmpty ? c.processPath : c.process
                     match = rawPath != "—" ? rawPath : ""
@@ -529,7 +497,6 @@ struct ConnectionsPage: View {
                 case .network:
                     match = c.network
                 case .geosite, .geoip, .srcGeoip, .dscp, .ruleSet, .subRule, .and, .or, .not, .match:
-                    // For these types, it's usually better to create a direct rule for the host/ip
                     let isIP = c.host == c.dstIP
                     if isIP {
                         let cidr = Self.singleIPCIDR(c.dstIP)
@@ -561,10 +528,6 @@ struct ConnectionsPage: View {
     }
 
     // MARK: - 一键「独立制裁」
-    //
-    // 右键直接按这条连接的目标 / 进程写一条规则，写完立刻校验 + reload，
-    // 失败整体回滚（复用 `applyRuleEditorSave` 的备份事务），成功后断开相关连接。
-    // 决策全部在 `QuickRule`（纯逻辑 + 回归套件），这里只做接线。
 
     private var canWriteQuickRule: Bool {
         !M.engine.configFilePath.isEmpty && !M.engine.isBusy
@@ -613,8 +576,7 @@ struct ConnectionsPage: View {
             M.showToast("配置尚未加载，无法写入规则", kind: .warn)
             return
         }
-        // 以磁盘上的最新内容为基线：页面停留期间配置可能被网关覆盖、profile 切换
-        // 或规则页改写过。
+        // 以磁盘上的最新内容为基线：页面停留期间配置可能已被改写。
         guard let current = try? String(contentsOfFile: path, encoding: .utf8) else {
             M.showToast("读取配置失败，未写入任何规则", kind: .error)
             return
@@ -632,10 +594,8 @@ struct ConnectionsPage: View {
             return
         }
 
-        // 手术式写入，而不是 `RuleEditorModel.save()` 的「按节点重建整个规则块」：
-        // 后者会丢掉 rules 块内所有注释与空行（用真实配置实测一次空往返即少 50 行，
-        // 其中 43 行是块内注释）。一键加一条规则不该顺带删掉用户手写的证据注释。
-        // 事务本身仍复用 `applyRuleEditorSave`（备份 → reload → 失败回滚磁盘）。
+        // 手术式写入，不用 `RuleEditorModel.save()`：后者按节点重建整个规则块，会丢掉用户的注释与空行。
+        // 事务仍复用 `applyRuleEditorSave`（备份 → reload → 失败回滚磁盘）。
         M.applyRuleEditorSave(save: {
             var text = current
             for node in existing where plan.replaceIDs.contains(node.id) {
@@ -654,7 +614,7 @@ struct ConnectionsPage: View {
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
             return true
         }) { ok in
-            // 无论成败都让页面里的规则快照回到磁盘真实状态。
+            // 失败时也要重新加载，让页面里的规则快照回到磁盘真实状态。
             ruleModel.load()
             if ok {
                 M.logKernel("[连接页] 写入规则 \(plan.type.rawValue),\(plan.match),"
@@ -674,10 +634,6 @@ struct ConnectionsPage: View {
         }
     }
 
-    /// Build domain-aggregated groups from the *active* connections only —
-    /// closed conns are already transient (zero rate) and would just add noise.
-    /// Groups are keyed by `host` (falling back to `dstIP` for raw-IP traffic)
-    /// and sorted by combined rate descending so the busiest domain floats up.
     private func aggregateGroups() -> [ConnGroup] {
         var map: [String: ConnGroup] = [:]
         for c in VM.conns where matches(c) {
@@ -716,7 +672,6 @@ struct ConnectionsPage: View {
             }
         }
         var groups = Array(map.values)
-        // Recompute representative fields from the hottest member of each group.
         for i in groups.indices {
             let sorted = groups[i].members.sorted { $0.downRate + $0.upRate > $1.downRate + $1.upRate }
             groups[i].members = sorted
@@ -725,7 +680,6 @@ struct ConnectionsPage: View {
                 groups[i].rule = hot.rule
                 groups[i].chain = hot.chain
             }
-            // Summarise processes: up to 2 unique names then "+N more".
             let unique = Array(Set(groups[i].members.map { $0.process })).filter { $0 != "—" }
             if unique.count <= 2 {
                 groups[i].processes = unique.joined(separator: ", ")
@@ -733,7 +687,6 @@ struct ConnectionsPage: View {
                 groups[i].processes = "\(unique.prefix(2).joined(separator: ", ")) (+\(unique.count - 2))"
             }
         }
-        // Apply text filter (host / processes / chain / rule).
         let query = q.trimmingCharacters(in: .whitespaces)
         if !query.isEmpty {
             groups = groups.filter { g in
@@ -751,11 +704,6 @@ struct ConnectionsPage: View {
 }
 
 // MARK: - Aggregate View (per-host collapse)
-//
-// UI-5：按 design.md §6.9 的分组折叠行契约重写，与 SdwanPage 的
-// SdwanAggregateRow 同形——头与展开体裹在同一层嵌套控件表面
-// （NestedControlSurface：insetBg + 角色色描边，无 ambient 阴影）、
-// 头部整行命中、计数走 14% 着色胶囊（不是实心徽章）、角色由描边承载。
 struct ConnAggregateView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let groups: [ConnectionsPage.ConnGroup]
@@ -799,7 +747,6 @@ struct ConnAggregateView: View {
     }
 }
 
-/// 单个 host 分组行：头部整行可点展开，成员行内联在同一个嵌套表面里。
 private struct ConnAggregateRow: View {
     let group: ConnectionsPage.ConnGroup
     let isExpanded: Bool
@@ -808,15 +755,12 @@ private struct ConnAggregateRow: View {
     let onDisconnectHost: (String) -> Void
     let onPrepareRuleEdit: (Conn) -> Void
 
-    /// 角色色：直连走 info（design.md §3.2），代理走 accent；由描边承载，
-    /// 不再额外占一个文字 chip。
     private var tint: Color { group.isDirect ? DS.Palette.info : DS.Palette.accent }
 
     var body: some View {
         VStack(spacing: 0) {
             header
             if isExpanded {
-                // 展开体与头部共用同一层表面（§6.9），不是第二张卡。
                 VStack(spacing: 0) {
                     Rectangle().fill(tint.opacity(0.25)).frame(height: 0.6)
                     ForEach(group.members) { c in
@@ -832,8 +776,6 @@ private struct ConnAggregateRow: View {
         .modifier(NestedControlSurface(tint: tint, dashed: false))
     }
 
-    /// 头部整行命中：contentShape 与表面同形状（Radius.control），
-    /// 禁止只让 chevron 可点。Menu 是控件，在自己的区域内优先于整行 tap。
     private var header: some View {
         HStack(spacing: DS.Spacing.m) {
             Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
@@ -844,11 +786,9 @@ private struct ConnAggregateRow: View {
                 .font(.dsBodyMedium)
                 .lineLimit(1)
                 .truncationMode(.middle)
-                // UI-15：host 是行的身份，窄窗口下优先保它。
                 .layoutPriority(1)
 
-            // 计数胶囊：14% 着色底 + 文字安全色（§6.9），不是实心高饱和徽章，
-            // 也不把图形色 tint 直接当文字色（Light 下 info 只有 3.34:1）。
+            // 文字用文字安全色：图形色 tint 直接当文字色时，Light 下 info 只有 3.34:1。
             if group.count > 1 {
                 Text("\(group.count)")
                     .font(.dsMono)
@@ -860,8 +800,6 @@ private struct ConnAggregateRow: View {
 
             Spacer(minLength: 0)
 
-            // UI-15：固定宽改弹性（minWidth 保底 + maxWidth 封顶 + 截断），
-            // 940pt 最小窗口下不再把整行挤出内容宽。
             Text(group.processes)
                 .font(.dsBody)
                 .foregroundColor(.secondary)
@@ -883,7 +821,6 @@ private struct ConnAggregateRow: View {
                 .truncationMode(.middle)
                 .frame(minWidth: 60, maxWidth: 160, alignment: .leading)
 
-            // 速率是数据列，保持定宽对齐。
             Text(fmtRate(Double(group.downRate))).font(.dsMono)
                 .frame(width: 70, alignment: .leading)
             Text(fmtRate(Double(group.upRate))).font(.dsMono)
@@ -893,7 +830,6 @@ private struct ConnAggregateRow: View {
             Menu {
                 Button("断开该域名全部", role: .destructive) { onDisconnectHost(group.host) }
                 Button("添加/修改分流规则...") {
-                    // P3：members 由聚合构造保证非空，但不做 force unwrap。
                     if let first = group.members.first { onPrepareRuleEdit(first) }
                 }
             } label: {
@@ -913,7 +849,7 @@ private struct ConnAggregateRow: View {
     private func memberRow(_ c: Conn) -> some View {
         HStack(spacing: DS.Spacing.m) {
             Text("")
-                .frame(width: 14) // indent under chevron column
+                .frame(width: 14)
             Text("\(c.dstIP):\(c.port)")
                 .font(.dsMono)
                 .foregroundColor(.secondary)
@@ -958,8 +894,6 @@ private struct ConnAggregateRow: View {
 
 // MARK: - Conn Detail Popup
 struct ConnDetailCard: View {
-    /// origin 判定用的本机地址集合来自 AppModel 的每拍缓存（见下方 origin 注释）；
-    /// 本卡只在页面 overlay 内构造，环境里必有注入的 AppModel。
     @EnvironmentObject var M: AppModel
     let conn: Conn
     let onClose: () -> Void
@@ -977,10 +911,6 @@ struct ConnDetailCard: View {
 
             Divider().overlay(DS.Palette.separator)
 
-            // 四段式「决策链」：来源 → 解析 → 规则 → 出口。
-            // 此前是 12 行扁平 Grid（ID / 域名 / IP / 源 IP / 网络 / 进程 / 规则 /
-            // 策略 / 节点 / 上下行 / 时间），用户得自己在脑子里把因果拼起来。
-            // 现在每一段都是「证据 → 结论」，原始字段收进底部灰字备查。
             section("来源", primary: origin.title(process: conn.process),
                     secondary: origin.subtitle(sourceIP: conn.srcIP == "?" ? "" : conn.srcIP))
             section("解析", primary: dnsText, secondary: sniffText)
@@ -1006,10 +936,8 @@ struct ConnDetailCard: View {
 
     // MARK: - 四段式辅助
 
-    /// 来源判定。本机地址集合读 AppModel 的每拍缓存 `localIPs`（`recordHistoryOnly`
-    /// 无条件刷新 + 等值短路，CONN-3），不再自己走一遍 `getifaddrs`。
-    /// `srcIP == "?"` 是 `Conn` 的「字段缺失」占位，必须当空串交给判定器，
-    /// 否则会被当成一个叫 `?` 的对端地址判成「外部」。
+    /// 本机地址读 `M.localIPs`，不自己调 `getifaddrs`。
+    /// `srcIP == "?"` 表示字段缺失，必须当空串交给判定器，否则会被判成「外部」。
     private var origin: ConnOrigin {
         ConnOriginClassifier.classify(
             inboundName: conn.inboundName,
@@ -1045,8 +973,7 @@ struct ConnDetailCard: View {
         }
     }
 
-    /// 订阅来源只做展示，不作主信息：`providerChains` 在本地节点上常为空串，
-    /// 缺失时留白比猜测「来自某订阅」诚实。
+    /// `providerChains` 在本地节点上常为空串，缺失时留白，不猜测来源。
     private var exitNote: String {
         conn.providerChain.isEmpty ? "" : "节点来自订阅 \(conn.providerChain)"
     }
@@ -1059,10 +986,8 @@ struct ConnDetailCard: View {
         }
     }
 
-    /// 域名连接在 fake-ip 下 `destinationIP` 常为空（实测同一刻 72 条连接里 59 条
-    /// 为空、且这 59 条的 `remoteDestination` 都有值），此时用真实远端地址兜底。
-    /// **端口必须一起带上**：`destinationPort` 这 72 条全都有值，而旧卡片里端口只
-    /// 在「目标 IP」那一行出现，兜底路径丢了它等于交出一张查不出端口的详情卡。
+    /// fake-ip 下域名连接的 `destinationIP` 常为空（实测 72 条中 59 条），此时用
+    /// `remoteDestination` 兜底，并且必须带上端口。
     private var endpointText: String {
         let target: String
         if conn.dstIP == "?", !conn.remoteDestination.isEmpty {
@@ -1152,39 +1077,23 @@ struct ConnDetailCard: View {
     private let api = MihomoClient.shared
     private let M = AppModel.shared
 
-    /// Fingerprint of the last decoded payload — when mihomo pushes the same
-    /// snapshot twice (common on WS, which fires on state-change not on a
-    /// fixed cadence), the second message is identical bytes. Skip the full
-    /// decode of thousands of connection objects entirely.
+    /// Lets an identical repeated payload skip the full decode.
     private var lastPayloadFingerprint: UInt64 = 0
 
-    /// Previous-frame Conn by id — used for incremental diff so we don't
-    /// rebuild 14 strings per connection when only the byte counters changed.
     private var prevConnById: [String: Conn] = [:]
 
-    /// CONN-1：VM 自持的上一拍字节基线。`M.prevConnBytes` 现在每拍都在
-    /// `recordHistoryOnly` 内被无条件写成本拍字节（TUN-2 配套），调用之后再读
-    /// 它算差恒为 0——↓/↑ 列永远 0 B/s，按速率排序截断的约定也被击穿。
-    /// 因此差值必须在 recordHistoryOnly **之前**、用 VM 自己的上一拍快照算。
+    /// 上一次快照的字节基线，由 VM 自持。`M.prevConnBytes` 会被 `recordHistoryOnly` 覆盖成本次字节，
+    /// 所以差值必须在调用它**之前**用这份基线算，否则速率恒为 0。
     private var vmPrevBytes: [String: (up: Int64, down: Int64)] = [:]
 
     func start() {
         guard api.reachable else { return }
-        // UI-1：reachable 在页面在屏期间可能反复翻转，onChange 会再调 start()。
-        // 幂等守卫：已在跑就不重复建 WS / fallbackTimer（否则旧 Timer 泄漏）。
+        // reachable 可能反复翻转并再次触发 start()；重复建立会泄漏旧 Timer。
         guard wsHandle == nil else { return }
 
         M.isConnectionsPageActive = true
 
-        // WebSocket with raw-Data delivery + payload fingerprinting + incremental
-        // diff. The old HTTP poll at 1.5 s decoded a full snapshot of ~14 String
-        // fields × N connections every tick, regardless of whether anything
-        // changed. The WS fires only on state-change; when it does fire with
-        // identical bytes we skip the decode entirely.
-        //
-        // A 5 s fallback poll covers WS edge cases (mihomo not pushing after a
-        // reconnect, missed messages) — cheap, and guarantees the table never
-        // goes stale.
+        // The 5 s fallback poll covers missed messages and mihomo not pushing after a reconnect.
         startWebSocket()
         fallbackTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in await self?.fallbackPoll() }
@@ -1199,7 +1108,6 @@ struct ConnDetailCard: View {
 
         M.isConnectionsPageActive = false
 
-        // Completely reclaim memory arrays when not on this page
         conns.removeAll(keepingCapacity: false)
         closedConnections.removeAll(keepingCapacity: false)
         prevConnById.removeAll(keepingCapacity: false)
@@ -1220,23 +1128,17 @@ struct ConnDetailCard: View {
         guard api.reachable else { return }
         do {
             let s = try await api.fetchConnectionsSnapshot()
-            // Bypass the fingerprint path — HTTP GET always returns fresh data,
-            // so decode and process directly.
             onConnections(s)
         } catch {
-            // Network transient — WS will pick up
         }
     }
 
     private func onConnectionsData(_ data: Data) {
-        // Payload fingerprint: if the bytes are identical to the last message,
-        // skip the decode entirely — no JSONDecoder, no Conn allocation, no diff.
+        // Identical bytes: skip decoding and diffing.
         let fingerprint = Self.fingerprint(of: data)
         if fingerprint == lastPayloadFingerprint && !conns.isEmpty { return }
         lastPayloadFingerprint = fingerprint
 
-        // Decode inside an autoreleasepool so JSONDecoder's temporaries drain
-        // immediately instead of stacking on the main run loop's pool.
         autoreleasepool {
             guard let s = try? JSONDecoder().decode(ConnectionsSnapshot.self, from: data) else { return }
             onConnections(s)
@@ -1246,8 +1148,7 @@ struct ConnDetailCard: View {
     private func onConnections(_ s: ConnectionsSnapshot) {
         let items = s.connections ?? []
 
-        // CONN-1：先用 VM 自持的上一拍字节算本拍速率，再交给共享路径。
-        // 顺序不可换：recordHistoryOnly 会把 M.prevConnBytes 覆盖成本拍字节。
+        // 顺序不可换：必须先算速率，再调用会覆盖 M.prevConnBytes 的 recordHistoryOnly。
         var rates: [String: (up: Int64, down: Int64)] = [:]
         var nextPrev: [String: (up: Int64, down: Int64)] = [:]
         rates.reserveCapacity(items.count)
@@ -1260,15 +1161,9 @@ struct ConnDetailCard: View {
         }
         vmPrevBytes = nextPrev
 
-        // Delegate the heavy shared work (byte diff, history, gateway, dashboard,
-        // memory guard) to the single canonical path. This eliminates the
-        // duplicate processing that used to run here AND in recordHistoryOnly.
         M.recordHistoryOnly(from: s)
 
         autoreleasepool {
-            // Build a lookup of the previous frame so we can reuse the
-            // expensive string transforms (chain join, rule concat) that
-            // don't change for a given connection.
             if prevConnById.isEmpty {
                 for c in M.cachedConns { prevConnById[c.id] = c }
             }
@@ -1279,14 +1174,9 @@ struct ConnDetailCard: View {
 
             for c in items {
                 activeIDs.insert(c.id)
-                // CONN-1：速率来自 recordHistoryOnly 之前算好的差值，
-                // 不再读 M.prevConnBytes（那里已是本拍字节，差值恒 0）。
                 let upRate = rates[c.id]?.up ?? 0
                 let downRate = rates[c.id]?.down ?? 0
 
-                // Reuse string transforms from the previous frame when the
-                // connection is not new — chains/rule rarely change for a
-                // live connection, so this saves 3 string allocations per row.
                 let prevConn = prevConnById[c.id]
                 let conn = Conn(
                     id: c.id,
@@ -1306,22 +1196,19 @@ struct ConnDetailCard: View {
                     up: c.upload, down: c.download,
                     upRate: upRate, downRate: downRate,
                     start: c.start,
-                    // 决策链证据：直接取原文，不做逐行字符串变换（热路径每拍要跑
-                    // 几百次）。归一化留给详情卡片按需进行一次。
+                    // 热路径只取原文，归一化留给详情卡片按需进行。
                     inboundName: c.metadata.inboundName ?? "",
                     inboundPort: c.metadata.inboundPort ?? "",
                     dnsMode: c.metadata.dnsMode ?? "",
                     sniffHost: c.metadata.sniffHost ?? "",
                     remoteDestination: c.metadata.remoteDestination ?? "",
-                    // providerChains 与 chains 同序：第 0 位才是叶节点所属订阅。
-                    // 早先用 first(where:) 会跳过空位，把外层策略组的 provider 当成
-                    // 叶节点的来源——位置语义固定，不能顺手「找到第一个非空」。
+                    // providerChains 与 chains 同序，第 0 位才是叶节点所属订阅。不能改成「第一个非空」，
+                    // 否则会把外层策略组的 provider 当成叶节点的来源。
                     providerChain: c.providerChains?.first ?? ""
                 )
                 next.append(conn)
             }
 
-            // Detect closed connections
             var newClosed = [Conn]()
             for conn in M.cachedConns {
                 if !activeIDs.contains(conn.id) {
@@ -1332,13 +1219,9 @@ struct ConnDetailCard: View {
                 }
             }
 
-            // 缓存写入点收归 Model（cachedConns / cachedClosedConnections 是
-            // Model 的缓存，UI 不再直接改写）：newClosed 插头部 → 按速率排序
-            // 赋值 → 计数先于截断落定 → clamp。语义逐条保留，见
-            // `AppModel.adoptConnectionSnapshot(active:newClosed:)`。
+            // 这两个缓存只能经 Model 写入，顺序由 `adoptConnectionSnapshot` 保证。
             M.adoptConnectionSnapshot(active: next, newClosed: newClosed)
 
-            // Update prevConnById for the next frame
             prevConnById.removeAll(keepingCapacity: true)
             for c in M.cachedConns { prevConnById[c.id] = c }
 
@@ -1346,14 +1229,11 @@ struct ConnDetailCard: View {
             closedConnections = M.cachedClosedConnections
         }
 
-        // App memory has its own sampler on AppModel; writing it here as well
-        // would bypass the change short-circuit and republish `live` on every
-        // 1.5 s connections tick.
+        // Do not sample App memory here: it has its own sampler, and writing it on every tick would
+        // republish `live`.
     }
 
-    /// Cheap non-cryptographic fingerprint — byte count XOR'd with a rolling
-    /// hash of the first/last 256 bytes. Sufficient to detect identical
-    /// payloads without hashing the entire (potentially 200KB+) JSON.
+    /// Byte count plus a rolling hash of the first and last 256 bytes, to avoid hashing 200 KB+ of JSON.
     private static func fingerprint(of data: Data) -> UInt64 {
         var hash: UInt64 = UInt64(data.count)
         let prefix = min(256, data.count)

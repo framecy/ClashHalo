@@ -1,8 +1,6 @@
 import Foundation
 
-/// 策略组的唯一行扫描入口。归属展示、规则目标、写入定位共用同一视图。
-/// 支持任意合法空格缩进、后置 name、单行 flow 组、带逗号及转义的名称；
-/// 不认识的结构标记为不可写，不能把“未读懂”误当作空组。
+/// 策略组的唯一行扫描入口。不认识的结构标记为不可写，不能把“未读懂”误当作空组。
 enum ProviderUsage {
     struct Group {
         let name: String
@@ -100,7 +98,6 @@ enum ProviderUsage {
                             let text = ProviderConfiguration.clean(lines[i])
                             if text.isEmpty { i += 1; continue }
                             let indent = ProviderConfiguration.indent(lines[i])
-                            // YAML 序列可以与 use/proxies 字段等缩进。
                             if indent < fieldIndent || (indent == fieldIndent && !text.hasPrefix("- ")) { break }
                             guard text.hasPrefix("- "), indent >= fieldIndent,
                                   let entry = scalar(String(text.dropFirst(2))) else {
@@ -114,7 +111,6 @@ enum ProviderUsage {
                             i += 1
                         }
                     }
-                    // 首行 use/proxies 无独立字段行，不做结构改写。
                     if line == start { writable = false }
                 case "<<": writable = false; unknown = true
                 default: break

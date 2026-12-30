@@ -1,24 +1,9 @@
 import Foundation
 
-/// 一次 `mihomo -t` 校验的判定结果。
-///
-/// 为什么必须是三态而不是 `String?`：`-t` 的**退出码**把两类完全不同的失败
-/// 混在一起 ——
-///
-///  * 配置本身写错了（重复的 key、坏掉的 proxy-group 引用、写歪的缩进）；
-///  * 校验这个**动作**没能完成（geo 数据下载不到、离线环境、目标规则里的
-///    域名解析不出来）。
-///
-/// 线上实测（1.6.0，build 155）的现场是第二种：`geoip.metadb` 只有 79 字节，
-/// `-t` 于是每次都要去 `cdn.jsdelivr.net` 下载新的，失败即整体 exit 1。旧实现
-/// 把任何非零退出都读成「配置无效」，于是用户在设置页改的每一项都被整份回滚，
-/// 离线时连「打开一个开关」都做不到 —— 明明是网络的问题，报的却是自己配置
-/// 写坏了。
-///
-/// 三态让调用方把「拒绝写入」和「无法确认，照写」分开：只有 `.invalid` 是否定
-/// 结论，`.unavailable` 只降级成一条警告。
+/// 必须是三态：`mihomo -t` 对「配置写错」和「校验没能完成」（离线、geo 数据下载失败、域名解析
+/// 不出来）都返回非零退出码。把后者当成无效配置，会让离线用户的每次改动都被回滚。
+/// 只有 `.invalid` 是否定结论，`.unavailable` 只降级成一条警告。
 enum ConfigValidation: Equatable {
-    /// 通过。
     case valid
     /// 配置内容本身不合法：必须拒绝这笔写入。
     case invalid(String)
@@ -45,20 +30,11 @@ enum ConfigValidation: Equatable {
     }
 }
 
-/// 把 `mihomo -t` 的原始输出翻译成 `ConfigValidation`。纯逻辑，便于回归。
-///
-/// 解析口径是 mihomo 的 logfmt：`time="…" level=error msg="…"`。旧实现用
-/// `msg="[^"]+"` 取值，遇到被测消息里的**内层引号**就截断 —— 实测把
-/// `can't download MMDB: Get "https://…": dial tcp …` 截成了 `can't download
-/// MMDB: Get \`，用户拿到的错误信息是个残句，连"是网络问题"都看不出来。
-/// 所以这里按 logfmt 的转义规则（`\"` `\\` `\n` `\t`）解析整段引号内容。
+/// `mihomo -t` 输出 logfmt：`time="…" level=error msg="…"`。必须按转义规则（`\"` `\\` `\n` `\t`）
+/// 解析整段引号内容，用 `msg="[^"]+"` 会在内层引号处截断错误信息。
 enum ConfigValidationReport {
 
-    /// 判定一次 `-t` 运行的结果。
-    ///
-    /// - Parameters:
-    ///   - exitStatus: 进程退出码（0 = 通过）。
-    ///   - output: stdout + stderr 合并后的全部输出。
+    /// `output` 是 stdout + stderr 合并后的全部输出。
     static func classify(exitStatus: Int32, output: String) -> ConfigValidation {
         if exitStatus == 0 { return .valid }
         let lines = output.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
@@ -75,16 +51,14 @@ enum ConfigValidationReport {
         return isEnvironmentFailure(text) ? .unavailable(text) : .invalid(text)
     }
 
-    /// 这条错误是否属于「环境原因」—— 同一份配置换个网络/补齐 geo 数据就能过。
+    /// 这条错误是否属于环境原因，即同一份配置换个网络或补齐 geo 数据就能过。
     ///
-    /// 判据只认**明确的传输层/数据源**措辞，不认泛泛的 "error"：把真的配置错误
-    /// 误判成环境问题，就等于让坏配置越过校验写进磁盘。
+    /// 只认明确的传输层/数据源措辞：把真的配置错误误判成环境问题，坏配置就会越过校验写进磁盘。
     static func isEnvironmentFailure(_ message: String) -> Bool {
         let m = message.lowercased()
         // geo 数据（MMDB / GeoIP / GeoSite / ASN）拿不到：离线与 CDN 抽风的共同形态。
         if m.contains("can't download") || m.contains("cannot download") { return true }
         if m.contains("mmdb") && (m.contains("download") || m.contains("invalid")) { return true }
-        // 传输层。
         for marker in ["dial tcp", "no such host", "i/o timeout", "connection refused",
                        "connection reset", "network is unreachable", "context deadline exceeded",
                        "tls handshake", "certificate", "timeout awaiting response",
@@ -94,10 +68,8 @@ enum ConfigValidationReport {
         return false
     }
 
-    /// 从一行 logfmt 里取出 `msg="…"` 的值，按 logfmt 规则反转义。
-    ///
-    /// 未闭合的引号（输出被截断、进程被信号杀掉）返回 nil，而不是返回半句话 ——
-    /// 半句错误信息比没有错误信息更容易误导。
+    /// 取出 `msg="…"` 的值并反转义。未闭合的引号（输出被截断、进程被杀）返回 nil：
+    /// 半句错误信息比没有更容易误导。
     static func logfmtMessage(in line: String) -> String? {
         guard let key = line.range(of: "msg=\"") else { return nil }
         var out = ""

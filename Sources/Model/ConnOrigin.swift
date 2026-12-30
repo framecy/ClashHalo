@@ -1,28 +1,15 @@
 import Foundation
 
 // MARK: - 连接「来源」判定
-//
-// 纯逻辑：无 SwiftUI、无 MainActor、无系统调用、无内核交互，可单独编译进回归套件
-// （`Tests/ConnOrigin`，登记在 `Scripts/run-tests.sh`）。
-//
-// 为什么不能只看 `sourceIP`：TUN 模式下 mihomo 对本机进程上报的 `sourceIP` 恒为
-// fake-ip 网关地址 `198.18.0.0`（2026-10-20 实测 98 条连接里 96 条如此），它既不是
-// 客户端地址也不是本机地址。只看它，会把「本机 App」「局域网设备」统统判成本机。
-//
-// 真正的判据是流量从哪条入站进来（`inboundName`），加上源地址：
-//   - TUN：`DEFAULT-TUN` + `198.18.0.0`（本机进程）
-//   - TUN 网关：`DEFAULT-TUN` + 局域网设备真实地址（跨三层时可能拿不到）
+// 不能只看 `sourceIP`：TUN 模式下 mihomo 对本机进程上报的 `sourceIP` 是 fake-ip 网关地址
+// `198.18.0.0`，要结合入站名 `inboundName` 判断：
+//   - TUN：`DEFAULT-TUN` + `198.18.0.0`（本机进程）或局域网设备真实地址（跨三层时可能拿不到）
 //   - 混合/HTTP/SOCKS 端口：`DEFAULT-MIXED` 等 + `127.0.0.1`（本机）或局域网地址
 //   - listener 端口转发：`inboundName` 即 listener 的 `name`
-//   - 内核内部连接：`inboundName` 与 `sourceIP` 都是空串
-//
-// 判不出就如实说「未知来源」，不猜（与设备身份 OUI 的保守口径一致）。
+//   - 内核内部连接：两者都是空串。判不出就说「未知来源」，不猜。
 
-/// 一条连接的来源归属。
 enum ConnOriginKind: String, Equatable {
-    /// 本机进程（含经本机端口的本机应用）。
     case local
-    /// 局域网内的其它设备（网关模式下）。
     case lan
     /// 本机之外的公网对端（对外开放监听端口时才会出现）。
     case external
@@ -30,8 +17,7 @@ enum ConnOriginKind: String, Equatable {
     case unknown
 }
 
-/// 来源判定结果。`inbound` 与 `peer` 分开保存，是为了让 UI 能分两行展示，
-/// 也为了测试能分别断言「归属」与「证据」，不被拼接文案淹没。
+/// `inbound` 与 `peer` 分开保存，让 UI 能分两行展示，测试能分别断言。
 struct ConnOrigin: Equatable {
     let kind: ConnOriginKind
     /// 对端标识：局域网/外部为 IP，本机为空串（本机用进程名标识）。
@@ -39,7 +25,6 @@ struct ConnOrigin: Equatable {
     /// 归一化后的入站名，可能带端口；空串表示内核未提供。
     let inbound: String
 
-    /// 第一行：`本机 · Aside Helper` / `局域网 · 192.168.1.33` / `外部 · 1.2.3.4`。
     func title(process: String) -> String {
         switch kind {
         case .local:
@@ -55,10 +40,7 @@ struct ConnOrigin: Equatable {
         }
     }
 
-    /// 连接表「来源」列用的短标签：`本机` / `局域网 · 192.168.1.33` / `外部 · 1.2.3.4` / `未知`。
-    ///
-    /// 与 `title(process:)` 的区别只有一个：表格列窄，本机不再跟进程名——进程有自己
-    /// 那一列，重复只会挤掉目标列的宽度。
+    /// 连接表「来源」列用的短标签。本机不带进程名，进程有自己的列。
     var shortLabel: String {
         switch kind {
         case .local:    return "本机"
@@ -68,9 +50,7 @@ struct ConnOrigin: Equatable {
         }
     }
 
-    /// 第二行：入站证据；未知来源且有源地址时补上源地址（那是它唯一的证据）。
-    ///
-    /// 局域网/外部不在副标题里重复回显地址——它已经在 `title` 里，重复只会挤占宽度。
+    /// 第二行：入站证据；未知来源且有源地址时补上源地址，那是它唯一的证据。
     func subtitle(sourceIP: String) -> String {
         let src = sourceIP.trimmingCharacters(in: .whitespaces)
         if inbound.isEmpty {
@@ -88,13 +68,10 @@ struct ConnOrigin: Equatable {
 
 enum ConnOriginClassifier {
 
-    /// mihomo 默认入站名 → 中文。未知/自定义 listener 名原样保留：那是用户自己起的
-    /// 名字，翻译反而丢信息。
+    /// 自定义 listener 名原样保留，那是用户自己起的名字。
     ///
-    /// `portIsListen` 决定要不要把 `inboundPort` 拼上去。**TUN 的 `inboundPort` 不是
-    /// 监听端口**，而是每条连接在隧道里的源端口（实测 `DEFAULT-TUN` + `55677`/`0`
-    /// 各不相同），拼上会读成「TUN 监听在 55677」，是错的。只有端口型入站的
-    /// `inboundPort` 才是真正的监听端口（实测 `DEFAULT-MIXED` + `7890`）。
+    /// `portIsListen` 决定要不要拼上 `inboundPort`：TUN 的 `inboundPort` 是每条连接在隧道里的
+    /// 源端口，不是监听端口；只有端口型入站的才是真正的监听端口。
     private static let knownInbounds: [String: (label: String, portIsListen: Bool)] = [
         "DEFAULT-TUN": ("TUN 入站", false),
         "DEFAULT-MIXED": ("混合端口", true),
@@ -104,12 +81,7 @@ enum ConnOriginClassifier {
         "DEFAULT-REDIR": ("重定向入站", true),
     ]
 
-    /// 判定一条连接的来源。
-    /// - Parameters:
-    ///   - inboundName: `metadata.inboundName`，可空。
-    ///   - inboundPort: `metadata.inboundPort`，可空；只在已知入站上作为后缀补充。
-    ///   - sourceIP: `metadata.sourceIP`，可空。
-    ///   - localIPs: 本机所有网卡地址（不含环回），由调用方传入以保持本函数纯净。
+    /// `localIPs` 是本机所有网卡地址（不含环回），由调用方传入以保持本函数纯净。
     static func classify(inboundName: String?,
                          inboundPort: String?,
                          sourceIP: String?,
@@ -149,13 +121,10 @@ enum ConnOriginClassifier {
 
     // MARK: - 地址分类
 
-    /// mihomo 默认 fake-ip 段 `198.18.0.0/15`（v4）与 `fdfe:dcba:9876::1/126`（v6，
-    /// 取自内核二进制里的默认值）。
+    /// mihomo 默认 fake-ip 段 `198.18.0.0/15`（v4）与 `fdfe:dcba:9876::1/126`（v6）。
     ///
-    /// v6 这一条是**兜底**：`fake-ip-range6` 可被配置改成任意前缀，这里无法读配置，
-    /// 只认内核默认值。改过默认值的用户会看到 v6 fake 地址落到「局域网」而不是
-    /// 「本机」——两者都不会被误判成「外部」，代价可接受；且 v6 TUN 默认关闭
-    /// （`ipv6: false`），今天不触发。
+    /// `fake-ip-range6` 可被配置改掉，这里读不到配置，只认内核默认值；改过的用户会看到
+    /// v6 fake 地址显示为「局域网」。
     static func isFakeIP(_ ip: String) -> Bool {
         if ip.contains(":") {
             return ip.lowercased().hasPrefix("fdfe:dcba:9876:")

@@ -14,8 +14,6 @@ struct DnsPage: View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(spacing: DS.Spacing.l) {
-                    // DNS settings (editable) — 顶部曾有硬编码的假统计(平均解析/池/缓存),
-                    // mihomo 无对应统计端点, 已移除以免误导; 真实信息见下方 Fake-IP 映射。
                     Card(title: "DNS 服务器", icon: "server.rack") {
                         VStack(spacing: 2) {
                             NToggle("启用 DNS", "dns", "enable")
@@ -63,10 +61,8 @@ struct DnsPage: View {
                         }
                     }
 
-                    // Fake-IP mappings observed in live connections — reuse the
-                    // shared AppModel cache populated by the connections / gateway
-                    // pollers. Do NOT start a second ConnectionsViewModel here
-                    // (that used to double /connections traffic every 1.5s).
+                    // Reuse the shared AppModel cache. Do NOT start a second
+                    // ConnectionsViewModel here: it doubles /connections traffic.
                     let fakeip = M.cachedConns.filter { $0.dstIP.hasPrefix("198.18.") || $0.dstIP.hasPrefix("198.19.") }
                     Card(title: "Fake-IP 映射 · \(fakeip.count)（来自活跃连接）") {
                         if fakeip.isEmpty {
@@ -81,7 +77,6 @@ struct DnsPage: View {
                                         Text(c.dstIP).font(.dsMono).foregroundColor(DS.Palette.accentText)
                                     }
                                 }
-                                // P3：截断必须说出来，否则用户以为映射只有 50 条。
                                 if fakeip.count > 50 {
                                     Text("仅显示前 50 条（共 \(fakeip.count) 条）")
                                         .font(.dsCaption).foregroundColor(.secondary)

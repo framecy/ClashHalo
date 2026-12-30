@@ -1,10 +1,7 @@
 import Foundation
 
-/// YAML 导入预览统计、安全格式化与导出命名的纯逻辑（无 UI、无 IO、无 MainActor）。
-///
-/// 注意：策略组名仍由 `ProviderUsage.groupNames(in:)` 提供（项目唯一组名解析），
-/// 这里只负责给定组名列表后统计 `proxies:` 节点数、`rules:` 规则数（兼容块序列与
-/// `[...]` 流式数组），以及格式化与文件名清洗。
+/// YAML 导入预览统计、格式化与导出命名的纯逻辑。
+/// 策略组名只能由 `ProviderUsage.groupNames(in:)` 提供，这里不解析组名。
 public enum YamlTextTools {
 
     public struct Counts: Equatable {
@@ -59,11 +56,10 @@ public enum YamlTextTools {
 
     private struct Block {
         let key: String
-        let value: String   // text right after `key:` on the same line (inline comment stripped)
-        let body: [String]  // indented lines belonging to this block (until next 0-indent key)
+        let value: String
+        let body: [String]
     }
 
-    /// Find top-level mapping keys that have a block value (`key:` / `key: {...}` / `key: [...]`).
     private static func topLevelBlocks(in text: String) -> [Block] {
         let lines = text.components(separatedBy: "\n")
         var blocks: [Block] = []
@@ -88,7 +84,7 @@ public enum YamlTextTools {
             }
             if !line.hasPrefix(" "), !line.hasPrefix("\t") {
                 if trimmed.hasPrefix("- ") || trimmed == "-" || trimmed.hasPrefix("---") || trimmed.hasPrefix("...") {
-                    // 0 缩进序列项（`proxies:\n- name: ...`）：如果当前块仍是序列块则归入当前块
+                    // 0 缩进的序列项（`proxies:\n- name: ...`）仍属于当前块。
                     if currentKey != nil { currentBody.append(line); continue }
                     continue
                 }
@@ -143,7 +139,7 @@ public enum YamlTextTools {
         let nonEmpty = bodyLines.map { ($0, $0.trimmingCharacters(in: .whitespaces)) }
             .filter { !$0.1.isEmpty && !$0.1.hasPrefix("#") }
         guard !nonEmpty.isEmpty else { return [] }
-        // 最小缩进且为 `- ` 起始的行即为顶层列表项（`- ` 的后续字段如 `  server:` 不另计）。
+        // 只有最小缩进的 `- ` 行才是列表项。
         let itemIndents = nonEmpty.compactMap { line, trimmed -> Int? in
             guard trimmed == "-" || trimmed.hasPrefix("- ") else { return nil }
             return indentWidth(line)
@@ -169,7 +165,7 @@ public enum YamlTextTools {
     }
 
     private static func flowSequenceElements(_ value: String) -> [String] {
-        // 从第一个 `[` 开始，到匹配的 `]` 为止（忽略引号内的括号与逗号）
+        // 括号匹配时忽略引号内的内容。
         guard let open = value.firstIndex(of: "[") else { return [] }
         var depth = 0
         var quote: Character?
@@ -220,7 +216,6 @@ public enum YamlTextTools {
 
     private static func itemName(fromItem item: String) -> String? {
         if item.hasPrefix("{") {
-            // Flow map: {name: "HK", type: ss, ...}
             for pair in splitTopLevel(String(item.dropFirst().dropLast()), separator: ",") {
                 guard let colon = colonOutsideQuotes(pair) else { continue }
                 let k = String(pair[..<colon]).trimmingCharacters(in: .whitespaces)
@@ -231,7 +226,6 @@ public enum YamlTextTools {
             }
             return nil
         }
-        // Block style `- name: X` or `- {name: X}` handled above
         guard let colon = colonOutsideQuotes(item) else { return nil }
         let k = String(item[..<colon]).trimmingCharacters(in: .whitespaces)
             .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
@@ -280,10 +274,8 @@ public enum YamlTextTools {
 
     // MARK: - Safe formatting
 
-    /// 保守、零语义改动的 YAML 格式化：
-    /// 统一换行与 BOM、行首 Tab 缩进转空格（每个 Tab 2 空格）、去行尾空白、合并连续空行、
-    /// 给缺空格的简单标量映射 `key:value` 补一个空格（跳过 URL/flow/块标量内容）。
-    /// 不引入重排引号/缩进重排的第三套引擎，保证注释与锚点原样保留。
+    /// 格式化不能改变语义：只处理换行、BOM、行首 Tab、行尾空白、连续空行和 `key:value` 缺的空格，
+    /// 跳过 URL、flow 与块标量内容。不重排引号与缩进，注释与锚点原样保留。
     public static func format(_ raw: String) -> (text: String, note: String) {
         let normalized = SubscriptionSniff.normalize(raw)
         let rawLines = normalized.components(separatedBy: "\n")
@@ -294,7 +286,6 @@ public enum YamlTextTools {
 
         for line in rawLines {
             var l = line
-            // Leading tab indentation -> 2 spaces per tab
             if l.hasPrefix("\t") || l.contains(" \t") || l.prefix(while: { $0 == " " || $0 == "\t" }).contains("\t") {
                 var newPrefix = ""
                 var restIdx = l.startIndex
@@ -323,7 +314,6 @@ public enum YamlTextTools {
                 }
             }
 
-            // 块标量头（`rule: |` / `payload: >-` / `script: |2` 等）
             if isBlockScalarHeader(trimmed) {
                 inBlockScalar = true
                 blockScalarIndent = max(indent, 0)
@@ -331,7 +321,6 @@ public enum YamlTextTools {
                 continue
             }
 
-            // 简单映射 `key:value`（冒号后紧跟非空格字符且不是 flow/引号/URL）补空格
             if !trimmed.hasPrefix("#"), !trimmed.hasPrefix("-"), let colon = l.firstIndex(of: ":") {
                 let before = l[..<colon]
                 if !before.contains(" ") || before.hasPrefix("- ") {
@@ -339,7 +328,7 @@ public enum YamlTextTools {
                     if afterIdx < l.endIndex {
                         let after = l[afterIdx...]
                         if let first = after.first, first != " ", first != "\t", first != "/", first != "[", first != "{", first != "\"", first != "'" {
-                            // 纯 key 或 `- key`（避免把 `12:30` 值里的冒号误拆——冒号前不含空格即可判为 key）
+                            // 避免误拆 `12:30` 这类值里的冒号。
                             if isPlainKey(before) {
                                 l = String(before) + ": " + after
                             }
@@ -350,7 +339,6 @@ public enum YamlTextTools {
             out.append(l)
         }
 
-        // 合并连续超过 1 个的空行、去掉首尾空行、保留末尾一个换行
         var collapsed: [String] = []
         var blankRun = 0
         for l in out {
@@ -388,8 +376,7 @@ public enum YamlTextTools {
 
     // MARK: - Export file naming
 
-    /// 生成安全的 `.yaml` 文件名：
-    /// 优先用用户输入的名称 → 其次 `title` / 首个策略组名 → 兜底 `ClashHalo-<N>节点-yyyyMMdd`。
+    /// 名称依次取用户输入、`title`、首个策略组名，最后用 `ClashHalo-<N>节点-yyyyMMdd` 兜底。
     public static func exportFileName(name: String, content: String, groupNames: [String] = [], date: Date = Date()) -> String {
         var base = name.trimmingCharacters(in: .whitespacesAndNewlines)
         if base.lowercased().hasSuffix(".yaml") { base = String(base.dropLast(5)) }
@@ -408,7 +395,6 @@ public enum YamlTextTools {
             base = nodeCount > 0 ? "ClashHalo-\(nodeCount)节点-\(df.string(from: date))" : "ClashHalo-\(df.string(from: date))"
         }
 
-        // 替换文件系统保留字符与路径分隔符，去掉首尾空白与点
         let illegal = CharacterSet(charactersIn: "/\\:*?\"<>|\n\r\t")
             .union(.controlCharacters)
         var cleaned = base.unicodeScalars.map { scalar -> Character in

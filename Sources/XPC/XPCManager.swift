@@ -3,7 +3,7 @@ import ServiceManagement
 import Security
 
 /// Ensures a CheckedContinuation is resumed exactly once across the
-/// reply / error / timeout race in `verifyConnectivity`.
+/// reply / error / timeout race.
 private final class ResumeBox {
     private let lock = NSLock()
     private var done = false
@@ -18,17 +18,14 @@ private final class ResumeBox {
 public class XPCManager {
     public static let shared = XPCManager()
 
-    /// F12: `connection` 被多线程读写——helper() 调用方、XPC 中断/失效回调、
-    /// resetConnection、安装/升级/卸载流程。所有读写统一走 connectionLock。
+    /// `connection` 被多线程读写（helper() 调用方、XPC 回调、安装/卸载流程），
+    /// 所有读写统一走 connectionLock。
     private let connectionLock = NSLock()
     private var connection: NSXPCConnection?
-    /// Injected log sink (set by AppModel). Lets this layer report XPC events
-    /// without referencing AppModel directly (decouples helper layer from GUI).
     public var onLog: (@Sendable (String) -> Void)?
 
-    /// Timestamp of the last *successful* verifyConnectivity handshake. A short
-    /// TTL lets multi-step privileged flows (TUN enable = verify → ensureRunning
-    /// → re-verify) skip redundant XPC handshakes without ever caching failure.
+    /// Timestamp of the last *successful* handshake. A short TTL lets multi-step
+    /// privileged flows skip redundant handshakes without ever caching failure.
     private var lastVerifiedAt: Date = .distantPast
     private let verifyCacheTTL: TimeInterval = 2.0
 
@@ -58,8 +55,8 @@ public class XPCManager {
         }) as? HelperProtocol
     }
 
-    /// F12: 锁内取出并清空当前连接。invalidate() 由调用方在**锁外**执行——
-    /// 它可能触发 invalidationHandler，而 NSLock 不可重入，持锁调用会死锁。
+    /// 锁内取出并清空当前连接。invalidate() 必须由调用方在**锁外**执行：它可能
+    /// 触发 invalidationHandler，而 NSLock 不可重入，持锁调用会死锁。
     private func takeConnection() -> NSXPCConnection? {
         connectionLock.lock()
         let conn = connection
@@ -68,26 +65,23 @@ public class XPCManager {
         return conn
     }
 
-    /// F12: 只丢弃缓存连接、不 invalidate（错误/失效回调路径——连接已死或
-    /// 正在死，重复 invalidate 无意义）。
+    /// 只丢弃缓存连接、不 invalidate，供错误/失效回调使用（连接已死或正在死）。
     private func clearConnection() {
         connectionLock.lock()
         connection = nil
         connectionLock.unlock()
     }
 
-    /// Force-invalidate the cached connection. Called before sleep or after
-    /// wake to ensure stale Mach ports are torn down cleanly.
+    /// Force-invalidate the cached connection. Called around sleep/wake so stale
+    /// Mach ports are torn down cleanly.
     public func resetConnection() {
         takeConnection()?.invalidate()
         lastVerifiedAt = .distantPast
     }
     
-    /// Whether the helper *plist* **and binary** are installed on disk. NOTE: this
-    /// is still NOT proof the helper is loaded/running — use
-    /// `verifyConnectivity()` for that. Requiring both avoids the false-positive
-    /// where a leftover LaunchDaemon plist points at a missing binary (launchd
-    /// EX_CONFIG) and every XPC call logs "Couldn't communicate with a helper".
+    /// Whether the helper plist **and binary** are on disk. Checking both catches a
+    /// leftover plist that points at a missing binary. This is NOT proof the helper
+    /// is running; use `verifyConnectivity()` for that.
     public func checkStatus() -> SMAppService.Status {
         let fm = FileManager.default
         let plistOK = fm.fileExists(atPath: "/Library/LaunchDaemons/com.clashhalo.helper.plist")
@@ -98,12 +92,11 @@ public class XPCManager {
         return .notFound
     }
 
-    /// Whether launchd currently has the helper service loaded — i.e. more than
-    /// "files happen to be on disk". Lets the caller tell "not installed" apart
-    /// from "installed but broken", which need different remedies.
+    /// Whether launchd currently has the helper service loaded. Lets the caller
+    /// tell "not installed" apart from "installed but broken".
     ///
-    /// `launchctl print system/<label>` is readable as a normal user (verified on
-    /// macOS 27.3); a 2 s timeout keeps a wedged launchd from stalling startup.
+    /// `launchctl print system/<label>` is readable as a normal user; the 2 s
+    /// timeout keeps a wedged launchd from stalling startup.
     public func isServiceLoaded() async -> Bool {
         await withCheckedContinuation { cont in
             DispatchQueue.global().async {
@@ -131,11 +124,8 @@ public class XPCManager {
     }
 
     /// Is the installed helper byte-for-byte the one bundled in this app?
-    ///
-    /// The version string only comes back over a successful XPC handshake — exactly
-    /// the information missing when the helper is unreachable. Byte equality is the
-    /// only version-independent, XPC-free signal (≈0.3 MB, once per launch), and it
-    /// also covers the ordinary "new app, old helper" case.
+    /// The version string needs a successful XPC handshake, so byte equality is the
+    /// signal that still works when the helper is unreachable.
     public func installedHelperMatchesBundle() -> Bool {
         let src = Bundle.main.bundlePath + "/Contents/MacOS/com.clashhalo.helper"
         let dst = "/Library/PrivilegedHelperTools/com.clashhalo.helper"
@@ -146,15 +136,12 @@ public class XPCManager {
         return bundled == installed
     }
 
-    /// Actively verify the helper is reachable, not merely installed (B3/B4).
-    /// Performs a low-timeout `getVersion` XPC handshake over a throwaway
-    /// connection; returns false on connection error or timeout. A stale/broken
-    /// plist (installed but not loaded) therefore correctly reports unavailable.
+    /// Actively verify the helper is reachable, not merely installed, with a
+    /// `getVersion` handshake over a throwaway connection.
     ///
-    /// A success within the last `verifyCacheTTL` seconds short-circuits (after
-    /// the cheap on-disk install check) so a single TUN/Gateway flow doesn't pay
-    /// 2–3 identical handshakes. Failures are never cached, and install /
-    /// upgrade / uninstall / resetConnection all invalidate the cache.
+    /// A success within the last `verifyCacheTTL` seconds short-circuits. Failures
+    /// are never cached, and install / upgrade / uninstall / resetConnection all
+    /// invalidate the cache.
     public func verifyConnectivity(timeout: TimeInterval = 1.5) async -> Bool {
         guard checkStatus() == .enabled else {
             lastVerifiedAt = .distantPast
@@ -177,23 +164,12 @@ public class XPCManager {
         return ok
     }
     
-    /// Set the macOS system proxy via the helper over a *fresh* connection.
-    /// Returns true/false on a real helper reply, or nil if the helper is
-    /// unreachable / errored / timed out (so the caller can fall back).
+    /// Set the macOS system proxy via the helper. Returns nil if the helper is
+    /// unreachable / errored / timed out, so the caller can fall back.
     ///
-    /// Uses a throwaway connection instead of the cached `helper()` proxy: the
-    /// cached connection silently drops calls in practice (the helper logs the
-    /// 5 s getVersion handshakes from verifyConnectivity's fresh connections, but
-    /// never the setSystemProxy sent over the cached one), so a fresh connection
-    /// — the same pattern verifyConnectivity proves reliable — is used here too.
-    ///
-    /// Timeout is 60s (was 15s, before that 5s)：Helper 侧一次 enable 最坏是
-    /// 「N 个服务 × 7 条 networksetup 写命令 × 5s 单条超时 × 1 次重试」（见
-    /// ProxyManager.writeCmdTimeout），SC 动态存储锁竞争时单条即可打满 5s。
-    /// 15s 实测仍会在 Helper 正常慢速写入时误判超时，随后本地回退与 Helper
-    /// **并发写同一 SC 存储**——正是 XPC-9 修掉的半提交形态。60s 覆盖常见慢
-    /// 形态（秒级~十几秒），不是理论上界（每条都打满 5s×2×N 时本地回退同样
-    /// 会失败，此时宁可等满也不要抢跑并发写）。
+    /// Uses a *fresh* connection: the cached `helper()` one silently drops calls.
+    /// 超时 60s：Helper 要写 N 个服务 × 7 条命令，单条最长 5s 且会重试。15s 会误判
+    /// 超时，随后本地回退与 Helper **并发写同一 SC 存储**，留下半提交状态。
     public func callSystemProxy(enabled: Bool, port: Int, timeout: TimeInterval = 60.0) async -> Bool? {
         guard checkStatus() == .enabled else { return nil }
         let conn = NSXPCConnection(machServiceName: "com.clashhalo.helper", options: .privileged)
@@ -211,12 +187,8 @@ public class XPCManager {
             }) as? HelperProtocol else { finish(nil); return }
             proxy.setSystemProxy(enabled: enabled, port: port) { ok in finish(ok) }
             DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { [weak self] in
-                // Only log+fall back if the call hasn't completed yet. Without
-                // this guard, the timer fires 15s after *every* call regardless
-                // of whether it succeeded in 4s — the continuation is already
-                // resumed (done=true) so finish(nil) is a no-op, but the log
-                // still prints "XPC 超时" and misleads the user into thinking
-                // the Helper was unreachable when it actually worked fine.
+                // The timer fires after *every* call, so without this guard a
+                // completed call would still log a misleading "XPC 超时".
                 lock.lock()
                 let alreadyDone = done
                 lock.unlock()
@@ -247,12 +219,9 @@ public class XPCManager {
         }
     }
 
-    /// Physically neutralize a lingering mihomo utun (down + delete IP + route
-    /// flush) via the helper over a *fresh* connection. Returns true on a helper
-    /// reply confirming success, false on a helper reply reporting failure, or
-    /// nil if the helper is unreachable / errored / timed out. Fresh connection
-    /// (not the cached `helper()` proxy) for the same reason callSystemProxy /
-    /// callGatewayMode use one — cached connections silently drop calls.
+    /// Physically neutralize a lingering mihomo utun via the helper. Returns nil if
+    /// the helper is unreachable / errored / timed out. Uses a *fresh* connection
+    /// because cached ones silently drop calls.
     public func callCleanupTUNResidual(timeout: TimeInterval = 5.0) async -> Bool? {
         guard checkStatus() == .enabled else { return nil }
         let conn = NSXPCConnection(machServiceName: "com.clashhalo.helper", options: .privileged)
@@ -273,12 +242,9 @@ public class XPCManager {
         }
     }
 
-    /// Start mihomo as root via the helper over a *fresh* connection.
-    /// Returns true/false on a real helper reply, or nil if unreachable /
-    /// errored / timed out. Must not use the cached `helper()` proxy — that
-    /// connection silently drops start/stop calls after long-lived use, which
-    /// left `ensureRunning` with `isRoot=true` as a complete no-op and made
-    /// TUN re-enable look like "权限不足 / 启动超时".
+    /// Start mihomo as root via the helper. Returns nil if unreachable / errored /
+    /// timed out. Must not use the cached `helper()` proxy: it silently drops
+    /// start/stop calls after long-lived use.
     public func callStartMihomo(binPath: String, homeDir: String, timeout: TimeInterval = 8.0) async -> Bool? {
         guard checkStatus() == .enabled else { return nil }
         let conn = NSXPCConnection(machServiceName: "com.clashhalo.helper", options: .privileged)
@@ -325,12 +291,10 @@ public class XPCManager {
         }
     }
 
-    /// Stop root-owned mihomo via a *fresh* helper connection with a hard timeout.
-    /// The previous path used the cached `helper()` proxy with an unbounded
-    /// continuation — if Helper's stopMihomo blocked (Thread.sleep up to 1.5s
-    /// plus killall), the MainActor kernel-switch flow could hang with system
-    /// proxy still pointing at a dead 127.0.0.1 and black-hole the whole Mac.
-    /// Returns true/false on a real reply, nil on unreachable / error / timeout.
+    /// Stop root-owned mihomo via a *fresh* helper connection. The hard timeout
+    /// matters: the helper can block in stopMihomo, and a hung kernel switch would
+    /// leave the system proxy pointing at a dead 127.0.0.1.
+    /// Returns nil on unreachable / error / timeout.
     public func callStopMihomo(timeout: TimeInterval = 4.0) async -> Bool? {
         guard checkStatus() == .enabled else { return nil }
         let conn = NSXPCConnection(machServiceName: "com.clashhalo.helper", options: .privileged)
@@ -351,7 +315,6 @@ public class XPCManager {
         }
     }
 
-    /// Inject SD-WAN exclude static routes via a *fresh* helper connection.
     public func callSetupExcludeRoutes(_ routes: [String: String], timeout: TimeInterval = 10.0) async -> Bool? {
         guard checkStatus() == .enabled else { return nil }
         let conn = NSXPCConnection(machServiceName: "com.clashhalo.helper", options: .privileged)
@@ -372,7 +335,6 @@ public class XPCManager {
         }
     }
 
-    /// Clear injected exclude static routes via a *fresh* helper connection.
     public func callCleanupAllExcludeRoutes(timeout: TimeInterval = 5.0) async -> Bool? {
         guard checkStatus() == .enabled else { return nil }
         let conn = NSXPCConnection(machServiceName: "com.clashhalo.helper", options: .privileged)
@@ -393,10 +355,8 @@ public class XPCManager {
         }
     }
 
-    /// XPC-2: POSIX shell 单引号转义。`'…'` 内一切字符（$、反引号、双引号、
-    /// 反斜杠、换行）都是字面量，唯一要处理的是单引号本身，写成 `'\''`。
-    /// runAdmin 只转义 AppleScript 层（\ 与 "），往返无损——已用无提权
-    /// osascript 回环探针验证（含 $(…)/反引号/引号/反斜杠的恶意路径样本）。
+    /// POSIX shell 单引号转义。`'…'` 内一切字符都是字面量，唯一要处理的是单引号
+    /// 本身，写成 `'\''`。runAdmin 只转义 AppleScript 层（\ 与 "）。
     private static func shellQuote(_ s: String) -> String {
         "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
@@ -418,9 +378,9 @@ public class XPCManager {
         return team
     }
 
-    /// JSON manifest for the bundled official kernel. Build scripts may embed
-    /// `kernel-manifest.json`; when absent (plain Debug builds), derive the same
-    /// entry from the bundled binary so Helper can still verify root starts.
+    /// JSON manifest for the bundled official kernel. When `kernel-manifest.json`
+    /// is absent (plain Debug builds), derive the same entry from the bundled
+    /// binary so Helper can still verify root starts.
     private static func officialKernelManifestJSON() -> String? {
         var entries: [KernelTrust.Entry] = []
         if let url = Bundle.main.url(forResource: "kernel-manifest", withExtension: "json"),
@@ -447,8 +407,8 @@ public class XPCManager {
                 entries = [KernelTrust.Entry(sha256: hash, version: version, source: "bundled", trustedAt: nil)]
             }
         }
-        // Merge with the existing root-owned official manifest so re-installing
-        // or upgrading the Helper never forgets previously trusted kernels.
+        // Merge with the existing root-owned manifest so re-installing or upgrading
+        // the Helper never forgets previously trusted kernels.
         let merged = KernelTrust.mergedEntries(
             existing: KernelTrust.readEntries(at: KernelTrust.officialManifestPath),
             incoming: entries
@@ -459,7 +419,6 @@ public class XPCManager {
         return text
     }
 
-    /// Install / replace the privileged helper LaunchDaemon.
     /// - Parameter prompt: Optional explanation shown before the admin password sheet.
     public func installDaemon(prompt: PrivilegedPromptContent? = nil) async -> Bool {
         let bundlePath = Bundle.main.bundlePath
@@ -469,11 +428,9 @@ public class XPCManager {
         let legacyHelperDst = "/Library/PrivilegedHelperTools/com.clashpow.helper"
         let legacyPlistDst = "/Library/LaunchDaemons/com.clashpow.helper.plist"
 
-        // Preflight: never tear down a working LaunchDaemon if the source helper
-        // binary is missing from this app bundle. A plain `xcodebuild` Debug run
-        // does not embed com.clashhalo.helper (only make.sh / Scripts/build-debug.sh
-        // do). Without this guard, `cp` fails then `bootout` still runs and leaves
-        // the system with a plist pointing at a deleted binary (EX_CONFIG loop).
+        // Never tear down a working LaunchDaemon if the source helper binary is
+        // missing from this app bundle. A plain `xcodebuild` Debug run does not
+        // embed com.clashhalo.helper (only make.sh / Scripts/build-debug.sh do).
         guard FileManager.default.fileExists(atPath: helperSrc) else {
             onLog?("安装特权服务失败：App 内未找到 Helper 二进制（\(helperSrc)）。请用 Scripts/build-debug.sh 或 make.sh 构建后再安装。")
             return false
@@ -513,18 +470,15 @@ public class XPCManager {
         </plist>
         """
 
-        // XPC-3: plist 不再写用户可写的 NSTemporaryDirectory() 固定名临时文件
-        // （旧实现在密码框挂起的整个窗口内可被同用户进程替换 → root 装入攻击者
-        // LaunchDaemon）。内容全是常量，直接在 root script 内用引号 heredoc
-        // 生成到 stage 目标，不经任何用户可写中间文件。
+        // plist 不可经用户可写的临时文件：密码框挂起期间同用户进程可以替换它，
+        // 让 root 装入攻击者的 LaunchDaemon。所以直接在 root script 内生成。
 
         // Stage the new binary/plist first; only bootout the old service after
         // the destination files are in place. `set -e` aborts on any hard error
         // so a failed cp never reaches bootout.
-        // This path also covers upgrades: replace-in-place needs no separate uninstall.
         //
-        // XPC-2: 所有插值路径经 shellQuote 单引号转义——bundle 路径（DMG 卷名/
-        // 文件夹名）携带 $(…)/反引号/引号时不再能向 root shell 注入命令。
+        // 所有插值路径必须经 shellQuote 转义，否则 bundle 路径（DMG 卷名/文件夹名）
+        // 里的 $(…)/反引号/引号能向 root shell 注入命令。
         let script = """
         set -e
         test -f \(Self.shellQuote(helperSrc))
@@ -556,13 +510,12 @@ public class XPCManager {
 
         let ok = await EngineControl.runAdmin(script, prompt: prompt ?? Self.defaultInstallPrompt)
         if ok {
-            clearConnection() // Force reconnect
+            clearConnection()
         }
-        lastVerifiedAt = .distantPast   // freshly (re)installed — force a real handshake
+        lastVerifiedAt = .distantPast
         return ok
     }
 
-    /// Default explanation for a first-time Helper install.
     public static let defaultInstallPrompt = PrivilegedPromptContent(
         kind: .install,
         title: "安装特权辅助服务",
@@ -578,7 +531,6 @@ public class XPCManager {
         confirmTitle: "安装"
     )
 
-    /// Build the pre-auth explanation for a forced Helper upgrade.
     public static func upgradePrompt(from current: String, to target: String) -> PrivilegedPromptContent {
         PrivilegedPromptContent(
             kind: .upgrade,
@@ -595,9 +547,8 @@ public class XPCManager {
         )
     }
 
-    /// Full upgrade: replace the installed helper with the bundled one.
-    /// Uses a single admin authorization (installDaemon already replaces in place);
-    /// no separate uninstall pass — that used to force two password prompts.
+    /// Replace the installed helper with the bundled one. installDaemon replaces in
+    /// place, so no uninstall pass is needed; that would cost a second password prompt.
     public func upgradeDaemon(prompt: PrivilegedPromptContent? = nil) async -> Bool {
         let helperSrc = Bundle.main.bundlePath + "/Contents/MacOS/com.clashhalo.helper"
         guard FileManager.default.fileExists(atPath: helperSrc) else {
@@ -614,15 +565,10 @@ public class XPCManager {
         let legacyPlistDst = "/Library/LaunchDaemons/com.clashpow.helper.plist"
         let legacyHelperDst = "/Library/PrivilegedHelperTools/com.clashpow.helper"
 
-        // Use bootout (NOT `unload -w`): the -w flag persistently writes the
-        // service into launchd's disabled database, after which a later
-        // bootstrap loads the plist but launchd refuses to start it. bootout
-        // tears down without poisoning future installs.
-        // F13: set -e——bootout 带 || true 不受影响，rm -f 对不存在文件不报错；
-        // 真实删除失败（如权限异常）不再被静默吞掉、不再假报卸载成功。
-        // 转义纪律（P1-5）：与 installDaemon 同口径，路径插值一律经 shellQuote
-        // （XPC-2 单引号转义）——此处六处插值此前是裸双引号，路径虽是常量，
-        // 但统一走 shellQuote 才能把「插值进 shell 必须转义」钉成纪律。
+        // Use bootout, NOT `unload -w`: -w writes the service into launchd's
+        // disabled database, and launchd then refuses to start later installs.
+        // set -e 保证真实删除失败不会被误报为卸载成功；rm -f 对不存在的文件
+        // 不报错。路径插值一律经 shellQuote。
         let script = """
         set -e; \
         launchctl bootout system \(Self.shellQuote(plistDst)) 2>/dev/null || true; \

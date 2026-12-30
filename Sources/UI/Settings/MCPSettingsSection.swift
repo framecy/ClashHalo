@@ -398,9 +398,8 @@ struct MCPSettingsSection: View {
 
 // MARK: - Approval UI (main window overlay + menu bar banner)
 
-/// Prominent card shown in the main window while an MCP write request waits
-/// for the user's decision. Never blocks the app; a toast + dock attention
-/// request fire at the same time.
+/// Shown in the main window while an MCP write request waits for the user's
+/// decision. Never blocks the app.
 struct MCPApprovalOverlay: View {
     @ObservedObject var mcp: MCPController
 
@@ -451,8 +450,7 @@ struct MCPApprovalOverlay: View {
     }
 }
 
-/// Compact approval banner for the menu bar panel (visible when the main
-/// window is closed).
+/// Approval banner for the menu bar panel, visible when the main window is closed.
 struct MCPApprovalBanner: View {
     @ObservedObject var mcp: MCPController
 

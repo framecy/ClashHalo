@@ -5,17 +5,14 @@ import Combine
 public final class RuleEditorModel: ObservableObject {
     @Published public var nodes: [RuleNode] = []
     @Published public var errorMessage: String? = nil
-    /// Last save's rule diff summary (before → after). Empty before the first save.
     @Published public var lastDiffSummary: String = ""
     @Published public var lastAffectedRange: String = ""
     
     private var targetFilePath: String
     private var originalYaml: String = ""
-    /// `load()` 时解析出的节点快照。保存时用它区分「改了哪条规则」，
-    /// 从而只改动对应的行，而不是把整个 rules 块按节点重建（那会丢掉块内注释）。
+    /// `load()` 时的节点快照。保存时据此只改动对应的行，按节点重建整个 rules 块会丢掉块内注释。
     private var loadedNodes: [RuleNode] = []
 
-    /// Preview of unsaved edits (drag/reorder/toggle/add/delete).
     public var pendingDiffItems: [RuleDiffItem] { RuleDiff.diff(before: loadedNodes, after: nodes) }
     public var pendingDiffSummary: String { RuleDiff.summary(pendingDiffItems) }
     public var pendingAffectedRange: String { RuleDiff.affectedRange(before: loadedNodes, after: nodes) ?? "" }
@@ -48,13 +45,10 @@ public final class RuleEditorModel: ObservableObject {
             let diffItems = RuleDiff.diff(before: loadedNodes, after: nodes)
             self.lastDiffSummary = RuleDiff.summary(diffItems)
             self.lastAffectedRange = RuleDiff.affectedRange(before: loadedNodes, after: nodes) ?? ""
-            // 保留 rules 块内的注释与空行：旧实现按节点重建整块，用户手写的证据注释
-            // 会在每次保存时被清掉（真实配置实测一次空往返少 50 行，其中 43 行注释）。
+            // 必须保留 rules 块内的注释与空行，不能按节点重建整块。
             let newYaml = try YamlRuleASTEngine.injectRulesPreservingComments(
                 nodes, into: originalYaml, loadedNodes: loadedNodes)
-            // 规则页直接写 config.yaml，必须进审计留痕（CFG-16）：基线取写盘前
-            // 的磁盘内容而不是 originalYaml——load 之后别的写点（设置页/网关）
-            // 可能已经改过文件，与 ConfigStore.commit 同一口径。
+            // 审计基线取写盘前的磁盘内容，不能用 originalYaml：load 之后别的写点可能已改过文件。
             let before = (try? String(contentsOfFile: targetFilePath, encoding: .utf8))
                 .map(ConfigWriteAudit.flattenedScalars(in:))
             try newYaml.write(toFile: targetFilePath, atomically: true, encoding: .utf8)
@@ -68,15 +62,11 @@ public final class RuleEditorModel: ObservableObject {
                     )
                 )
             }
-            // 保存成功后把基线推进到刚落盘的内容：
-            //   * `originalYaml` 决定「块外内容」取哪一版，留着旧版会在下一次保存时
-            //     把期间别的写点（网关覆盖、profile 切换）改过的字节回滚掉；
-            //   * `loadedNodes` 是注释归属的锚点，不更新的话第二次保存会因为
-            //     「规则被删」而把注释全搬到块尾（UUID 还在，但基线是旧的）。
+            // 两个基线都要推进到刚落盘的内容：旧的 `originalYaml` 会在下次保存时回滚别的写点的改动；
+            // 旧的 `loadedNodes` 会让注释失去锚点，全部被搬到块尾。
             self.originalYaml = newYaml
             self.loadedNodes = nodes
-            // The target is the live config.yaml, which carries the tailnet
-            // auth-key in plain text — keep the 0600 promise across writers.
+            // The live config.yaml carries the tailnet auth-key in plain text, so every writer must keep it 0600.
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: targetFilePath)
             return true
         } catch {

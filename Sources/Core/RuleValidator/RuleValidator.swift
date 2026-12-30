@@ -1,7 +1,6 @@
 import Foundation
 import Network
 
-/// 验证结果契约
 public struct ValidationResult {
     public let isValid: Bool
     public let errorMsg: String?
@@ -10,7 +9,6 @@ public struct ValidationResult {
     public static func invalid(_ msg: String) -> ValidationResult { ValidationResult(isValid: false, errorMsg: msg) }
 }
 
-/// 验证策略抽象接口
 protocol RuleValidationStrategy {
     func validate(match: String) -> ValidationResult
 }
@@ -143,19 +141,14 @@ public final class ValidationService {
         }
     }
     
-    /// 校验一条规则。
+    /// 校验一条规则。引用已被删掉的策略组会让 `mihomo -t` / reload 拒绝整份配置，所以在表单里提前拦住。
     ///
-    /// - Parameter knownTargets: 当前配置里真实存在的规则目标名（策略组 + 节点 + 内置策略，
-    ///   见 `AppModel.ruleTargetNames`）。传 `nil` 或空集合表示「这一刻拿不到配置里的目标」
-    ///   （典型：内核没运行、`/proxies` 还没拉回来），此时**跳过**存在性校验——否则会在
-    ///   没有数据的时候把所有代理规则都判成失效，把本来能保存的规则也拦下来。
-    ///
-    /// 存在性校验的意义：规则引用一个已被删掉的策略组，`mihomo -t` / reload 会拒绝整份
-    /// 配置，事务回滚后用户只看到一条内核英文报错。这里提前在表单里用中文说清「重新选一个」。
+    /// - Parameter knownTargets: 当前真实存在的规则目标名（见 `AppModel.ruleTargetNames`）。
+    ///   `nil` 或空集合表示拿不到数据（例如内核没运行），此时必须跳过存在性校验，
+    ///   否则会把所有代理规则都判成失效。
     public func validate(node: RuleNode, knownTargets: Set<String>? = nil) -> ValidationResult {
-        // MATCH 兜底规则无需 match 参数：只豁免参数校验，PROXY 目标校验照走。
-        // 旧版在这里提前 return .valid，能写出 MATCH,PROXY（空组）坏配置，
-        // 内核未运行时添加 MATCH 落盘后下次启动直接失败（CFG-4）。
+        // MATCH 只豁免 match 参数校验，PROXY 目标校验照走：不能在这里提前返回，
+        // 否则会写出 `MATCH,PROXY`（空组）坏配置，内核下次启动直接失败。
         if node.type != .match {
             let strat = strategy(for: node.type)
             let res = strat.validate(match: node.match)

@@ -1,44 +1,12 @@
 import Foundation
 
-/// Audit trail for every write to `config.yaml`.
+/// Append-only audit trail of every write to `config.yaml`: who changed which key, from what to what.
 ///
-/// ### Why this exists
-/// `config.yaml` is written in place by eleven call sites (see `writeConfig`),
-/// and several of them are user-driven: the 设置页 persists `geodata-mode`,
-/// `unified-delay`, `find-process-mode`, `disable-keep-alive`… straight into the
-/// running config, where they **outrank the activated profile** until the next
-/// apply. There was no record of any of it. When the running config later
-/// disagreed with the profile on eight top-level keys, the only way to find out
-/// what happened was archaeology on `config.yaml.bak-*` — and even that could not
-/// say *which* write flipped `dns.enable` to false, only that it was already
-/// false at some point.
-///
-/// `app.log` was not it: it is capped at ~2 MB and carries no key-level detail.
-/// This type produces a dedicated, append-only, machine-greppable trail whose
-/// entire purpose is answering "who changed this key, when, and from what to
-/// what" — the question that motivated this file.
-///
-/// ### What a record contains
-/// For each write that actually changes a top-level scalar, one line:
-///
-///     [2026-10-09 16:02:11] setTopLevelScalars | find-process-mode: strict → always
-///     [2026-10-09 16:02:11] setTopLevelScalars | unified-delay: true → false
-///     [2026-10-09 16:02:11] setTopLevelScalars | geodata-loader: memconservative → standard
-///
-/// A write that changes nothing is still recorded, as `(no changes)`, so that a
-/// suspicious *absence* of a record is distinguishable from a write that was
-/// identical to what was already on disk.
-///
-/// ### Privacy
-/// Values are logged, because "what did it become" is the whole point. The one
-/// key that must never reach a log file is `secret`: the config carries it in
-/// plain text and the file is already a credential, but a log is copied around
-/// far more casually than the config is. `redactedValue(for:)` therefore masks
-/// it (and anything else credential-shaped) to a stable fingerprint that still
-/// reveals *that* it changed without revealing the value.
+/// A write that changes nothing is recorded as `(no changes)`, so a missing record is
+/// distinguishable from an identical write. Credentials must never reach the log in clear;
+/// they are replaced by a fingerprint that still shows that they changed.
 enum ConfigWriteAudit {
 
-    /// Keys whose values must never be written to the log in clear.
     static let sensitiveKeys: Set<String> = [
         "secret",
         "authentication",
@@ -46,14 +14,8 @@ enum ConfigWriteAudit {
         "private-key-passphrase",
     ]
 
-    /// Key *paths* whose values are summarised rather than printed.
-    ///
-    /// A subscription URL is a bearer credential — anyone holding it can pull the
-    /// user's whole node list — and `proxy-providers.NAME.url` is where it lives.
-    /// The drift report only needs to say "this provider appeared / disappeared /
-    /// changed", so the value is replaced by a stable fingerprint. The fingerprint
-    /// is still stable across runs, so "same URL, new path" remains distinguishable
-    /// from "different URL" without ever writing the URL down.
+    /// Key *paths* whose values are logged as a fingerprint. A subscription URL
+    /// (`proxy-providers.NAME.url`) is a bearer credential for the user's whole node list.
     static let summarizedKeySuffixes: [String] = [
         ".url",
         ".path",
@@ -62,7 +24,6 @@ enum ConfigWriteAudit {
         ".auth-key",
     ]
 
-    /// Whether a key path should have its value replaced with a fingerprint.
     static func isSummarized(_ keyPath: String) -> Bool {
         let lower = keyPath.lowercased()
         if sensitiveKeys.contains(lower) { return true }
@@ -71,57 +32,34 @@ enum ConfigWriteAudit {
         return summarizedKeySuffixes.contains { lower == String($0.dropFirst()) || lower.hasSuffix($0) }
     }
 
-    /// Stable, non-reversible fingerprint of a value. Derived from the
-    /// value's bytes via `Hasher` with a process-stable seed is not available in
-    /// this context, so a simple deterministic fold is used: the requirement is
-    /// only that equal values fingerprint equally and different values do not.
-    /// 全宽 64bit hex：旧版只留低 16 位，两条不同订阅 URL 在 4 万次写入的日志
-    /// 尺度下足够撞出同指纹，把「URL 没变」误读成「URL 换了」（反之亦然）。
+    /// Deterministic fingerprint: equal values must fingerprint equally across runs.
+    /// 必须保留全宽 64bit hex，截短会让不同的订阅 URL 撞出同一指纹。
     static func fingerprint(_ value: String) -> String {
-        var hash: UInt64 = 0xcbf29ce484222325          // FNV-1a offset basis
+        var hash: UInt64 = 0xcbf29ce484222325
         for byte in value.utf8 {
             hash ^= UInt64(byte)
-            hash = hash &* 0x100000001b3               // FNV prime
+            hash = hash &* 0x100000001b3
         }
         return String(format: "<#%016llx>", hash)
     }
 
-    /// Fixed replacement for a sensitive value. Deliberately constant so the
-    /// log still shows "this changed" without leaking which secret it was.
     static let redaction = "<redacted>"
 
-    /// Path of the append-only audit trail.
-    ///
-    /// Separate from `app.log` on purpose: `app.log` is truncated at ~2 MB and is
-    /// read by humans; this file is the one that must still contain the answer
-    /// months later, so it is truncated on a much larger budget (see `maxBytes`).
+    /// Separate from `app.log`, which is truncated at ~2 MB: this file must still hold the answer
+    /// months later.
     static func auditPath() -> String {
         NSHomeDirectory() + "/Library/Logs/ClashHalo/config-writes.log"
     }
 
-    /// Rotate threshold, ~4 MB: roughly 40k records at ~100 bytes each. Large
-    /// enough to outlive any realistic debugging window, small enough that the
-    /// log can never grow without bound on a machine left running for months.
     static let maxBytes = 4 * 1024 * 1024
 
-    /// Render a sensitive value for the log: never the value itself, but a
-    /// stable fingerprint, so a rotation still leaves a trace
-    /// (`secret: <#a1b2> → <#c3d4>`). Equal values fingerprint equally, so
-    /// "unchanged" stays distinguishable from "rotated" without ever writing
-    /// the secret down（CFG-16：旧版返回常量 <redacted> 且 changes() 整条丢弃，
-    /// secret 轮换零留痕）。
+    /// Sensitive values become a fingerprint rather than a constant, so a rotation still leaves a trace.
     static func redactedValue(for key: String, _ value: String) -> String {
         sensitiveKeys.contains(key.lowercased()) ? fingerprint(value) : value
     }
 
-    /// Strip one layer of surrounding quotes.
-    ///
-    /// YAML treats `127.0.0.1:9090` and `'127.0.0.1:9090'` as the same scalar, and
-    /// the profile legitimately quotes values the running config leaves bare. Without
-    /// this, activating a profile whose `external-controller` was already correct
-    /// logged a phantom change (`127.0.0.1:9090 → '127.0.0.1:9090'`), which is
-    /// exactly the kind of noise that makes an audit trail untrustworthy — a reader
-    /// who sees a change that did not happen stops believing the ones that did.
+    /// Strip one layer of surrounding quotes. YAML treats quoted and bare forms as the same scalar;
+    /// without this, a quoting difference would be logged as a change.
     static func normalizedValue(_ value: String) -> String {
         guard value.count >= 2 else { return value }
         if (value.hasPrefix("'") && value.hasSuffix("'")) ||
@@ -131,9 +69,7 @@ enum ConfigWriteAudit {
         return value
     }
 
-    /// Format one field of the "before → after" line, collapsing newlines so a
-    /// multi-line value cannot break the one-record-per-line contract that makes
-    /// the log greppable.
+    /// Newlines are collapsed to keep one record per line.
     static func display(_ value: String?) -> String {
         guard let value, !value.isEmpty else { return "(absent)" }
         let flattened = value
@@ -143,42 +79,28 @@ enum ConfigWriteAudit {
         return flattened.count > 120 ? String(flattened.prefix(120)) + "…" : flattened
     }
 
-    /// Compare the top-level scalars of two config revisions and describe each
-    /// change as `key: before → after`. Pure function: no I/O, so the diffing
-    /// can be unit-tested against fixtures without touching a real config.
-    ///
-    /// Only top-level scalars are compared — the blocks people actually toggle
-    /// from the settings page. Nested writes are reported by their parent key
-    /// being absent from both sides is *not* silently dropped: callers pass the
-    /// full flattened scalar view so a nested change still moves the parent.
+    /// Describes each changed key as `key: before → after`. Pure function without I/O.
     static func changes(from old: [String: String], to new: [String: String]) -> [String] {
         var out: [String] = []
         // 路径只标出使用方（url: *source），源值可能在任意模板键下。
-        // 两版一起追踪依赖：删除 alias 引用的同一次写入也不能把旧源明文带出。
+        // 两版必须一起追踪：删除 alias 引用的同一次写入也不能把旧源明文带出。
         let protectedSources = credentialSourceKeys(in: [old, new])
         for key in Set(old.keys).union(new.keys).sorted() {
             let before = old[key]
             let after = new[key]
-            // Compare normalized so quote-style differences are not changes.
             let normBefore = before.map(normalizedValue)
             let normAfter = after.map(normalizedValue)
             guard normBefore != normAfter else { continue }
-            // 使用方与源均保留稳定指纹，不能用常量遮盖凭据轮换。
+            // 使用指纹而不是常量，否则会遮盖凭据轮换。
             let protect = protectedSources.contains(key)
             out.append("\(key): \(render(before, forKey: key, forceSummary: protect)) → \(render(after, forKey: key, forceSummary: protect))")
         }
         return out
     }
 
-    /// Parse the top-level scalar keys of a config revision.
-    ///
-    /// Mirrors the reader in `EngineControl.readConfigFile`: only unindented,
-    /// non-comment lines with a colon, comment stripped with `YamlScalar`
-    /// (whitespace-before-# rule, `#` inside quotes is data — so nameserver
-    /// interface bindings like `100.100.100.100#utun8` survive intact). Nested
-    /// blocks are represented by their parent key with value `(block)`, so a
-    /// change confined to a nested block still shows up as a parent-level event
-    /// rather than vanishing.
+    /// Unindented scalar keys only; must mirror the reader in `EngineControl.readConfigFile`.
+    /// Comments are stripped with `YamlScalar`, so `100.100.100.100#utun8` survives intact.
+    /// Nested blocks are represented as `(block)`.
     static func topLevelScalars(in text: String) -> [String: String] {
         var out: [String: String] = [:]
         for raw in text.components(separatedBy: "\n") {
@@ -194,32 +116,13 @@ enum ConfigWriteAudit {
         return out
     }
 
-    /// Top-level keys where the on-disk config disagrees with `profile`.
+    /// Keys where the on-disk config disagrees with `profile`, minus those the app itself rewrites
+    /// on every apply. An empty result means re-applying would be a no-op.
     ///
-    /// Differences the app itself creates on every apply must NOT count as
-    /// drift, or re-activating a profile would report drift on every single
-    /// click. The exempt set is exactly `intentional` below — three writers
-    /// （文档与代码对齐，F25：旧文档声称豁免「设置页 persistent 键」，代码里
-    /// 并没有这一类，设置页键的漂移是调用方需要看到的真漂移）：
-    ///   • hardenControllerConfig   → external-controller, secret
-    ///   • forceTUNDisabled         → tun.enable
-    ///   • injectMemoryOptimization → dns.size, dns.cache-algorithm
-    /// Everything else appearing here means the running config has quietly
-    /// diverged from what the profile says, which is what the caller needs in
-    /// order to decide whether re-applying would be a no-op.
-    ///
-    /// Lives here rather than on `AppModel` so it can be compiled and fuzzed
-    /// standalone: the app target pulls in SwiftUI, which no test harness can
-    /// link against.
+    /// Lives here rather than on `AppModel` so tests can compile it without SwiftUI.
     static func drift(before: String, profile: String) -> [String] {
-        // Keys the app rewrites on every apply by design, so a difference here is
-        // the app working as intended rather than the config having drifted:
-        //   • hardenControllerConfig  → external-controller, secret
-        //   • forceTUNDisabled        → tun.enable
-        //   • injectMemoryOptimization→ dns.size, dns.cache-algorithm
-        // Treating these as drift would make every apply report differences and
-        // destroy the signal — the whole point is that an *empty* result means
-        // "re-applying would be a no-op".
+        // Rewritten on every apply by `hardenControllerConfig`, `forceTUNDisabled` and
+        // `injectMemoryOptimization`. Counting them as drift would make every apply report differences.
         let intentional: Set<String> = [
             "external-controller",
             "secret",
@@ -237,32 +140,17 @@ enum ConfigWriteAudit {
         }
     }
 
-    /// Every scalar key, with nested keys dotted by their parent (`dns.enable`).
+    /// Every scalar key, with nested keys dotted by their parent (`dns.enable`). Drift detection needs
+    /// this because `topLevelScalars` renders nested blocks as an opaque `(block)`.
     ///
-    /// `topLevelScalars` alone is not enough to detect drift: it renders any
-    /// nested block as the opaque value `(block)`, so a change confined inside one
-    /// is invisible — measured, `dns.enable: true` → absent and
-    /// `sniffer.enable: true` → `false` both produced *zero* drift, even though
-    /// they are precisely the divergence seen on a real machine. A guard that
-    /// cannot see the drift it exists to catch is worse than no guard, because it
-    /// reports "nothing to repair" with confidence.
-    ///
-    /// Sequence values are rendered by count (`proxies: [3 items]`) rather than
-    /// element-wise: proxies and rules carry subscription URLs and per-node
-    /// credentials, and the point here is "did this change", not "what is in it".
+    /// Sequences are rendered by count only: proxies and rules carry subscription URLs and credentials.
     static func flattenedScalars(in text: String) -> [String: String] {
         var out: [String: String] = [:]
         var stack: [(indent: Int, key: String)] = []
-        // Sequence elements (`- item`) are counted per owner rather than emitted
-        // individually: proxies/rules carry subscription URLs and node
-        // credentials, and the question here is whether the list changed, not
-        // what is in it.
+        // Counted per owner, never emitted: the items contain credentials.
         var seqCounts: [String: Int] = [:]
-        // Bug-2（test-core 探针实证）：序列项内嵌的更深缩进字段（`- name:` 下的
-        // `server:` / `password:`）属于项本身，不是 owner 块的标量——旧实现把它们
-        // 扁平成 proxies.server / proxies.password，节点服务器地址明文进审计日志，
-        // 且 proxies 重排序产生幻影漂移。序列只按数量渲染（见上方文档），项内
-        // 更深缩进一律跳过。
+        // 序列项内更深缩进的字段（`- name:` 下的 `server:` / `password:`）属于项本身，必须跳过，
+        // 否则节点地址和密码会明文进审计日志，重排序也会被当成漂移。
         var seqItemIndent: Int? = nil
         var blockScalar: (indent: Int, path: String)?
 
@@ -280,7 +168,7 @@ enum ConfigWriteAudit {
                 blockScalar = nil
             }
             if let si = seqItemIndent {
-                if indent > si { continue }   // 项内嵌套内容，不展开
+                if indent > si { continue }
                 seqItemIndent = nil
             }
             if body.hasPrefix("- ") || body == "-" {
@@ -292,8 +180,8 @@ enum ConfigWriteAudit {
                 continue
             }
             let quotedKey = quotedKeyPrefix(in: body)
-            // YAML block 映射的冒号后必须是分隔空白，URL 中的 :// 是内容。
-            // 无键行接回父值，防止换行 anchor scalar 被拆成带凭据的假键。
+            // YAML block 映射的冒号后必须是空白，URL 中的 :// 是内容。
+            // 无键行接回父值，防止换行的 anchor scalar 被拆成带凭据的假键。
             let colon = body.indices.first { index in
                 guard body[index] == ":" else { return false }
                 let next = body.index(after: index)
@@ -306,8 +194,7 @@ enum ConfigWriteAudit {
                 }
                 continue
             }
-            // 带引号的键（`"US-LH":`）剥掉首尾配对引号再入 path，与不带引号的
-            // 同名键归一；取值起点相应后移（见 quotedKeyPrefix 的取舍说明）。
+            // 剥掉键的引号，与不带引号的同名键归一。
             let rawKey: String
             let rawValueStart: String.Index
             if let q = quotedKey {
@@ -331,34 +218,25 @@ enum ConfigWriteAudit {
                 blockScalar = (indent, path)
             }
             if nodeValue.isEmpty {
-                // `defaults: &d` / `!!map &d` 仍是块头；不能让子字段掉到顶层。
+                // `defaults: &d` / `!!map &d` 仍是块头，不能让子字段掉到顶层。
                 stack.append((indent, key))
                 out[path] = value.isEmpty ? "(block)" : value
             } else {
-                // 保留引号供 alias 词法分析；changes 已统一做引号归一，普通值
-                // 比较不受影响，而 '*name' 不会被错认成真实引用。
+                // 必须保留引号供 alias 词法分析，否则 '*name' 会被当成真实引用；changes 会统一做引号归一。
                 out[path] = value
             }
         }
-        // Fold the counts in so growing or shrinking a list shows up as drift.
         for (path, count) in seqCounts {
             out[path] = "(seq: \(count))"
         }
         return out
     }
 
-    /// 行首是带引号键（`"US-LH": …` / `'a:b': …`）时，返回剥引号后的键名与
-    /// 值区起点（键分隔冒号之后）；否则返回 nil，调用方退回裸键路径。
+    /// 行首是带引号的键时，返回剥引号后的键名与键分隔冒号之后的位置，否则返回 nil。
     ///
-    /// 为什么存在：profile 与运行配置对同一个键的引号写法可以不同
-    /// （`proxy-providers."P".url` vs `proxy-providers.P.url`），不归一的话
-    /// 同一 provider 的 URL 指纹对不上，凭据变化漏报、同值误报。
-    ///
-    /// 取舍：键内含冒号的 quoted key（`"a:b": v`）先找闭合引号、再从其后取
-    /// 首个冒号，键内冒号得以保留。转义只做最常见的两式——单引号的 `''`、
-    /// 双引号的 `\"` / `\\`——其余转义序列原样进键名：审计路径只要求
-    /// 「同一键稳定归一」，不承诺完整 YAML 语义。找不到闭合引号（或闭合后
-    /// 不是冒号）的畸形行返回 nil 退回旧行为：宁可脏键，也不把行丢掉。
+    /// profile 与运行配置对同一个键的引号写法可以不同，不归一会让同一 provider 的指纹对不上。
+    /// 转义只处理 `''`、`\"` 和 `\\`，不承诺完整 YAML 语义。
+    /// 畸形行返回 nil 并退回裸键路径：宁可键名不干净，也不丢掉这一行。
     static func quotedKeyPrefix(in body: String) -> (key: String, afterColon: String.Index)? {
         guard let first = body.first, first == "\"" || first == "'" else { return nil }
         var idx = body.index(after: body.startIndex)
@@ -366,14 +244,13 @@ enum ConfigWriteAudit {
         while idx < body.endIndex {
             let c = body[idx]
             if c == first {
-                // 单引号转义 `''`：后一个还是引号则成对跳过。
+                // 单引号内的 `''` 是转义，成对跳过。
                 if first == "'",
                    let next = body.index(idx, offsetBy: 1, limitedBy: body.endIndex),
                    body[next] == "'" {
                     idx = body.index(after: next)
                     continue
                 }
-                // 双引号转义 `\"`：前置反斜杠则不是闭合。
                 if first == "\"", body[body.index(before: idx)] == "\\" {
                     idx = body.index(after: idx)
                     continue
@@ -384,7 +261,6 @@ enum ConfigWriteAudit {
             idx = body.index(after: idx)
         }
         guard let close else { return nil }
-        // 闭合引号到冒号之间只允许空白，才是键分隔冒号。
         var cursor = body.index(after: close)
         while cursor < body.endIndex, body[cursor] == " " || body[cursor] == "\t" {
             cursor = body.index(after: cursor)
@@ -402,34 +278,27 @@ enum ConfigWriteAudit {
         return (key, body.index(after: cursor))
     }
 
-    /// Render one side of a change for the log.
-    ///
-    /// Credential-shaped keys (subscription URLs, paths, passwords) are reduced to
-    /// a fingerprint instead of their value. The log's job is to say *whether* a
-    /// value changed and *who* changed it; printing `proxy-providers.US-BWH.url`
-    /// verbatim would put a live subscription token into a file that nobody treats
-    /// as a secret, while the fingerprint still distinguishes "same URL, different
-    /// provider" from "the URL itself was replaced".
+    /// Credential-shaped values are reduced to a fingerprint: logging a provider URL verbatim would
+    /// put a live subscription token into a file nobody treats as a secret.
     static func render(_ value: String?, forKey key: String, forceSummary: Bool = false) -> String {
         guard let value else { return display(value) }
         let node = yamlPayload(in: value)
         let payload = normalizedValue(node)
         let flow = node.hasPrefix("{") || node.hasPrefix("[")
-        // 订阅 URL 可直接作为 bearer credential，不依赖字段名是否恰好叫 url。
-        // 仅保守覆盖 HTTP(S) scalar，普通 mode/interval/非凭据模板不受影响。
+        // 订阅 URL 本身就是凭据，不能依赖字段名恰好叫 url，所以所有 HTTP(S) 值都按凭据处理。
         let url = payload.lowercased().hasPrefix("https://") || payload.lowercased().hasPrefix("http://")
         if forceSummary || isSummarized(key) || url || (flow && containsEmbeddedCredential(node)) {
             guard value != "(absent)", value != "(block)", !value.hasPrefix("(seq") else {
                 return display(value)
             }
-            // 装饰不是值：&source/!!str/引号不应改变相同 URL 的指纹。
+            // 装饰不是值：&source、!!str 和引号不应改变相同 URL 的指纹。
             return fingerprint(payload.isEmpty ? value : payload)
         }
         return display(value)
     }
 
-    /// 只拆 YAML node properties，不尝试执行 tag 或展开 alias。两种属性的
-    /// 顺序可互换；!<tag:yaml.org,2002:map> 中的逗号不是 flow 分隔符。
+    /// 只拆 YAML node properties，不执行 tag，也不展开 alias。
+    /// `!<tag:yaml.org,2002:map>` 中的逗号不是 flow 分隔符。
     private static func yamlPayload(in raw: String) -> String {
         var rest = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         while let first = rest.first, first == "&" || first == "!" {
@@ -445,8 +314,7 @@ enum ConfigWriteAudit {
         return rest
     }
 
-    /// 引用来自凭据字段时，反向保护 anchor 所在键。按两版键路径取并集，
-    /// 不修改 flattenedScalars 的原值，也不把所有模板都变成同一常量。
+    /// 凭据字段引用 alias 时，保护对应 anchor 所在的键。两版的键路径取并集。
     private static func credentialSourceKeys(in revisions: [[String: String]]) -> Set<String> {
         var definitions: [String: Set<String>] = [:]
         var valuesByKey: [String: [String]] = [:]
@@ -460,8 +328,7 @@ enum ConfigWriteAudit {
                 if isSummarized(key) {
                     pending += yamlReferenceNames(in: value, marker: "*")
                 } else {
-                    // 只沿 url/password 等字段追踪，不能把 flow 中无关的
-                    // interval: *seconds 一起污染，破坏普通值的诊断可读性。
+                    // 只沿凭据字段追踪，flow 中无关的 `interval: *seconds` 仍保持可读。
                     for credential in embeddedCredentialValues(value) {
                         pending += yamlReferenceNames(in: credential, marker: "*")
                     }
@@ -513,8 +380,7 @@ enum ConfigWriteAudit {
         return names
     }
 
-    /// 返回 flow 映射中凭据字段的值；字段名允许引号及冒号两侧空格。
-    /// 不按子串找 url:，避免把非凭据的说明文本误当字段。
+    /// 返回 flow 映射中凭据字段的值。不能按子串找 `url:`，否则会把说明文本误当字段。
     private static func embeddedCredentialValues(_ raw: String) -> [String] {
         let value = yamlPayload(in: raw)
         guard value.hasPrefix("{") || value.hasPrefix("[") else { return [] }
@@ -591,14 +457,7 @@ enum ConfigWriteAudit {
         !embeddedCredentialValues(value).isEmpty
     }
 
-    /// Append one record. Never throws: an audit log that can break the config
-    /// write it is observing would be worse than no audit log at all.
-    ///
-    /// - Parameters:
-    ///   - writer: the call site that performed the write, for attribution.
-    ///   - path: the file written (only `config.yaml` is interesting, but the
-    ///     writer is generic so the field is recorded rather than assumed).
-    ///   - changes: lines from `changes(from:to:)`; empty renders `(no changes)`.
+    /// Never throws: an audit log must not be able to break the config write it observes.
     nonisolated static func record(writer: String, path: String, changes: [String]) {
         let dir = NSHomeDirectory() + "/Library/Logs/ClashHalo"
         let file = auditPath()

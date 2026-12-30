@@ -6,22 +6,19 @@ private func cfgStr(_ c: [String: Any], _ k: String) -> String { c[k].map { "\($
 
 // MARK: - 端口转发（入站监听）
 //
-// 数据与写盘都走 `InboundListener` / `InboundListenerStore`（纯逻辑 + 回归套件），
-// 这里只做表单与列表。两条安全线：
+// 两条安全线：
 //   * 默认 `listen: 127.0.0.1`（仅本机），「允许局域网访问」必须显式勾选；
-//   * 端口冲突在保存前就查清楚并指出是谁占的，不把内核的 500 抛给用户。
+//   * 端口冲突在保存前就查清楚，不把内核的 500 抛给用户。
 
 struct PortForwardingCard: View {
     @EnvironmentObject var M: AppModel
-    /// UI-3：弹窗目标直接存 box（每次点「编辑」构造新 UUID），不在 sheet 的
-    /// Binding get 里现算——那样每次 body 求值都生成新身份，弹窗会被反复重建。
-    /// 新身份让 ListenerEditorSheet 的 loadOnce 闩锁自然重置，
-    /// 「编辑→取消→再编辑」不再沿用上次未保存的值（2026-10-20 事故同根因）。
+    /// 弹窗目标直接存 box，不在 sheet 的 Binding get 里现算：那样每次 body 求值
+    /// 都生成新身份，弹窗会被反复重建。
     @State private var editingBox: ListenerBox? = nil
     @State private var showingNew = false
     @State private var confirmingDelete: InboundListener? = nil
-    /// 缓存的解析结果。`body` 里同步读 70 KB 的 config.yaml 会随每次重绘发生，
-    /// 规则页也是同样的做法：只在文件路径变化或 `configContentEpoch` 自增时重读。
+    /// 缓存的解析结果，避免每次重绘都同步读 70 KB 的 config.yaml。
+    /// 只在文件路径变化或 `configContentEpoch` 自增时重读。
     @State private var listeners: [InboundListener] = []
 
     var body: some View {
@@ -71,8 +68,8 @@ struct PortForwardingCard: View {
     }
 
     struct ListenerBox: Identifiable {
-        /// 每次展示生成新 UUID（构造时赋值）：sheet(item:) 以 id 认身份，
-        /// 稳定 id（旧实现用 listener.id = 名字）会让 loadOnce 闩锁跨次残留。
+        /// 必须每次展示都生成新 UUID：稳定 id 会让 loadOnce 闩锁残留，再次编辑时
+        /// 沿用上次未保存的值。
         let id = UUID()
         let listener: InboundListener
     }
@@ -126,7 +123,7 @@ struct PortForwardingCard: View {
         var list = listeners
         guard let i = list.firstIndex(where: { $0.name == l.name }) else { return }
         list[i].isEnabled = on
-        // 先落本地缓存（勾选立即跟手），保存失败时事务会回滚磁盘，重新读盘即回到真实状态。
+        // 先更新本地缓存让勾选立即跟手，保存失败后重新读盘即回到真实状态。
         listeners = list
         M.saveInboundListeners(list) { ok in
             if !ok { reloadListeners() }
@@ -148,7 +145,6 @@ struct ListenerEditorSheet: View {
     @State private var listen = InboundListener.loopback
     @State private var tcp = true
     @State private var udp = false
-    /// UI-11：nil = 无错误；错误行固定占位，出现/消失不挤动底部按钮（§6.4）。
     @State private var error: String? = nil
     @State private var loaded = false
 
@@ -240,14 +236,13 @@ struct ListenerEditorSheet: View {
                                         target: target.trimmingCharacters(in: .whitespaces),
                                         network: network,
                                         isEnabled: editing?.isEnabled ?? true)
-        // 编辑时先把自己从「已存在」里去掉，否则一定报重名。
         let others = existing.filter { $0.name != editing?.name }
         if let reason = InboundListenerStore.validate(candidate, existing: others,
                                                       reservedPorts: M.reservedInboundPorts()) {
             error = reason
             return
         }
-        // 端口被其它进程占着：`mihomo -t` 查不出来（它不探测端口），必须自己问系统。
+        // `mihomo -t` 不探测端口，端口被其它进程占用必须自己问系统。
         if let owner = await Task.detached(priority: .userInitiated, operation: {
             AppModel.portOwnerDescription(candidate.port)
         }).value {
@@ -328,8 +323,8 @@ struct NetworkPage: View {
     }
 }
 
-/// Manual exit-IP / region probe. Uses the system network path so in TUN or
-/// system-proxy mode it reports the actual egress, not a direct bypass.
+/// Uses the system network path so in TUN or system-proxy mode it reports the
+/// actual egress, not a direct bypass.
 struct EgressCheckCard: View {
     @State private var loading = false
     @State private var result: String? = nil
@@ -377,9 +372,6 @@ struct EgressCheckCard: View {
     }
 }
 
-/// Chain-proxy editor: sets `dialer-proxy` on a block-style proxy entry. The
-/// write goes through the same backup → validate → reload → rollback chain as
-/// rule edits, and cycles are rejected before any file is touched.
 struct ChainProxyCard: View {
     @EnvironmentObject var M: AppModel
     @State private var entries: [ProxyChainEntry] = []
@@ -531,8 +523,6 @@ struct GatewayDeviceRow: View {
                 HStack(spacing: DS.Spacing.s) {
                     Text(dev.ip)
                         .font(.dsMonoBold)
-                    // 身份一行：厂商 · 类型（推测）。拿不到就如实说「未知」——
-                    // ARP 只覆盖同网段最近通信过的设备，跨 VLAN 时本来就没有。
                     Text(dev.identitySummary.isEmpty ? "身份未知" : dev.identitySummary)
                         .font(.dsCaption)
                         .foregroundColor(dev.identitySummary.isEmpty ? .secondary : .primary)
@@ -617,8 +607,8 @@ struct TunPage: View {
                         NToggle("自动路由", "tun", "auto-route")
                         NToggle("自动检测网卡", "tun", "auto-detect-interface")
                         NList("DNS 劫持", "tun", "dns-hijack", placeholder: "any:53")
-                        // TS-2：路由排除表走唯一合并入口（C1），用户增删作为
-                        // 一个源并入 RouteExclusionMerge，不再整块 patchPersistent。
+                        // 路由排除表只能走 RouteExclusionMerge 这个合并入口，
+                        // 不可整块 patchPersistent。
                         NList("路由排除网段", "tun", "route-exclude-address", placeholder: "192.168.0.0/16",
                               commitOverride: { desired in await M.commitUserRouteExclusions(desired) })
                     }
@@ -635,14 +625,11 @@ struct TunPage: View {
 }
 
 extension TunPage {
-    /// 直连网段排除：把「规则判 DIRECT 的 IP 段」排除出 TUN。
+    /// 直连网段排除：把「规则判 DIRECT 的 IP 段」排除出 TUN。每条新建连接经 TUN
+    /// 比 native 多付 1 个目标 RTT ＋ 5~8 ms。
     ///
-    /// 为什么值得做：每条新建连接经 TUN 比 native 多付 1 个目标 RTT（代理拨号）
-    /// ＋ 5~8 ms（用户态栈）。国内站点 20~30 ms 的 RTT 意味着 25~35 ms 的真实成本。
-    ///
-    /// 为什么必须由用户逐条采纳：`route-exclude-address` 强于所有规则——某网段一旦
-    /// 被排除，域名/进程/端口规则对它全部失效。自动注入会在用户改规则后悄悄改变
-    /// 代理行为，这是系统级写入最不该有的样子。
+    /// 必须由用户逐条采纳，不可自动注入：`route-exclude-address` 强于所有规则，
+    /// 网段一旦被排除，域名/进程/端口规则对它全部失效。
     @ViewBuilder
     var directExclusionCard: some View {
         Card(title: "直连网段排除", icon: "arrow.triangle.branch") {
@@ -746,9 +733,7 @@ struct SnifferPage: View {
                 VStack(spacing: DS.Spacing.l) {
                     Card(title: "协议嗅探 Sniffer", icon: "scope") {
                     VStack(spacing: 2) {
-                        // 缺省值统一走 KernelDefaults（内核对「没写这个键」的语义）：
-                        // 只有「启用嗅探」缺省关，其余三项缺省开。订阅里最常见的最小配置
-                        // 只写 enable，其余三项不落盘。
+                        // 内核只有「启用嗅探」缺省关，其余三项缺省开。缺省值统一走 KernelDefaults。
                         NToggle("启用嗅探", "sniffer", "enable")
                         NToggle("覆盖目标地址", "sniffer", "override-destination")
                         NToggle("强制 DNS 映射", "sniffer", "force-dns-mapping")
@@ -770,15 +755,10 @@ private func kvRow(_ l: String, _ v: String) -> some View {
 }
 
 // MARK: - Network hub (tabs: 入站 / TUN / DNS / 嗅探 / 内核)
-//
-// Consolidates the previously separate sidebar items into one page. DNS and
-// Sniffer were implemented but unrouted (orphan) before this; kernel management
-// lives here (single home, removed from Settings → 高级 to de-duplicate).
 
 struct NetworkHubPage: View {
     @EnvironmentObject var M: AppModel
     @State private var tab = "network"
-    // outline only (design.md §6.8) — no .fill variants
     private let tabs: [(String, String, String)] = [
         ("入站", "network", "arrow.down.right.circle"),
         ("TUN", "tun", "shield"),
@@ -789,14 +769,12 @@ struct NetworkHubPage: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // 顶栏交给共享 PageToolbar（P2-3）：与设置页/日志页/规则页同一条契约
             PageToolbar(title: "网络", leading: {
                 DSSegmentedControl(selection: $tab, choices: tabs.map {
                     DSChoice($0.0, $0.1, systemImage: $0.2)
                 })
                 .frame(width: 440)
             }, actions: {
-                // DNS 的上下文动作收进顶栏 actions，不再单独占一行 56pt 横条导致切 tab 高度跳动。
                 if tab == "dns" {
                     Button { M.flushDnsCache() } label: { Label("刷新缓存", systemImage: "arrow.clockwise") }
                         .dsButton()
@@ -821,7 +799,6 @@ struct NetworkHubPage: View {
 
 // MARK: - Reusable config form rows (read M.configs, write via M.patch)
 
-/// Number field bound to a top-level config key.
 struct NumRow: View {
     @EnvironmentObject var M: AppModel
     @Environment(\.settingsSearchQuery) private var settingsQuery
@@ -892,15 +869,13 @@ struct NumRow: View {
     private var configValue: String { intStr(M.configs[key]) }
     private func intStr(_ v: Any?) -> String { if let i = v as? Int { return "\(i)" }; if let d = v as? Double { return "\(Int(d))" }; return "0" }
     private func commit() {
-        // These rows carry ports: non-numeric input ("789o", a cleared field)
-        // must not silently commit as 0 — that would land in config.yaml and
-        // reload. Leave the edit on screen (hasChanges stays true) instead.
+        // These rows carry ports: non-numeric input must not silently commit as 0,
+        // which would land in config.yaml and reload. Leave the edit on screen.
         guard let n = Int(text) else { return }
         hasChanges = false
         Task {
             let ok = persistent ? await M.patchPersistent([key: n]) : await M.patch([key: n])
-            // 写入被拒（校验失败 / 内核忙 / 事务回滚）：把输入框弹回内核真值，
-            // 别让一个没落地的数字留在界面上冒充“已生效”。
+            // 写入被拒时把输入框弹回内核真值，不让没落地的数字冒充已生效。
             if !ok { text = configValue }
         }
     }
@@ -913,10 +888,7 @@ struct NumRow: View {
     }
 }
 
-/// Toggle bound to a top-level boolean config key.
-///
-/// 与 `NToggle` 同一套缺省语义：没写这个键时显示内核实际采用的值
-/// （`KernelDefaults`，如 `ipv6` 缺省开）。
+/// 没写这个键时显示内核实际采用的缺省值（`KernelDefaults`，如 `ipv6` 缺省开）。
 struct ToggleRow: View {
     @EnvironmentObject var M: AppModel
     @Environment(\.settingsSearchQuery) private var settingsQuery
@@ -942,9 +914,8 @@ struct ToggleRow: View {
                           }) {
             let v = !current
             Task {
-                // 没有本地 @State：开关的值直接读 M.configs。写入被拒时
-                // patchPersistent/patch 已弹出原因并从内核真值重同步，开关
-                // 自己就回到原位，因此这里的返回值没有可回弹的状态。
+                // 开关的值直接读 M.configs，写入被拒时 patchPersistent/patch 已从内核
+                // 真值重同步，所以可以忽略返回值。
                 if persistent { _ = await M.patchPersistent([key: v]) } else { _ = await M.patch([key: v]) }
             }
         }
@@ -959,7 +930,6 @@ struct ToggleRow: View {
     }
 }
 
-/// Single-string field bound to a top-level config key.
 struct TextRow: View {
     @EnvironmentObject var M: AppModel
     @Environment(\.settingsSearchQuery) private var settingsQuery
@@ -1017,7 +987,7 @@ struct TextRow: View {
         hasChanges = false
         Task {
             let ok = persistent ? await M.patchPersistent([key: text]) : await M.patch([key: text])
-            // 失败回弹：输入框里的草稿不能比磁盘更“新”。
+            // 失败回弹到真实值。
             if !ok { text = (M.configs[key] as? String) ?? "" }
         }
     }
@@ -1030,9 +1000,7 @@ struct TextRow: View {
     }
 }
 
-/// API 密钥专用行（P3 / 旧审计 §9.1）：SecureField 掩码输入。
-/// 禁止用 TextRow / NText 渲染密钥——它们明文显示（NText 契约见其注释）。
-/// 交互与 TextRow 完全同构：失焦或回车提交、失败回弹到内核真值。
+/// API 密钥专用行。禁止用 TextRow / NText 渲染密钥，它们会明文显示。
 struct SecretRow: View {
     @EnvironmentObject var M: AppModel
     @Environment(\.settingsSearchQuery) private var settingsQuery
@@ -1076,7 +1044,7 @@ struct SecretRow: View {
         hasChanges = false
         Task {
             let ok = await M.patchPersistent([key: text])
-            // 失败回弹：输入框里的草稿不能比磁盘更“新”。
+            // 失败回弹到真实值。
             if !ok { text = (M.configs[key] as? String) ?? "" }
         }
     }
@@ -1085,11 +1053,8 @@ struct SecretRow: View {
     }
 }
 
-/// Picker bound to a top-level string config key.
-///
-/// 取值语义与 `NToggle` / `NPicker` 一致：写了就用写的，**没写用内核缺省**
-/// （`KernelDefaults.string`），不能回落 `options.first`——`find-process-mode`
-/// 的界面顺序是 always 在前，而内核缺省是 strict。
+/// 没写这个键时用内核缺省（`KernelDefaults.string`），不能回落 `options.first`：
+/// `find-process-mode` 的选项里 always 在前，而内核缺省是 strict。
 struct PickerRow: View {
     @EnvironmentObject var M: AppModel
     @Environment(\.settingsSearchQuery) private var settingsQuery
@@ -1133,8 +1098,6 @@ struct PickerRow: View {
     }
 }
 
-/// Editable string-list bound to a top-level array config key.
-/// Automatically validates input format based on placeholder hints (CIDR, URL, etc.).
 struct StringListRow: View {
     @EnvironmentObject var M: AppModel
     let label: String; let key: String; let placeholder: String; let persistent: Bool
@@ -1145,11 +1108,8 @@ struct StringListRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: DS.Spacing.s) {
             Text(label).font(.dsBodyMedium)
-            // Existing entries — each a chip on a subtle fill so the list reads as
-            // distinct rows, clearly separated from the add field below.
-            // 身份用下标而不是元素：新增不查重（append 无 contains 检查），config
-            // 数组本身也可能带重复串（如 nameserver 写两条同值）；换 `id: \.self`
-            // 会让重复行身份撞车。下标身份保证每行唯一，删除按行号精确对应。
+            // 身份用下标而不是 `id: \.self`：新增不查重，config 数组本身也可能带重复
+            // 串，用元素做身份会撞车。
             if !items.isEmpty {
                 VStack(spacing: DS.Spacing.xs) {
                     ForEach(items.indices, id: \.self) { i in
@@ -1164,7 +1124,6 @@ struct StringListRow: View {
                     }
                 }
             }
-            // Add row — visually the input affordance, set apart from the list above.
             HStack(spacing: DS.Spacing.s) {
                 TextField(placeholder, text: $draft)
                     .inputStyle()
@@ -1184,27 +1143,23 @@ struct StringListRow: View {
     private func commit() {
         Task {
             let ok = persistent ? await M.patchPersistent([key: items]) : await M.patch([key: items])
-            // 失败回弹到磁盘/内核里的真实列表，别留一条从没落地的条目。
+            // 失败回弹到真实列表。
             if !ok { items = (M.configs[key] as? [Any])?.map { "\($0)" } ?? [] }
         }
     }
 
-    /// Infer expected format from placeholder and validate accordingly.
     private func validateInput(_ s: String) -> Bool {
         let p = placeholder.lowercased()
         if p.contains("/") && (p.contains(".") || p.contains(":")) {
-            // CIDR: e.g. 10.0.0.0/8 or 192.168.0.0/16 or fd00::/8
             return s.range(of: #"^[\da-fA-F.:]+/\d{1,3}$"#, options: .regularExpression) != nil
         }
         if p.hasPrefix("http") {
-            // URL
             return s.range(of: #"^https?://\S+"#, options: .regularExpression) != nil
         }
         if p.contains(":") && !p.contains("/") {
-            // host:port or user:pass
             return s.contains(":")
         }
-        return true // no specific validation for this placeholder
+        return true
     }
 }
 
@@ -1239,7 +1194,7 @@ struct GeoURLRow: View {
                         .merging([sub: text]) { _, new in new }
                     Task {
                         if await M.patchPersistent(["geox-url": geo]) == false {
-                            // 失败回弹到真实值，避免界面显示一个没写进配置的下载源。
+                            // 失败回弹到真实值。
                             let current = M.configs["geox-url"] as? [String: Any] ?? [:]
                             text = (current[sub] as? String) ?? defaultURL
                         }
@@ -1273,12 +1228,9 @@ struct GeoURLRow: View {
 
 /// 嵌套布尔开关（`parent.sub`）。
 ///
-/// 取值是「写了就用写的，没写用内核缺省」，缺省值唯一来源是 `KernelDefaults`
-/// （内核 `DefaultRawConfig()` 的语义）。把「没写」显示成「关」会让用户点一次开关、
-/// 写入 true、却发现行为毫无变化，像开关失灵（2026-11-27 嗅探页实测）。
-///
-/// 新增一行开关前先确认该键已在 `KernelDefaults` 登记：`Scripts/run-tests.sh`
-/// 的 `kernel-defaults` 预检会扫这里的调用点，未登记的键直接判 FAIL。
+/// 没写这个键时显示内核缺省（`KernelDefaults`）。显示成「关」会让用户点一次
+/// 开关、写入 true，却发现行为毫无变化。新键须先在 `KernelDefaults` 登记，
+/// 否则 `Scripts/run-tests.sh` 的 `kernel-defaults` 预检会 FAIL。
 struct NToggle: View {
     @EnvironmentObject var M: AppModel
     let parent: String; let sub: String; let label: String; let persistent: Bool
@@ -1293,7 +1245,7 @@ struct NToggle: View {
         SettingsSwitchRow(label, isOn: current, isEnabled: !M.engine.isBusy) {
             let previous = current
             let v = !current
-            // Optimistic UI update to prevent toggle flickering/rollback
+            // Optimistic update prevents the toggle from flickering back.
             var currentParent = M.configs[parent] as? [String: Any] ?? [:]
             currentParent[sub] = v
             M.configs[parent] = currentParent
@@ -1301,8 +1253,7 @@ struct NToggle: View {
             Task {
                 let ok = persistent ? await M.patchPersistent([parent: [sub: v]]) : await M.patch([parent: [sub: v]])
                 if !ok {
-                    // 内核/磁盘拒绝了这笔写入：把乐观渲染的开关弹回真值。
-                    // 不回弹就是“绿灯开着 + 红色错误 toast”并存的假象。
+                    // 内核/磁盘拒绝了写入：把乐观渲染的开关弹回真值。
                     var revert = M.configs[parent] as? [String: Any] ?? [:]
                     revert[sub] = previous
                     M.configs[parent] = revert
@@ -1315,8 +1266,6 @@ struct NToggle: View {
 
 struct NPicker: View {
     @EnvironmentObject var M: AppModel
-    /// 取值是「写了就用写的，没写用内核缺省」（`KernelDefaults.string`），语义与
-    /// `NToggle` 一致——否则枚举键会被显示成第一个选项。
     let parent: String; let sub: String; let label: String; let options: [(String, String)]; let persistent: Bool
     init(_ label: String, _ parent: String, _ sub: String, _ options: [(String, String)], persistent: Bool = true) {
         self.label = label; self.parent = parent; self.sub = sub; self.options = options; self.persistent = persistent
@@ -1326,8 +1275,8 @@ struct NPicker: View {
             Text(label).font(.dsBody); Spacer()
             DSMenuPicker(selection: Binding<String>(
                 get: {
-                    // 「没写这个键」要显示内核实际在用的值，不能回落第一个选项：
-                    // `tun.stack` 缺省是 Mips，回落 gVisor 会让用户以为自己在跑 gVisor。
+                    // 不能回落第一个选项：`tun.stack` 缺省是 Mips，回落 gVisor 会让用户
+                    // 以为自己在跑 gVisor。
                     let raw = (nestedDict(M, parent)[sub] as? String)
                         ?? KernelDefaults.string(parent: parent, key: sub)
                         ?? ""
@@ -1351,12 +1300,9 @@ struct NPicker: View {
 
 /// 可持久化的嵌套配置输入框（`parent.sub`）。
 ///
-/// P2-1（类型契约，别再踩）：`persistent` 默认 **true** —— 用它渲染的字段会立刻写进
-/// `config.yaml` 并触发内核重载，不是"只改运行时"。因此这两类东西禁止用它渲染：
-///   1. **密钥 / 令牌**：它没有掩码能力，会明文显示在屏幕上、明文落在 0600 的
-///      config.yaml 里。API secret 这类字段必须走专门的密码输入控件；
-///   2. 只想临时生效的调试值（写盘后 reload 会连带按文件重读其他 load-time 设置）。
-/// 当前两个调用点（DnsPage 的 `fake-ip-range` / `listen`）都是非敏感字段。
+/// `persistent` 默认 **true**：字段会立刻写进 `config.yaml` 并触发内核重载。
+/// 禁止用它渲染密钥 / 令牌（没有掩码，会明文显示），也不要用于只想临时生效
+/// 的调试值。
 struct NText: View {
     @EnvironmentObject var M: AppModel
     let parent: String; let sub: String; let label: String; let placeholder: String; let persistent: Bool
@@ -1375,14 +1321,12 @@ struct NText: View {
                 .multilineTextAlignment(.trailing)
                 .focused($isFocused)
                 .onSubmit { commit() }
-                // N14: commit on blur too — same mental model as NumRow/TextRow;
-                // a value typed then abandoned by clicking elsewhere is now kept
-                // instead of silently dropped.
+                // Commit on blur too, so a typed value is not silently dropped.
                 .onChange(of: isFocused) { _, focused in
                     if !focused && text != configValue { commit() }
                 }
-                // Resync when the config changes under us (other entry point,
-                // slow refresh) so a stale draft doesn't get committed later.
+                // Resync when the config changes under us, so a stale draft doesn't get
+                // committed later.
                 .onChange(of: configValue) { _, newValue in text = newValue }
                 .frame(width: DS.Layout.fieldTrailing, alignment: .trailing)
         }.padding(.vertical, DS.Spacing.s)
@@ -1391,7 +1335,7 @@ struct NText: View {
     private func commit() {
         Task {
             let ok = persistent ? await M.patchPersistent([parent: [sub: text]]) : await M.patch([parent: [sub: text]])
-            // 失败回弹：界面上的值必须等于真正生效的值。
+            // 失败回弹到真实值。
             if !ok { text = configValue }
         }
     }
@@ -1400,10 +1344,9 @@ struct NText: View {
 struct NList: View {
     @EnvironmentObject var M: AppModel
     let parent: String; let sub: String; let label: String; let placeholder: String; let persistent: Bool
-    /// TS-2：可选的写路径覆盖。`tun.route-exclude-address` 的唯一写入入口是
-    /// RouteExclusionMerge（多源合并 + 归属记录），不能走默认的 patchPersistent
-    /// 整块写盘——那会把自动注入条目升格成「用户手写」、撤回时磁盘复活。
-    /// nil = 默认路径，其他 NList 行为不变。
+    /// 可选的写路径覆盖，nil = 默认路径。`tun.route-exclude-address` 只能经
+    /// RouteExclusionMerge 写入：走默认的 patchPersistent 整块写盘，会把自动注入
+    /// 条目变成「用户手写」，再也撤不回来。
     let commitOverride: (([String]) async -> Bool)?
     init(_ label: String, _ parent: String, _ sub: String, placeholder: String = "", persistent: Bool = true,
          commitOverride: (([String]) async -> Bool)? = nil) {
@@ -1416,11 +1359,8 @@ struct NList: View {
         VStack(alignment: .leading, spacing: DS.Spacing.s) {
             Text(label).font(.dsBodyMedium)
             if !items.isEmpty {
-                // 身份用下标而不是元素：新增不查重（append 无 contains 检查），
-                // 本地 items 快照在 commit 前可能含重复串（route-exclude-address
-                // 的多源去重发生在写入端 RouteExclusionMerge，此处不保证唯一）；
-                // 换 `id: \.self` 会让重复行身份撞车。下标身份保证每行唯一，
-                // 删除按行号精确对应。
+                // 身份用下标而不是 `id: \.self`：items 在 commit 前可能含重复串，用元素
+                // 做身份会撞车。
                 VStack(spacing: DS.Spacing.xs) {
                     ForEach(items.indices, id: \.self) { i in
                         HStack {
@@ -1440,9 +1380,8 @@ struct NList: View {
             }
         }.padding(.vertical, DS.Spacing.s)
         .onAppear { items = (nestedDict(M, parent)[sub] as? [Any])?.map { "\($0)" } ?? [] }
-        // N12: resync from config when it changes under us (profile switch,
-        // subscription update) — the items snapshot is otherwise stale, and the
-        // next add/remove would commit the whole stale list over the new config.
+        // Resync when the config changes under us (profile switch, subscription
+        // update); otherwise the next add/remove would commit the whole stale list.
         .onChange(of: configItems) { _, newValue in items = newValue }
     }
     private var configItems: [String] {
@@ -1456,7 +1395,7 @@ struct NList: View {
             } else {
                 ok = persistent ? await M.patchPersistent([parent: [sub: items]]) : await M.patch([parent: [sub: items]])
             }
-            // 失败回弹到真实列表，避免界面比配置多/少一条。
+            // 失败回弹到真实列表。
             if !ok { items = configItems }
         }
     }
@@ -1510,9 +1449,8 @@ struct KernelMgmtPage: View {
 struct KernelCard: View {
     @EnvironmentObject var M: AppModel
     @StateObject private var km = KernelManager.shared
-    /// 关闭内核会连带退出系统代理 / TUN，先确认再拆，避免误点断网。
+    /// 关闭内核会连带退出系统代理 / TUN，先确认，避免误点断网。
     @State private var showStopConfirm = false
-    /// 网络下载失败时的兜底：本地内核文件导入面板。
     @State private var showFileImporter = false
     var body: some View {
         Card(title: "内核管理", icon: "cpu") {
@@ -1527,9 +1465,8 @@ struct KernelCard: View {
                         .font(.dsBody).foregroundColor(.secondary)
                     Spacer(minLength: DS.Spacing.s)
                     if M.reachable {
-                        // toggleEngine() 是现成的手动开关入口：走 withEngineBusy，
-                        // 关闭分支调 stopEngine() 连带关系统代理 / TUN、恢复 DNS、
-                        // 清静态路由与 TUN 残留，不会留下指向死端口的代理。
+                        // 必须走 toggleEngine()：关闭时它会连带关系统代理 / TUN、恢复 DNS 并清
+                        // 静态路由，不会留下指向死端口的代理。
                         Button("关闭内核", systemImage: "stop.circle") { showStopConfirm = true }
                             .dsButton(.destructive)
                             .disabled(M.engine.isBusy)
@@ -1545,17 +1482,14 @@ struct KernelCard: View {
                                     _ = await M.engine.setSystemProxy(enabled: false, port: port)
                                     M.systemProxyOn = false
                                 }
-                                // Only take root back if the current mode actually
-                                // needs it — a proxy-only session stays user-mode.
                                 await M.engine.restart(preferRoot: wasTUN || M.gatewayModeOn)
                                 let ready = await M.waitForKernelReady(maxAttempts: 10)
                                 await M.reconnect()
                                 if ready {
                                     await M.reapplyTUN(wasOn: wasTUN, reason: "重启内核")
                                     if wasProxy {
-                                        // Unified restore: port-liveness gate +
-                                        // verified write — never an optimistic
-                                        // `systemProxyOn = true`.
+                                        // Goes through the port-liveness gate and a verified write;
+                                        // never set `systemProxyOn = true` optimistically.
                                         _ = await M.restoreSystemProxy(reason: "内核重启")
                                     }
                                     M.showToast("内核已重启", kind: .ok)
@@ -1597,8 +1531,7 @@ struct KernelCard: View {
                         }
                             .dsButton()
                             .disabled(km.checking || km.downloading || km.switching)
-                        // C9：下载+校验+暂存不持锁，内核继续服务流量。
-                        // 保持两步交互：下载成功后由下方「启用」显式切换。
+                        // 下载、校验、暂存期间不持锁，内核继续服务流量；由下方「启用」显式切换。
                         if !km.assetURL.isEmpty || !km.customDownloadURL.isEmpty {
                             Button {
                                 Task {
@@ -1627,7 +1560,6 @@ struct KernelCard: View {
                     }
                     .frame(width: DS.Layout.fieldTrailing, alignment: .trailing)
                 }
-                // 下载源兜底：GitHub 直连失败时可填镜像 / 直链，或本地导入。
                 VStack(alignment: .leading, spacing: DS.Spacing.s) {
                     Text("自定义下载源（可选）").font(.dsBody)
                     TextField("留空用 GitHub 官方源，自定义源必须为 https://", text: $km.customDownloadURL)
@@ -1644,13 +1576,11 @@ struct KernelCard: View {
                 }
                 Divider().overlay(DS.Palette.separator)
                 HStack { Text("内核版本").font(.dsBody); Spacer() }
-                // 内置内核(随 app 分发, 始终可切回)
                 if km.hasBuiltin {
                     kernelRow(tag: "内置",
                               label: "内置内核" + (km.builtinVersion.isEmpty ? "" : " \(km.builtinVersion)"),
                               icon: "shippingbox.fill", km: km)
                 }
-                // 已下载的外部内核
                 ForEach(km.installedTags, id: \.self) { tag in
                     kernelRow(tag: tag, label: tag, icon: "shippingbox", km: km)
                 }
@@ -1725,11 +1655,10 @@ struct KernelCard: View {
         }
     }
 
-    /// One kernel row (built-in or downloaded) with activate / in-use state.
     @ViewBuilder
     private func kernelRow(tag: String, label: String, icon: String, km: KernelManager) -> some View {
-        // "使用中" only when activeTag matches AND bin version matches the slot
-        // (isSlotInUse). Otherwise show 启用 — covers "downloaded but not activated".
+        // In use only when activeTag matches AND the bin version matches the slot,
+        // which covers "downloaded but not activated".
         let inUse = km.isSlotInUse(tag)
         let showReactivate = !inUse && tag == "正式版" && km.stableNeedsActivate
         return HStack {
@@ -1749,8 +1678,8 @@ struct KernelCard: View {
             } else {
                 Button(showReactivate ? "启用已下载" : "启用") {
                     Task {
-                        // awaitEngineIdle 会等待内核空闲后持锁执行；超时返回 nil，
-                        // 不再像 withEngineBusy 那样静默丢弃 body 让用户点了没反应。
+                        // 不用 withEngineBusy：内核忙时它会静默丢弃 body。awaitEngineIdle 会等待
+                        // 空闲后持锁执行，超时返回 nil。
                         let result = await M.awaitEngineIdle("切换内核") { () async -> Bool in
                             let wasTUN = M.tunOn
                             let ok = await km.activate(tag)

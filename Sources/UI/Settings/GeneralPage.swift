@@ -468,7 +468,6 @@ struct GeneralPage: View {
         }
     }
 
-    /// 关于页：工具型 Card 堆叠（design.md §1/§6），禁止居中 hero / 营销文案。
     private var aboutView: some View {
         let appVersion = ContentView.appVersion
         let appBuild = ContentView.appBuild
@@ -481,7 +480,6 @@ struct GeneralPage: View {
         let issuesURL = URL(string: "https://github.com/\(M.updater.repoOwner)/\(M.updater.repoName)/issues")!
 
         return VStack(alignment: .leading, spacing: DS.Spacing.m) {
-            // 应用身份：左 icon + 名称版本，右状态点（非营销 hero）
             Card {
                 HStack(spacing: DS.Spacing.m) {
                     Image(nsImage: NSApp.applicationIconImage ?? NSImage())
@@ -511,7 +509,6 @@ struct GeneralPage: View {
                 }
             }
 
-            // 版本明细
             Card(title: "版本信息", icon: "info.circle") {
                 VStack(spacing: 0) {
                     aboutKVRow("应用版本", "v\(appVersion)")
@@ -521,7 +518,6 @@ struct GeneralPage: View {
                 }
             }
 
-            // 更新
             Card(title: "应用更新", icon: "arrow.down.circle") {
                 VStack(alignment: .leading, spacing: DS.Spacing.m) {
                     HStack(alignment: .center, spacing: DS.Spacing.m) {
@@ -592,7 +588,6 @@ struct GeneralPage: View {
                 }
             }
 
-            // 链接与许可
             Card(title: "开源与链接", icon: "link") {
                 VStack(spacing: 0) {
                     aboutLinkRow("项目主页", "GitHub · \(M.updater.repoOwner)/\(M.updater.repoName)", url: projectURL)
@@ -709,18 +704,12 @@ struct GeneralPage: View {
     }
 
 
-    /// True when helper is installed but its version is below the expected version.
     private var helperNeedsUpdate: Bool { engine.helperNeedsUpdate }
 
-    /// XPC-4：卸载会让 root 内核失去托管——TUN/网关开启时禁止卸载。
     private var uninstallBlocked: Bool {
         engine.isRoot && !helperNeedsUpdate && (M.tunOn || M.gatewayModeOn)
     }
 
-    /// Install / uninstall / upgrade the privileged helper with progress + clear feedback.
-    /// - Installed + outdated → upgrade (uninstall then reinstall, full cycle)
-    /// - Installed + current  → uninstall
-    /// - Not installed        → install
     private func toggleHelper() async {
         helperBusy = true
         defer { helperBusy = false }
@@ -731,9 +720,8 @@ struct GeneralPage: View {
             await M.reconnect()
             M.showToast("特权服务已更新 ✓", kind: .ok)
         } else if engine.isRoot {
-            // XPC-4：TUN/网关开启时内核以 root 运行、由 Helper 托管。此时卸载
-            // 会留下无主 root 内核（GUI 无法 signal 它），utun/路由/DNS/转发
-            // 全部残留。拒绝并说明先关闭，而不是卸载后再补救。
+            // TUN/网关开启时内核以 root 运行、由 Helper 托管。此时卸载会留下 GUI 无法
+            // signal 的 root 内核，utun/路由/DNS/转发全部残留，所以必须拒绝。
             if M.tunOn || M.gatewayModeOn {
                 M.showToast("TUN 或网关正在运行，请先关闭后再卸载特权服务", kind: .warn)
                 return
@@ -746,7 +734,6 @@ struct GeneralPage: View {
             M.showToast("正在请求授权安装特权服务…")
             let ok = await engine.installPrivileged()
             guard ok else { M.showToast("安装失败或已取消", kind: .error); return }
-            // installPrivileged osascript 成功即视为安装完成；连通状态由 pollStatus 异步更新
             engine.isRoot = true
             await waitForHelper()
             await M.reconnect()
@@ -754,7 +741,6 @@ struct GeneralPage: View {
         }
     }
 
-    /// Poll verifyConnectivity up to 15s; return regardless (state updated async by pollStatus).
     private func waitForHelper() async {
         for _ in 0..<30 {
             if await XPCManager.shared.verifyConnectivity() { return }
@@ -770,8 +756,7 @@ struct MenuBarPanel: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// MBP-1：滚动区内容的真实布局高度，驱动 ScrollView 的显式 frame。
-    /// 初值取中位（320），首帧后立即被 PreferenceKey 实测值替换。
+    /// 滚动区内容的实测高度，驱动 ScrollView 的显式 frame。
     @State private var contentHeight: CGFloat = 320
 
     private struct MBPContentHeight: PreferenceKey {
@@ -781,7 +766,6 @@ struct MenuBarPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: DS.Spacing.s) {
-            // Header + inline status (serves as toast surface when the main window is hidden)
             HStack(spacing: DS.Spacing.s) {
                 Image(systemName: "bolt.fill").font(DS.Icon.font(DS.Icon.md)).foregroundColor(DS.Palette.accent)
                 VStack(alignment: .leading, spacing: 1) {
@@ -810,23 +794,15 @@ struct MenuBarPanel: View {
             .padding(.horizontal, DS.Spacing.xs).padding(.top, DS.Spacing.xs)
             .animation(DS.Motion.resolve(DS.Motion.toast, reduce: reduceMotion), value: M.toast)
 
-            // UI-12：中部包 ScrollView——20 组 + 10 配置时内容远超屏幕高度，
-            // 旧实现没有滚动容器，底部「退出」键不可达。头部（toast 面）与
-            // 底部动作行固定在滚动区外，任何内容长度下都可见可点。
-            //
-            // MBP-1（macOS 27 实测回归）：MenuBarExtra(.window) 的窗口尺寸协商
-            // 对 ScrollView 不取 ideal 高度——面板坍缩成 header+footer 的
-            // 110pt 空壳、中部 0 高（v1.5.0 a8c267a 引入滚动容器后出现；
-            // v1.4.2 纯 VStack 无此路径；fixedSize 申报 ideal 高度实测无效，
-            // 27.2.1 的协商压根不读它）。改为 PreferenceKey 显式测量内容高度
-            // 驱动 ScrollView frame：短内容 = 原生 VStack 式自适应，
-            // 超过 560 封顶转滚动；160 是测量失败时的地板值。
+            // MenuBarExtra(.window) 协商窗口尺寸时不取 ScrollView 的 ideal 高度（macOS 27
+            // 实测，fixedSize 也无效），中部会坍缩成 0 高。所以用 PreferenceKey 测量内容
+            // 高度并显式设置 frame：超过 560 转滚动，160 是测量失败时的地板值。
+            // 头部与底部动作行放在滚动区外，保证「退出」键始终可点。
             ScrollView {
                 VStack(alignment: .leading, spacing: DS.Spacing.s) {
             if !M.mcp.pendingApprovals.isEmpty {
                 MCPApprovalBanner(mcp: M.mcp)
             }
-            // Switches card
             card {
                 switchRow("Proxy", icon: "globe",
                           isOn: Binding(
@@ -842,10 +818,7 @@ struct MenuBarPanel: View {
                                 guard newValue != M.tunOn else { return }
                                 M.toggleTUN()
                             }))
-                // Partial-coverage surfacing: the toggle reads on, but some
-                // target network services stayed direct at the last
-                // acceptance check (SystemProxyStatus). Traffic on those
-                // uplinks bypasses mihomo even though the switch says on.
+                // The toggle reads on, but traffic on these services still bypasses mihomo.
                 if M.systemProxyStatus.mode == .partial {
                     let failed = M.systemProxyStatus.failedServices
                     Text(failed.isEmpty
@@ -857,7 +830,6 @@ struct MenuBarPanel: View {
                 }
             }
 
-            // Proxy card: mode · per-group node selectors · live rate · test
             card {
                 DSSegmentedControl(selection: Binding(
                     get: { M.mode },
@@ -900,7 +872,6 @@ struct MenuBarPanel: View {
                 }
             }
 
-            // Config card: profile list (tap to switch) + update subscriptions
             card {
                 HStack {
                     Text("配置").font(.dsBodyMedium)
@@ -922,18 +893,15 @@ struct MenuBarPanel: View {
                 }
             }
 
-            // Memory usage card
             card {
                 MenuBarMemoryRow(live: M.live)
             }
 
-            // Quick actions (pill tiles)
             HStack(spacing: DS.Spacing.s) {
                 pill("复制命令", "terminal") { M.copyProxyCommand() }
                 pill("重载", "arrow.clockwise") { M.reloadActiveConfig() }
                 pill("清 DNS", "trash") { M.clearAllCache() }
             }
-            // Navigation (pill tiles)
             HStack(spacing: DS.Spacing.s) {
                 pill("仪表盘", "gauge") { go("dashboard") }
                 pill("连接", "link") { go("connections") }
@@ -941,7 +909,6 @@ struct MenuBarPanel: View {
                 pill("目录", "folder") { M.openConfigDir() }
             }
 
-            // Preferences card
             card {
                 switchRow("开机自启动", icon: "power",
                           isOn: Binding(get: { M.launchAtLoginOn }, set: { M.setLaunchAtLogin($0) }))
@@ -961,7 +928,6 @@ struct MenuBarPanel: View {
             }
 
             Divider().overlay(DS.Palette.separator)
-            // Action row — open the external Zashboard panel / quit
             HStack {
                 Button { M.openZashboard() } label: {
                     HStack(spacing: DS.Spacing.xs) {
@@ -987,7 +953,6 @@ struct MenuBarPanel: View {
         .onDisappear { M.isMenuBarVisible = false }
     }
 
-    /// Open the main window focused on a given route.
     private func go(_ route: String) {
         M.route = route
         M.activateApp()
@@ -1003,9 +968,6 @@ struct MenuBarPanel: View {
         }
     }
 
-    /// Idle status line for the menu-bar header: reflects connection plus which
-    /// forwarding modes are actually active, so the panel communicates state
-    /// even when the custom menu-bar glyph can't (it's a 2-state template).
     private func menuBarStatusText(connecting: Bool) -> String {
         if connecting { return "连接中…" }
         guard M.reachable else { return "未连接" }
@@ -1016,7 +978,6 @@ struct MenuBarPanel: View {
         return modes.isEmpty ? "已连接 · 空闲" : "已连接 · " + modes.joined(separator: " / ")
     }
 
-    /// Rounded card container (Burrow-style elevated surface).
     @ViewBuilder
     private func card<C: View>(@ViewBuilder _ content: () -> C) -> some View {
         VStack(alignment: .leading, spacing: DS.Spacing.s) { content() }
@@ -1025,7 +986,6 @@ struct MenuBarPanel: View {
             .dsCardChrome()
     }
 
-    /// One profile row: tap to activate; active = accent checkmark + primary text.
     private func profileRow(_ p: Profile) -> some View {
         let active = p.id == M.store.activeID
         return Button { M.selectForApply(p.id) } label: {
@@ -1042,8 +1002,6 @@ struct MenuBarPanel: View {
         }.buttonStyle(.plain)
     }
 
-    /// One policy-group row: name on the left, a menu of its nodes on the right
-    /// showing the current selection with a latency-coloured dot.
     private func groupSelector(_ g: ProxyGroup) -> some View {
         HStack(spacing: DS.Spacing.s) {
             Text(g.name).font(.dsBody).foregroundColor(.secondary).lineLimit(1)
@@ -1057,9 +1015,6 @@ struct MenuBarPanel: View {
         .padding(.vertical, DS.Spacing.xs)
     }
 
-    /// Compact toggle row: status dot + icon + label + mini switch (DS-styled).
-    /// When the engine is busy, the switch is disabled and a mini Progress is shown
-    /// so menu-bar toggles match the sidebar's busy affordance.
     private func switchRow(_ label: String, icon: String, accent: Bool = false,
                            isOn: Binding<Bool>) -> some View {
         let busy = M.engine.isBusy
@@ -1085,9 +1040,8 @@ struct MenuBarPanel: View {
         }
     }
 
-    /// Equal-width action tile: icon over caption. Uses the same solid surface +
-    /// border as the cards (not a translucent fill) so every block reads identically
-    /// over the menu-bar's vibrancy background.
+    /// Equal-width action tile. Uses a solid surface, not a translucent fill, because the
+    /// menu bar's vibrancy background would show through.
     private func pill(_ label: String, _ icon: String, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: DS.Spacing.xs) {
@@ -1104,15 +1058,13 @@ struct MenuBarPanel: View {
 
 // MARK: - Shared empty state
 //
-// design.md §6.6：居中、弱图标、单行/两行说明，无插画。
-// 调用方放在 chrome 下方的剩余区域即可；组件自身填满并垂直居中，
-// 禁止再叠 padding.top / minHeight 魔术数，否则各页图标位置会漂移。
+// 组件自身填满剩余区域并垂直居中，调用方禁止再叠 padding.top / minHeight，
+// 否则各页图标位置会漂移。
 
 struct ContentUnavailable: View {
     let text: String
     let icon: String
-    /// UI-6：不可达态给一条能走通的路（重试），而不是把「内核没连上」
-    /// 画成「列表是空的」。可选，默认无动作，既有调用点不受影响。
+    /// 不可达态提供重试入口，避免把「内核没连上」显示成「列表是空的」。
     var actionTitle: String
     var action: (() -> Void)?
 
@@ -1141,7 +1093,7 @@ struct ContentUnavailable: View {
         }
         .padding(.horizontal, DS.Spacing.xxl)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-        // ScrollView 内无界高度时仍保持可扫描的最小占位，避免塌成一条
+        // 在 ScrollView 的无界高度内避免塌成一条
         .frame(minHeight: 240)
     }
 }
@@ -1154,13 +1106,11 @@ struct ContentUnavailable: View {
 
 // MARK: - Menu-bar live telemetry
 //
-// Same reasoning as the dashboard's `TrafficLiveBody`: these observe
-// `LiveMetrics` directly so a per-second traffic or memory tick redraws two
-// labels instead of the whole menu-bar panel. Reading them through
-// `@EnvironmentObject var M: AppModel` would not update at all — a nested
-// ObservableObject does not notify the outer object's observers.
+// These observe `LiveMetrics` directly so a traffic or memory tick redraws two labels
+// instead of the whole panel. Reading them through `@EnvironmentObject var M: AppModel`
+// would not update at all: a nested ObservableObject does not notify the outer one's
+// observers.
 
-/// Down/up rate line in the menu-bar panel.
 struct MenuBarRateRow: View {
     @ObservedObject var live: LiveMetrics
 
@@ -1174,7 +1124,6 @@ struct MenuBarRateRow: View {
     }
 }
 
-/// Kernel / app memory pair in the menu-bar panel.
 struct MenuBarMemoryRow: View {
     @ObservedObject var live: LiveMetrics
 
@@ -1182,8 +1131,6 @@ struct MenuBarMemoryRow: View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: DS.Spacing.xs) {
-                    // P3：核心内存是中性数据，用 info；roleOray 是网络角色色，
-                    // 挪用到这里属于语义漂移。
                     Image(systemName: "memorychip").font(.dsBody).foregroundColor(DS.Palette.info)
                     Text("核心内存").font(.dsBodyMedium).foregroundColor(.secondary)
                 }

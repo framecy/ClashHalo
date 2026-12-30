@@ -167,8 +167,7 @@ struct ProxiesPage: View {
                 await M.refreshProxies()
             }
         }
-        // P3：配置切换后组 id 集合会变，collapsed 里的陈旧 id 会让
-        // 「全部折叠/展开」的计数判断（collapsed.count == groups.count）失真。
+        // 配置切换后 collapsed 里会留下陈旧 id，让「全部折叠/展开」的计数判断失真。
         .onChange(of: M.groups) { _, groups in
             collapsed.formIntersection(Set(groups.map(\.id)))
         }
@@ -238,7 +237,6 @@ struct ProxiesPage: View {
         }
     }
 
-    /// Compact Grid Card layout for multi-column grid display mode.
     private func gridGroupCard(_ g: ProxyGroup) -> some View {
         let cur = g.now
         let curNode = M.nodes[cur]
@@ -264,8 +262,7 @@ struct ProxiesPage: View {
                         set: { if g.selectable { M.select(group: g.id, name: $0) } }
                     ), choices: choices.map { DSChoice($0, $0) })
                     .frame(maxWidth: .infinity)
-                    // UI-13：URLTest/LoadBalance 等不可选组禁止点开下拉——
-                    // 旧实现能点、选了又被 set 里的 guard 静默回弹。
+                    // URLTest/LoadBalance 等不可选组禁止点开下拉。
                     .disabled(!g.selectable)
                     .opacity(g.selectable ? 1 : 0.55)
                     if curNode != nil {
@@ -299,7 +296,6 @@ struct ProxiesPage: View {
                         Image(systemName: groupIcon(g.type)).font(.dsBody).foregroundColor(DS.Palette.accent).frame(width: DS.Icon.lg)
                         VStack(alignment: .leading, spacing: DS.Spacing.xs / 2) {
                             HStack(spacing: DS.Spacing.s) {
-                                // UI-15：255 字组名不撑破卡片头。
                                 Text(g.name).font(.dsBodySemibold)
                                     .lineLimit(1)
                                     .truncationMode(.middle)
@@ -387,8 +383,6 @@ struct ProxiesPage: View {
                         Image(systemName: "chevron.right.circle").font(.dsBody).foregroundColor(.secondary)
                     }
                 }
-                // 底部元信息固定两行高度：可选行（最近测速 / 上次成功 / sparkline）
-                // 有无数据都不再改变 chip 高度，避免同一组内卡片高矮不一。
                 VStack(alignment: .leading, spacing: DS.Spacing.xs / 2) {
                     Group {
                         if !isGroup, !busy {

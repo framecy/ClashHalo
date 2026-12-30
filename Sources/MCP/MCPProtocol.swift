@@ -2,10 +2,8 @@ import Foundation
 
 // MARK: - JSON value
 //
-// A tiny Sendable JSON tree used by the MCP wire layer. Kept free of
-// MainActor / AppKit so the protocol core can be compiled and tested on its
-// own (`Tests/MCPCore`). Do not add a static JSONDecoder cache here — the
-// design audit bans shared decoders; every encode/decode creates its own.
+// Kept free of MainActor / AppKit so the protocol core can be compiled and tested on its
+// own. Do not add a static JSONDecoder cache here: every encode/decode creates its own.
 
 public enum JSONValue: Equatable, Sendable {
     case null
@@ -149,8 +147,7 @@ public enum JSONRPCParseResult: Equatable, Sendable {
 }
 
 public enum JSONRPC {
-    /// Parse one JSON-RPC message object. Batch arrays are handled by the
-    /// server core, one element at a time.
+    /// Parse one JSON-RPC message object. Batch arrays are handled by the server core.
     public static func parseObject(_ value: JSONValue) -> JSONRPCParseResult {
         guard case .object(let obj) = value else {
             return .invalid(id: nil, message: "request must be a JSON object")
@@ -211,8 +208,6 @@ public struct MCPServerInfo: Equatable, Sendable {
 }
 
 public enum MCPProtocolVersion {
-    /// Versions this server can speak. Unknown client versions fall back to
-    /// the oldest widely-supported revision we are confident about.
     public static let supported = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
     public static let fallback = "2025-06-18"
 

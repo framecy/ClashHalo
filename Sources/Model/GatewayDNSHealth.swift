@@ -1,42 +1,12 @@
 import Foundation
 
 // MARK: - 网关 DNS 监听的真实体检
+// 用真实 DNS 查询判断网关是否健康，不解析 `netstat` 输出：macOS 27.3 上从 App 里 fork 的
+// netstat 输出 0 字节，会被误判成「没监听」。一个 NOERROR 应答同时证明监听存在且解析路径通；
+// SERVFAIL/NXDOMAIN 一律不算健康。
 //
-// 为什么重写
-// ----------
-// 旧判定靠 `netstat -an -f inet -p udp` 的文本匹配找 `*.53`（`EngineControl.
-// dnsWildcardPort53Bound`，2026-09 引入）。在本机 macOS 27.3 上实测：
-//
-//     shell 里跑        → 74 行，含 `udp46  0  0  *.53  *.*`
-//     App 里 fork 出来跑 → **0 字节**（rc=0，stderr 为空），同参数
-//
-// 也就是说「App 里跑的 netstat」拿不到 socket 表，而「shell 里跑的 netstat」
-// 拿得到——同一台机器、同一条命令。附带证据：`udpPort53Bindings()`（同样的
-// netstat 家族）在归因时报告「53 端口当前无任何 UDP 监听」，而同一秒钟
-// mihomo 自己日志写着 `DNS server(UDP) listening at: [::]:53`、`dig @127.0.0.1`
-// 正常返回 NOERROR。
-//
-// 后果是确定的、不是偶发：`app.log` 里 12 次启动对应 12 次
-// 「网关 DNS 未在 53 端口监听 → 正在重新应用（第 1/2 次）」，而每次重新应用
-// 都是 `PUT /configs?force=true`——重建 DNS、全部 in/outbound 与 TUN，**丢掉
-// 全部在途连接**。启动一次断两次网，代价全由用户付。
-//
-// 所以探测换成真实查询：向同一台机器上的 53 端口要一次解析。客户端能不能
-// 解析，才是网关 DNS 唯一要回答的问题；一个 NOERROR 应答同时证明监听存在、
-// socket 是 DNS、解析路径通，缺一不可。报文构造与校验复用 `DNSProbe`
-// （TUNDataPlaneProbe.swift），SERVFAIL/NXDOMAIN 一律不算健康——那是断网签名。
-//
-// 第二件事更重要：**谁能触发内核重载**
-// ----------------------------------
-// 全量重载是唯一会丢掉全部在途连接的动作，而旧代码把「探测不到监听」当成
-// 它的理由。端口被别的进程占用、内核刚起还没绑好、上游解析失败——这三种都
-// 修不了重载，却都被重载「处理」过，而且每次处理都再断一次网。
-// 现在只有「配置里的网关声明丢了」（allow-lan 关掉 / dns.listen 不再是
-// 0.0.0.0:53，典型成因是切订阅）允许重载；探测不到应答只报告，不动内核。
-//
-// 本文件的判定半边是纯逻辑（无 socket、无进程、无 MainActor），由
-// `Tests/GatewayDNSHealth` 钉住；发送半边只有一个函数，就是下面那个
-// `GatewayDNSProbe.probe`。
+// 只有「配置里的网关声明丢了」允许重载内核。探测不到应答只报告：重载会丢掉全部在途连接，
+// 却修不了端口被占用、内核还没绑好或上游解析失败。
 
 /// 「配置声明了网关」的唯一口径。
 let kGatewayDNSListen = "0.0.0.0:53"
@@ -47,9 +17,7 @@ struct GatewayDNSObservation: Equatable {
     let outcome: DNSProbe.Outcome
 }
 
-/// 网关 DNS 的健康结论。
 enum GatewayDNSVerdict: Equatable {
-    /// 声明在，且至少一个局域网地址实测拿到 NOERROR：唯一算健康的状态。
     case healthy(lanAddresses: [String])
     /// 配置里的网关声明丢了（`allow-lan` 关 / `dns.listen` 不是 0.0.0.0:53）。
     case declarationDrift(allowLan: Bool, dnsListen: String?)
@@ -61,10 +29,7 @@ enum GatewayDNSVerdict: Equatable {
     /// 探测没能得出结论（没有可探测的物理网卡地址等）：不打任何结论，也不动内核。
     case undetermined(String)
 
-    /// 唯一允许重载内核的分支。
-    ///
-    /// 任何新增结论都必须显式回答"它能不能触发重载"，默认答案是不行——见文件
-    /// 头注释里「重载修不了端口占用，只会再断一次网」。
+    /// 唯一允许重载内核的分支。新增结论默认不允许：重载修不了端口占用，只会再断一次网。
     var allowsKernelReload: Bool {
         if case .declarationDrift = self { return true }
         return false
@@ -77,18 +42,16 @@ enum GatewayDNSVerdict: Equatable {
 }
 
 enum GatewayDNSCheck {
-    /// 从真实观测得出结论。纯函数：同样的输入永远同样的结论，测试直接钉它。
-    ///
     /// - Parameters:
-    ///   - allowLan / dnsListen: 配置文件（不是运行态）里的两个网关声明字段。
+    ///   - allowLan / dnsListen: 取自配置文件，不是运行态。
     ///   - lan: 每个局域网 IPv4 地址各一条观测；空表示没有可探测地址。
-    ///   - loopback: 对 127.0.0.1:53 的观测，用来区分「内核 DNS 死了」和
-    ///     「内核 DNS 活着但没绑在 LAN 地址上」——这两种的处理方式完全不同。
+    ///   - loopback: 对 127.0.0.1:53 的观测，用来区分「内核 DNS 死了」和「内核 DNS 活着但没绑在
+    ///     LAN 地址上」。
     static func evaluate(allowLan: Bool,
                          dnsListen: String?,
                          lan: [GatewayDNSObservation],
                          loopback: DNSProbe.Outcome) -> GatewayDNSVerdict {
-        // 1. 声明优先：文件里的声明丢了是唯一可修的漂移，且不依赖任何探测。
+        // 声明优先：声明丢了是唯一可修的漂移，且不依赖任何探测。
         guard allowLan, dnsListen == kGatewayDNSListen else {
             return .declarationDrift(allowLan: allowLan, dnsListen: dnsListen)
         }
@@ -102,7 +65,6 @@ enum GatewayDNSCheck {
         if !answered.isEmpty {
             return .healthy(lanAddresses: answered)
         }
-        // 4. 全部没拿到 NOERROR：只报告，不重载。
         return .lanUnanswered(
             lanAddresses: lan.map(\.address),
             gotReply: lan.contains { $0.outcome != .never },
@@ -113,17 +75,11 @@ enum GatewayDNSCheck {
 
 // MARK: - 唯一的 socket 半边
 
-/// 向指定地址的 UDP/53 发一次最小 A 查询，按 `DNSProbe.validate` 判定。
-///
-/// 与 `AppModel.probeLocalDNS53Once`（系统代理 DNS 事务）口径一致但不复用：
-/// 那条路径每次写系统 DNS 前都要跑，任何改动都是高风险；这里只服务诊断。
+/// 与 `AppModel.probeLocalDNS53Once` 口径一致但故意不复用：那条路径每次写系统 DNS 前都要跑，
+/// 改动风险高；这里只服务诊断。
 enum GatewayDNSProbe {
-    /// - Parameters:
-    ///   - host: 目标地址字面量（`127.0.0.1` / `10.10.0.20`），不做名字解析。
-    ///   - port: 目标端口，默认 53。
-    ///   - queryName: 探测用的主机名。默认走 fake-ip 覆盖内的名字，使健康路径
-    ///     由 mihomo 本地应答（NOERROR），不依赖上游可达性。
-    ///   - timeout: 单次 wait 预算；超时返回 `.never`。
+    /// `queryName` 默认走 fake-ip 覆盖内的名字，健康路径由 mihomo 本地应答，不依赖上游可达性。
+    /// `host` 只接受地址字面量；超时返回 `.never`。
     nonisolated static func probe(host: String,
                                   port: UInt16 = 53,
                                   queryName: String = DNSProbe.probeHost,

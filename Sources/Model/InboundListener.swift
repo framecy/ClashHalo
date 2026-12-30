@@ -2,20 +2,11 @@ import Foundation
 
 // MARK: - 入站端口转发（mihomo `listeners:` 块）
 //
-// 纯逻辑：无 SwiftUI、无 MainActor、无文件读写、无内核交互，可单独编译进回归套件
-// （`Tests/InboundListener`，登记在 `Scripts/run-tests.sh`）。
-//
-// 为什么单独成文件：这个块是**直接暴露到网络上的监听端口**。写错一个字段的后果
-// 不是界面难看，而是把端口开到整个局域网（甚至校验通过、用户毫不知情）。
-//
-// 2026-10-20 用本机内核逐条实测（mihomo Meta v1.19.32）：
-//   - 真正决定监听地址的是 `listen`，**`bind-address` 对 listener 无效**：
-//     `listen: 127.0.0.1` → `TCP 127.0.0.1:18085`；`bind-address: 127.0.0.1` →
-//     `TCP *:18081`（全网卡！）；**不写 listen 也是 `*`**。所以默认必须显式写
-//     `listen: 127.0.0.1`，不能指望内核默认值。
-//   - `network: tcp` 报 `'network' is not a slice` → 必须写成数组 `[tcp, udp]`。
-//   - 缺 `target` 报 `listener 0: '' has unset fields: target`；重名报 `listener t ...`。
-//   - 未知字段（如 `enabled:`）**不会报错但也不生效** → 开关只能靠注释掉整条。
+// 写错字段可能把端口开到整个局域网，而校验照样通过。mihomo 的实测行为：
+//   - 决定监听地址的是 `listen`，`bind-address` 对 listener 无效；**不写 listen
+//     就是全网卡**，所以必须显式写 `listen: 127.0.0.1`。
+//   - `network` 必须写成数组 `[tcp, udp]`。
+//   - 未知字段（如 `enabled:`）不报错也不生效，开关只能靠注释掉整条。
 
 enum ListenerType: String, CaseIterable {
     case tunnel
@@ -32,7 +23,6 @@ enum ListenerType: String, CaseIterable {
         }
     }
 
-    /// 只有 tunnel 需要目标地址。
     var needsTarget: Bool { self == .tunnel }
 }
 
@@ -43,12 +33,10 @@ enum ListenerNetwork: String, CaseIterable, Hashable {
 }
 
 struct InboundListener: Identifiable, Equatable {
-    /// mihomo 里 `name` 是唯一键，也用于连接页「来源」段。
     var id: String { name }
     var name: String
     var type: ListenerType
     var port: Int
-    /// `127.0.0.1`（仅本机）或 `0.0.0.0`（允许局域网）。
     var listen: String
     /// 仅 tunnel 使用，形如 `192.168.1.233:8080`。
     var target: String
@@ -57,7 +45,6 @@ struct InboundListener: Identifiable, Equatable {
 
     var allowsLAN: Bool { listen == "0.0.0.0" }
     var networkText: String {
-        // 顺序固定，避免每次渲染字符串顺序漂移。
         ListenerNetwork.allCases.filter { network.contains($0) }.map(\.rawValue).joined(separator: ",")
     }
 
@@ -100,22 +87,19 @@ enum InboundListenerStore {
 
             if isTopLevelKey {
                 if inBlock { flush(); inBlock = false }
-                // 剥行尾注释后判块键（CFG-13）：`listeners: # 备注` 也是块键，
-                // 旧版整块读不出来。
+                // 先剥行尾注释再判块键：`listeners: # 备注` 也是块键。
                 let head = stripComment(trimmed).replacingOccurrences(of: " ", with: "")
                 if head == "listeners:" || head == "listeners:[]" { inBlock = true }
                 continue
             }
             guard inBlock else { continue }
 
-            // 条目起始：`- name: x` 或 `# - name: x`
             let disabled = trimmed.hasPrefix("#")
             var body = trimmed
             if disabled {
                 body = String(trimmed.dropFirst()).trimmingCharacters(in: .whitespaces)
             }
             guard body.hasPrefix("- ") else {
-                // 条目内字段；禁用条目内的字段同样带 `#`。
                 if current["name"] != nil, let (k, v) = field(body) {
                     applyField(k, v, to: &current, network: &currentNetwork)
                 }
@@ -136,19 +120,15 @@ enum InboundListenerStore {
         guard let colon = text.firstIndex(of: ":") else { return nil }
         let key = String(text[text.startIndex..<colon]).trimmingCharacters(in: .whitespaces)
         var value = String(text[text.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
-        // 先剥行尾注释再去引号（CFG-13）：`port: 18085 # 备注` 旧版读成
-        // port=0，监听地址/目标地址同样被注释污染。
+        // 先剥行尾注释再去引号，否则 `port: 18085 # 备注` 会读成 port=0。
         value = stripComment(value)
         value = value.replacingOccurrences(of: "\"", with: "").replacingOccurrences(of: "'", with: "")
         guard !key.isEmpty, !value.isEmpty else { return nil }
         return (key, value)
     }
 
-    /// 剥行尾注释，口径与 `YamlScalar.stripInlineComment` 完全一致：只认空白后
-    /// 的 `#`；引号包裹的值先找闭合引号（单引号认 '' 转义、双引号认反斜杠），
-    /// 引号内的 `#` 是数据。本文件必须能单独编译进回归套件
-    /// （inboundlistener-tests 只编这一个源文件），不能引用 YamlScalar，
-    /// 故内置同算法——改任何一侧时同步另一侧。
+    /// 与 `YamlScalar.stripInlineComment` 同算法，改任何一侧时同步另一侧。
+    /// 不能直接引用 YamlScalar：inboundlistener-tests 只编译这一个源文件。
     private static func stripComment(_ v: String) -> String {
         var body = v
         if let q = v.first, q == "'" || q == "\"" {
@@ -172,7 +152,7 @@ enum InboundListenerStore {
                 }
                 i = v.index(after: i)
             }
-            guard let c = close else { return v }   // 引号未闭合：原样返回
+            guard let c = close else { return v }
             body = String(v[...c])
         }
         var cut: String.Index?
@@ -195,7 +175,7 @@ enum InboundListenerStore {
         }
     }
 
-    /// 支持 `[tcp, udp]` 与 `tcp`（内核会拒绝后者为规则来源，但读回旧文件时不该崩）。
+    /// 也接受 `tcp` 这种标量写法：内核会拒绝它，但读旧文件时不该崩。
     static func parseNetwork(_ value: String) -> Set<ListenerNetwork> {
         let cleaned = value
             .replacingOccurrences(of: "[", with: "")
@@ -208,8 +188,8 @@ enum InboundListenerStore {
 
     // MARK: - 序列化
 
-    /// 生成块内条目（不含 `listeners:` 头）。禁用条目整条注释掉并保留原内容，
-    /// 因为 `enabled:` 这类未知字段内核既不报错也不生效。
+    /// 生成块内条目（不含 `listeners:` 头）。禁用条目整条注释掉，因为内核会忽略
+    /// `enabled:` 这类未知字段。
     static func render(_ listeners: [InboundListener], indent: String = "  ") -> [String] {
         var lines: [String] = []
         for l in listeners {
@@ -230,8 +210,8 @@ enum InboundListenerStore {
 
     /// 用给定的 listener 列表替换整份 YAML 里的 `listeners:` 块。
     /// - 没有该块：追加到文件末尾。
-    /// - 列表为空：整块删除（不是留一个空 `listeners: []`，避免歧义）。
-    /// - 内联形式（`listeners: [{…}]`）无法安全手术：返回 nil，调用方如实报错。
+    /// - 列表为空：整块删除。
+    /// - 内联形式（`listeners: [{…}]`）无法安全改写：返回 nil，由调用方报错。
     static func replaceBlock(in yaml: String, with listeners: [InboundListener]) -> String? {
         let lines = yaml.components(separatedBy: "\n")
         var out: [String] = []
@@ -251,14 +231,12 @@ enum InboundListenerStore {
                 i += 1
                 continue
             }
-            if replaced { return nil }   // 第二份 listeners 块：不敢猜，交调用方报错
+            if replaced { return nil }  // 第二份 listeners 块：不猜，交调用方报错
 
-            // 剥行尾注释后判形态（CFG-13）：`listeners: # 备注` 是块键，
-            // 旧版把它当内联写法误拒，调用方只能报错。
+            // 先剥行尾注释再判形态：`listeners: # 备注` 是块键，不是内联写法。
             let head = stripComment(trimmed).replacingOccurrences(of: " ", with: "")
             if head != "listeners:" && head != "listeners:[]" { sawInline = true; return nil }
 
-            // 跳过原块（含其后的缩进行）
             var j = i + 1
             while j < lines.count {
                 let l = lines[j]
@@ -286,8 +264,7 @@ enum InboundListenerStore {
     // MARK: - 校验
 
     /// 校验一条 listener。返回中文错误说明，`nil` 表示可写入。
-    /// - Parameter reservedPorts: 已被其它功能占用的端口（混合端口 / 控制端口 …），
-    ///   冲突时给出可读原因，而不是让内核在 reload 时报一个数字。
+    /// - Parameter reservedPorts: 已被其它功能占用的端口（混合端口 / 控制端口 …）。
     static func validate(_ l: InboundListener,
                          existing: [InboundListener],
                          reservedPorts: [Int: String] = [:]) -> String? {
@@ -295,9 +272,7 @@ enum InboundListenerStore {
         if name.isEmpty { return "名称不能为空" }
         if name.contains(" ") { return "名称不能包含空格" }
         if name.contains(":") { return "名称不能包含冒号" }
-        // YAML 指示符会破坏无引号的 `- name: X` 写法（CFG-13）：# 开注释、
-        // []{} 进 flow、&* 是锚点/别名、! 是标签、|> 是块标量、, 是分隔符、
-        // %@" 与引号 likewise 保留字符。
+        // 这些 YAML 指示符会破坏无引号的 `- name: X` 写法。
         if name.rangeOfCharacter(from: CharacterSet(charactersIn: "#*[]{}&!|>,%@`'\"")) != nil {
             return "名称不能包含 YAML 特殊字符（# * [ ] { } & ! | > , 等）"
         }

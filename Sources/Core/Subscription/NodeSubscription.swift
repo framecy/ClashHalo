@@ -1,39 +1,25 @@
 import Foundation
 
-/// Base64 编码的「纯节点订阅」（`vless://` / `hysteria2://` / `vmess://` … 每行一个
-/// 分享链接）→ 可直接交给 mihomo 的 YAML 配置。
-///
-/// 为什么需要这一层：大量机场/自建面板给的订阅是 `.txt` + base64 编码的分享链接
-/// 列表。内核自己能在 `proxy-providers` 里解析它们（1.19.34 实测），但 **App 侧**有两处旧判据挡着：
-/// `ConfigPage` 预览用 `content.contains(":")` 判有效、`ConfigStore.updateRemote`
-/// 用 6 个顶层键的 `looksLikeMihomoConfig` 拒刷新；base64 字母表不含冒号，
-/// 于是这类订阅在「导入」和「更新」两条路上都过不去。本文件负责把它转成 YAML，
-/// 让「作为完整配置导入」也能用。
-///
-/// 纯逻辑：无网络、无文件、无 MainActor、无 AppKit。`Tests/NodeSubscription`
-/// 直接编译本文件做断言（`Scripts/run-tests.sh` 登记 `nodesubscription-tests`）。
+/// 把 base64 或明文的分享链接订阅转成 mihomo YAML 配置。
+/// 内核能在 `proxy-providers` 里解析这类订阅，但 App 侧的导入与更新只接受 YAML。
+/// 纯逻辑，无网络与文件访问。
 public enum NodeSubscription {
 
     // MARK: - 判定
 
     public enum Kind: Equatable {
-        /// 已经是 mihomo YAML（含 `proxies:` / `proxy-groups:` 等顶层键）。
         case mihomoConfig
-        /// base64（或明文）的分享链接列表。
         case shareLinks
-        /// 两者都不是（HTML 错误页、空响应等）。
         case unknown
     }
 
-    /// 支持的分享链接 scheme（均与 mihomo `proxy-adapter` 支持的原生类型对应）。
     static let supportedSchemes: Set<String> = [
         "vless", "vmess", "trojan", "hysteria2", "hy2", "hysteria", "ss", "ssr",
         "tuic", "anytls", "socks5", "socks"
     ]
 
     public static func detect(_ text: String) -> Kind {
-        // 单一判定入口：形态识别统一走 `SubscriptionSniff`（纯逻辑、可回归），
-        // 这里只做 `Kind` 的映射，避免两套口径再次漂开。
+        // 形态识别只能走 `SubscriptionSniff`，避免出现第二套口径。
         switch SubscriptionSniff.detect(text).kind {
         case .mihomoYAML: return .mihomoConfig
         case .shareLinks: return .shareLinks
@@ -41,9 +27,7 @@ public enum NodeSubscription {
         }
     }
 
-    /// 顶层键检查。唯一实现在 `SubscriptionSniff.isClashConfig`（键集合更宽：
-    /// `proxy-providers` / `rule-providers` / 纯 DNS-TUN 配置也算配置）。
-    /// 保留这个名字是为了让调用方与既有回归不必改名。
+    /// 唯一实现在 `SubscriptionSniff.isClashConfig`。
     static func looksLikeMihomoConfig(_ content: String) -> Bool {
         SubscriptionSniff.isClashConfig(content)
     }
@@ -60,8 +44,7 @@ public enum NodeSubscription {
 
     // MARK: - Base64
 
-    /// 解 base64，容忍：URL-safe 字母表、缺失 padding、换行/回车、首尾空白。
-    /// 不是 base64 或字节不是 UTF-8 时返回 nil。
+    /// 容忍 URL-safe 字母表、缺失 padding 和换行。不是 base64 或不是 UTF-8 时返回 nil。
     public static func decodeBase64(_ raw: String) -> String? {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !s.isEmpty else { return nil }
@@ -71,8 +54,7 @@ public enum NodeSubscription {
         s = s.replacingOccurrences(of: "_", with: "/")
         let rem = s.count % 4
         if rem != 0 { s += String(repeating: "=", count: 4 - rem) }
-        // 空 Data 也要判失败：`.ignoreUnknownCharacters` 会把纯垃圾（`!!!!`）
-        // 全部忽略，得到一个 0 字节结果，`String(data:)` 随即返回 ""。
+        // 空 Data 也要判失败：`.ignoreUnknownCharacters` 会把纯垃圾（`!!!!`）解成 0 字节。
         guard let data = Data(base64Encoded: s, options: .ignoreUnknownCharacters), !data.isEmpty,
               let text = String(data: data, encoding: .utf8) else { return nil }
         return text
@@ -81,14 +63,11 @@ public enum NodeSubscription {
     // MARK: - 转换
 
     public struct Render {
-        /// 完整 mihomo 配置；nil 表示没有任何一个节点解析成功。
         public var yaml: String?
         public var nodeCount: Int
-        /// 逐条失败原因（协议不支持 / 字段缺失 / base64 坏），直接展示给用户。
         public var skipped: [String]
     }
 
-    /// `text` 是订阅原始响应体：base64 或明文分享链接列表。
     public static func render(_ text: String, groupName: String = "PROXY") -> Render {
         let (proxies, skipped) = parseProxies(text)
         guard !proxies.isEmpty else {
@@ -97,9 +76,8 @@ public enum NodeSubscription {
         return Render(yaml: compose(proxies, groupName: groupName), nodeCount: proxies.count, skipped: skipped)
     }
 
-    /// 只产出 `proxies:` 列表——mihomo 本地 file provider 的文件格式。
-    /// 用在「配置里那条 http provider 指向 base64 订阅」的场景：整份配置不能换，
-    /// 只把节点来源换成这个文件（provider 名与 `use:` 引用保持不变）。
+    /// 只产出 `proxies:` 列表，即 mihomo file provider 的文件格式。用于配置里的 http provider
+    /// 指向 base64 订阅的情况：只替换节点来源，provider 名与 `use:` 引用保持不变。
     public static func renderProviderFile(_ text: String) -> Render {
         let (proxies, skipped) = parseProxies(text)
         guard !proxies.isEmpty else {
@@ -121,8 +99,8 @@ public enum NodeSubscription {
 
         for line in lines {
             guard isShareLink(line) else {
-                // 订阅正文里常夹带 `# 注释` 与 `https://…官网` 链接：不算坏节点，静默跳过。
-                // 其余非链接行（如「您的订阅已到期」）必须如实报进 skipped 供诊断，不静默吞掉。
+                // 订阅里常夹带注释与官网链接，静默跳过。
+                // 其余非链接行（如「您的订阅已到期」）必须报进 skipped，不能吞掉。
                 let lower = line.lowercased()
                 if line.hasPrefix("#") || line.hasPrefix("//")
                     || lower.hasPrefix("http://") || lower.hasPrefix("https://") {
@@ -261,8 +239,8 @@ public enum NodeSubscription {
                      server: host, port: port, fields: fields)
     }
 
-    /// 旧 hysteria（v1）不是 mihomo 的 `hysteria2` 类型，混用会得到一条永远
-    /// 连不上的节点。留在这里只为了给出准确原因。
+    /// hysteria v1 不是 mihomo 的 `hysteria2` 类型，混用会得到永远连不上的节点，
+    /// 所以在这里明确报错。
     private static func parseHysteria(_ raw: String) throws -> Proxy {
         throw ParseError(message: "hysteria://（v1）暂不支持，请让订阅源提供 hysteria2")
     }
@@ -352,8 +330,8 @@ public enum NodeSubscription {
         var port = 0
 
         if let at = body.firstIndex(of: "@") {
-            // SIP002：userinfo 可能是 base64(method:password)，也可能是明文
-            // `method:password`（注意其中的 `:` 会让 URLComponents 把前半段当用户）。
+            // SIP002 的 userinfo 可能是 base64(method:password)，也可能是明文 `method:password`；
+            // 明文里的 `:` 会让 URLComponents 把前半段当用户名。
             let left = String(body[body.startIndex..<at])
             let hostPort = String(body[body.index(after: at)...])
             let decoded = decodeBase64(left)
@@ -394,7 +372,7 @@ public enum NodeSubscription {
     // MARK: ssr
 
     /// `ssr://base64url(server:port:protocol:method:obfs:base64pass/?params#remarks)`
-    /// 字段顺序来自 SSR 规范；query 里的 remarks/obfsparam/protoparam/group 本身又是 base64url。
+    /// query 里的 remarks/obfsparam/protoparam/group 本身又是 base64url。
     private static func parseShadowsocksR(_ raw: String) throws -> Proxy {
         var body = String(raw.dropFirst("ssr://".count)).trimmingCharacters(in: .whitespacesAndNewlines)
         if let hash = body.firstIndex(of: "#") { body = String(body[..<hash]) }
@@ -405,7 +383,7 @@ public enum NodeSubscription {
         let mainPart = slashIdx.map { String(decoded[..<$0]) } ?? decoded
         let queryPart = slashIdx.map { String(decoded[decoded.index($0, offsetBy: 2)...]) }
 
-        // 密码本身不含 ':'（先按前 5 个 ':' 拆出固定字段，剩余全部是密码）
+        // 先按前 5 个 ':' 拆出固定字段，剩余全部是密码。
         var rest = mainPart[...]
         var fields6: [String] = []
         for _ in 0..<5 {
@@ -573,11 +551,8 @@ public enum NodeSubscription {
         out.append("allow-lan: false")
         out.append("mode: rule")
         out.append("log-level: info")
-        // 不写 external-controller 死端口模板：EngineControl.hardenControllerConfig
-        // 会在缺 controller 时统一插 127.0.0.1:9092（P1-9 唯一兜底写点），
-        // MihomoClient.applyController 从当前 config.yaml 发现实际端口——模板
-        // 与兜底两处各写一份端口，口径漂移只能靠撞见。`secret: ""` 保留
-        // （harden 会换成强随机值）。
+        // 不写 external-controller：缺省值只由 `EngineControl.hardenControllerConfig` 插入，
+        // 空 secret 也由它换成强随机值。
         out.append("secret: \"\"")
         out.append("dns:")
         out.append("  enable: true")
@@ -608,7 +583,6 @@ public enum NodeSubscription {
         return out.joined(separator: "\n") + "\n"
     }
 
-    /// `proxies:` 段落（file provider 文件就是它本身）。
     static func composeProxies(_ proxies: [Proxy]) -> String {
         var out: [String] = ["proxies:"]
         for p in proxies {
@@ -676,22 +650,18 @@ public enum NodeSubscription {
         s.removingPercentEncoding ?? s
     }
 
-    /// hysteria2 的 `up=50` / `up=50 Mbps` 统一成 mihomo 吃的 `50 Mbps`。
     private static func bandwidth(_ raw: String) -> String {
         let t = raw.trimmingCharacters(in: .whitespaces)
         if t.rangeOfCharacter(from: CharacterSet.letters) != nil { return t }
         return "\(t) Mbps"
     }
 
-    /// 逗号分隔的 query 值 → YAML flow 列表（`[h3, h2]` 形态不引号时安全，
-    /// 但值本身可能含特殊字符，这里逐项 quote）。
     private static func listScalar(_ raw: String) -> String {
         let items = raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
         let rendered = items.map { quote($0) }
         return "[" + rendered.joined(separator: ", ") + "]"
     }
 
-    /// `host:port` / `[v6]:port` → (host, port)。
     static func splitHostPort(_ raw: String) -> (String, Int)? {
         let s = raw.trimmingCharacters(in: .whitespaces)
         if s.hasPrefix("[") {

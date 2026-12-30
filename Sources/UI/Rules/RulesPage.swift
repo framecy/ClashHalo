@@ -5,20 +5,16 @@ struct RulesPage: View {
     @StateObject private var model = RuleEditorModel(targetFilePath: "")
     @State private var q = ""
     @State private var selection = Set<UUID>()
-    /// 弹窗目标。用 `.sheet(item:)` 而不是 `.sheet(isPresented:)`：
-    /// `RuleFormView` 的 `@State`（type/match/action…）是在 `init` 里赋初值的，
-    /// 而 SwiftUI 只会在**视图身份首次出现**时采用初值。用 isPresented 时弹窗内容
-    /// 身份不变，第一次如果开的是「添加规则」（match 为空），之后每次「编辑」都会
-    /// 沿用那次空值——这就是「编辑弹窗没带入原匹配内容」的根因。
-    /// 每次赋值生成新 UUID → 新身份 → 重新走 init。
+    /// 必须用 `.sheet(item:)` 展示，不能用 `.sheet(isPresented:)`：`RuleFormView` 的 `@State` 在 `init`
+    /// 里赋初值，而 SwiftUI 只在视图身份首次出现时采用。身份不变时，编辑弹窗会沿用上一次的空值。
+    /// 每次赋值生成新 UUID，就有新身份。
     struct RuleEditTarget: Identifiable {
         let id = UUID()
         let node: RuleNode?
-        /// 打开弹窗那一刻的真实目标名快照（策略组 + 节点 + 内置 + config.yaml 里的组）。
-        /// 用快照而不是每次求值：`AppModel.ruleTargetNames` 会读一次 config.yaml，
-        /// 不能放在 body / sheet 闭包的渲染路径上反复执行。
+        /// 打开弹窗那一刻的目标名快照。`AppModel.ruleTargetNames` 会读一次 config.yaml，
+        /// 不能放在 body / sheet 闭包里反复执行。
         let knownTargets: Set<String>
-        /// 同一刻的节点名快照（内存态，无读盘），供目标下拉区分节点与组（CFG-17）。
+        /// 同一刻的节点名快照，供目标下拉区分节点与组。
         let nodeNames: Set<String>
     }
     struct RuleTypeGroup: Identifiable {
@@ -27,8 +23,6 @@ struct RulesPage: View {
         var id: String { type.rawValue }
     }
     @State private var editTarget: RuleEditTarget? = nil
-    /// UI-10：删除确认（批量与单条共用）。此前「删除」直接执行，
-    /// 其余破坏性操作（删订阅/删转发/清空配置）都有确认弹窗。
     @State private var pendingDeleteIDs: Set<UUID> = []
     @State private var showDeleteConfirm = false
     @State private var typeFilter = "ALL"
@@ -51,7 +45,6 @@ struct RulesPage: View {
         let rows = model.nodes.filter(matches)
 
         VStack(spacing: 0) {
-            // 单一 57pt 顶栏：与代理节点页同为「标题 + 搜索 + 筛选下拉 + 动作」，不再有二级常驻横条。
             PageToolbar(title: "规则", leading: {
                 DSSearchField("搜索规则类型 / 内容 / 策略", text: $q, maxWidth: 220)
                 DSMenuPicker(selection: $typeFilter, choices: [DSChoice("全部类型", "ALL")] + MihomoRuleType.allCases.map {
@@ -159,8 +152,7 @@ struct RulesPage: View {
                             row(r).tag(r.id)
                         }
                         .onMove { indices, newOffset in
-                            // Drag reorder is previewed first; the banner below
-                            // the toolbar shows the affected range before Apply.
+                            // Only a preview; nothing is saved until Apply.
                             model.nodes.move(fromOffsets: indices, toOffset: newOffset)
                         }
                     }
@@ -191,8 +183,7 @@ struct RulesPage: View {
                 } else {
                     model.addNode(newNode)
                 }
-                // UI-9：保存失败（写入被拒 / reload 回滚 / 抢不到锁）时回滚
-                // 内存模型，并让表单保留弹窗——编辑内容不丢。
+                // 保存失败（写入被拒 / reload 回滚 / 抢不到锁）时回滚内存模型并保留弹窗，编辑内容不丢。
                 M.applyRuleEditorSave(save: { self.model.save() }) { ok in
                     if !ok { self.reloadModel() }
                     finished(ok)
@@ -203,7 +194,6 @@ struct RulesPage: View {
             RuleProviderSheet()
                 .environmentObject(M)
         }
-        // UI-10：删规则（批量/单条）统一走确认弹窗，对齐删订阅范式。
         .confirmationDialog("删除 \(pendingDeleteIDs.count) 条规则？",
                             isPresented: $showDeleteConfirm, titleVisibility: .visible) {
             Button("删除", role: .destructive) {
@@ -220,8 +210,7 @@ struct RulesPage: View {
 
     private func row(_ r: RuleNode) -> some View {
         let shadowed = isShadowed(r)
-        // List 获焦选中行是系统蓝底高亮；硬编码的 accent/badgeText 字色在蓝底上
-        // 对比不足（实测最低 1.31:1），选中时切白字。
+        // 选中行是系统蓝底高亮，accent/badgeText 字色在蓝底上对比不足（实测最低 1.31:1），选中时切白字。
         let isSel = selection.contains(r.id)
         return HStack(spacing: DS.Spacing.s) {
             DSCompactSwitch(isOn: r.isEnabled, isEnabled: !M.engine.isBusy,
@@ -333,9 +322,7 @@ struct RulesPage: View {
         return false
     }
 
-    /// Transactional save: isBusy + disk backup + reload (or disk-only when
-    /// kernel is down) + refreshRules. On reload failure the disk is rolled back
-    /// and the in-memory model is reloaded from the restored file.
+    /// On reload failure the disk is rolled back, so the in-memory model must be reloaded from it.
     private func saveAndReloadKernel() {
         M.applyRuleEditorSave(save: { self.model.save() }) { ok in
             if !ok { self.reloadModel() }
@@ -343,10 +330,6 @@ struct RulesPage: View {
     }
 }
 
-/// Rule-provider management entry. The kernel exposes `/providers/rules`; this
-/// sheet lists them, shows behavior/vehicle/count/last update, and refreshes a
-/// single provider. Structural enable/disable still requires editing the
-/// profile, so it is deliberately not a fake toggle.
 struct RuleProviderSheet: View {
     @EnvironmentObject var M: AppModel
     @Environment(\.dismiss) private var dismiss

@@ -8,8 +8,7 @@ struct LinkLine: View {
     let color: Color
 
     var body: some View {
-        // Static dashed stroke only — decorative `repeatForever` loops are banned
-        // by Docs/design.md §10 (progress/traffic stay data-driven, no attention theft).
+        // Static stroke only: decorative `repeatForever` loops are banned by Docs/design.md.
         Path { path in
             path.move(to: start)
             let control1 = CGPoint(x: start.x + (end.x - start.x) * 0.5, y: start.y)
@@ -37,7 +36,6 @@ struct SdwanTopologyView: View {
     var body: some View {
         let activeIfaces = ifaces.filter { $0.isUp && !$0.ipv4.isEmpty }
 
-        // Filter and limit destinations to max 4 to fit nicely inside the card without crowding/overflow.
         var rawDests = Array(Set(routes.map { $0.dest }))
         if rawDests.isEmpty {
             rawDests.append("0.0.0.0/0 (默认出口)")
@@ -69,13 +67,11 @@ struct SdwanTopologyView: View {
             }
 
             ZStack {
-                // Connections (Pan lines with flow simulation)
                 ForEach(ifacePoints, id: \.0) { ifaceId, pt in
                     let color = (activeIfaces.first(where: { $0.id == ifaceId })?.kind ?? .physical).topologyColor
                     LinkLine(start: hostPt, end: pt, color: color)
                 }
 
-                // Draw lines to destinations, only if they are visible in our top 8 limited dests.
                 ForEach(routes.indices, id: \.self) { idx in
                     let r = routes[idx]
                     if dests.contains(r.dest),
@@ -92,7 +88,6 @@ struct SdwanTopologyView: View {
                     LinkLine(start: ethPt, end: defaultDestPt, color: DS.Palette.rolePhysical)
                 }
 
-                // Nodes
                 VStack(spacing: DS.Spacing.xs) {
                     Image(systemName: "laptopcomputer").font(DS.Icon.font(DS.Icon.sm))
                     Text("本机 (Host)").font(.dsBodyBold)
@@ -142,8 +137,6 @@ struct SdwanTopologyView: View {
         }
         .frame(height: calculatedHeight)
         .padding(DS.Spacing.m - 2)
-        // P3：拓扑画布是页面网格上的兄弟卡，一律 dsCardChrome（Light 双层
-        // 阴影 / Dark 抬升色），不再手写 material + fill 描边分叉。
         .clipped()
         .dsCardChrome()
         .overlay(alignment: .bottomTrailing) {
@@ -168,52 +161,37 @@ struct SdwanPage: View {
     @State private var conflicts: [RouteConflict] = []
     @State private var dnsDrift: [Coexistence.ResolverDrift] = []
     @State private var repairingDNS = false
-    /// 共存 DNS 预设（`fake-ip-filter` + `nameserver-policy`）里还没写进
-    /// config.yaml 的项。非空才显示卡片 —— 空的卡片只是噪音。
+    /// 共存 DNS 预设（`fake-ip-filter` + `nameserver-policy`）里还没写进 config.yaml 的项。
     @State private var dnsPresetMissing: [String] = []
-    /// 写入 + 重载的重入守卫：这条链会改写文件并 reload，连点两次会拿到两份
-    /// 互相覆盖的备份。
+    /// 重入守卫：这条链会改写文件并 reload，并行执行会产生互相覆盖的备份。
     @State private var applyingDNSPreset = false
-    /// P1-3：「一键修复」重入守卫。修复链含内核 PATCH + 800ms 等待 + rescan，
-    /// 进行中再点会并行两条链，route-exclude-address 的归属记录（provenance）
-    /// 会被互相覆盖——与 DNS 修复的 `repairingDNS` 同一交互形态。
+    /// 重入守卫：并行执行两条修复链会互相覆盖 route-exclude-address 的归属记录。
     @State private var repairingRoutes = false
-    /// 撤回旧静态路由后复核损失 / 巡检连续两轮无人承载 → 显示手动重建入口。
     @State private var confirmingPeerReplay = false
     @State private var replayingPeerRoutes = false
     @State private var subnetGaps: [Coexistence.PeerSubnetGap] = []
-    /// Whether the local tailscaled accepts subnet routes (`tailscale debug
-    /// prefs` → `RouteAll`). nil = cannot ask (CLI absent / daemon down); the
-    /// repair button then stays hidden instead of guessing "off".
+    /// Whether the local tailscaled accepts subnet routes. nil means it cannot be asked (CLI absent or
+    /// daemon down); the repair button then stays hidden instead of guessing "off".
     @State private var tsAcceptsRoutes: Bool? = nil
-    /// Reentry guard for the subnet repair. The click flips one remote pref and
-    /// tailscaled installs the routes asynchronously; a second click mid-wait
-    /// would only queue another `tailscale set` under the same waiter.
+    /// Reentry guard: tailscaled installs the routes asynchronously after the pref flips.
     @State private var repairingSubnets = false
-    /// Another tunnel holding the unscoped default route. Reported, never
-    /// "repaired" — see `NetScanner.foreignDefaultRouteHolder`.
+    /// Another tunnel holding the unscoped default route. Reported, never "repaired".
     @State private var defaultRouteHolder: String? = nil
 
-    /// Repair timestamps only ever render as a wall clock, so the formatter is
-    /// built once rather than per body evaluation.
     private static let clock: DateFormatter = {
         let f = DateFormatter(); f.dateFormat = "HH:mm:ss"; return f
     }()
 
     private var sdwanCount: Int { ifaces.filter { $0.kind.sdwan }.count }
-    /// Faults the "一键修复" button can actually act on — it works by injecting
-    /// `route-exclude-address`, which does nothing for an absent peer route, so
-    /// subnet gaps deliberately stay out of this gate.
+    /// Subnet gaps are deliberately excluded: the repair injects `route-exclude-address`, which does
+    /// nothing for an absent peer route.
     private var hasConflicts: Bool { !conflicts.isEmpty || defaultRouteHolder != nil }
 
-    /// What the subnet-gap card can offer. The gaps are Tailscale-only by
-    /// construction, and the only safe repair is flipping tailscaled's own
-    /// `--accept-routes`: installing the prefix ourselves would duplicate
-    /// management of something it owns.
+    /// The only safe repair is flipping tailscaled's own `--accept-routes`; installing the prefix
+    /// ourselves would conflict with routes tailscaled owns.
     private var subnetRepairAction: TailscaleSubnetRouting.Action {
-        // Only a *missing* route can be caused by `--accept-routes` being off. A
-        // prefix that exists but points at the wrong interface is a different
-        // fault, so it must not be offered as "flip this pref".
+        // Only a missing route can be caused by `--accept-routes` being off. A prefix that points at the
+        // wrong interface is a different fault.
         TailscaleSubnetRouting.action(acceptsRoutes: tsAcceptsRoutes,
                                       gaps: subnetGaps.filter(\.isMissing).count)
     }
@@ -227,7 +205,6 @@ struct SdwanPage: View {
 
             ScrollView {
                 VStack(spacing: DS.Spacing.m) {
-                    // status banner
                     HStack(spacing: DS.Spacing.m) {
                         Image(systemName: "shield.lefthalf.filled").font(DS.Icon.font(DS.Icon.lg))
                             .foregroundColor(hasConflicts ? DS.Palette.warn : DS.Palette.accent)
@@ -244,9 +221,6 @@ struct SdwanPage: View {
                                 Text("TUN 路由遮蔽网络拓扑网段：\(desc)。")
                                     .font(.dsBody).foregroundColor(.secondary)
                             } else if !subnetGaps.isEmpty {
-                                // No shadowing, but a peer subnet is unreachable
-                                // — the banner must not read "一切正常" for the
-                                // exact fault that used to go unreported.
                                 Text("代理未抢占路由，但有 \(subnetGaps.count) 个对端网段不可达"
                                      + (subnetRepairAction == .acceptRoutes ? "，可在下方一键修复。" : "，详见下方。"))
                                     .font(.dsBody).foregroundColor(.secondary)
@@ -257,39 +231,22 @@ struct SdwanPage: View {
                         }
                         Spacer()
                         if hasConflicts {
-                            // TS-9：仅 defaultRouteHolder 冲突（无遮蔽冲突）时，
-                            // 一键修复修不了——排除条目改变不了默认路由归属。
-                            // 禁用并说明，而不是让用户点了没反应、banner 永红。
+                            // 只有默认路由冲突时修复无效：排除条目改变不了默认路由归属，所以禁用按钮并说明。
                             let repairable = !conflicts.isEmpty
                             Button(repairingRoutes ? "修复中…" : "一键修复") {
-                                // 重入守卫 + disabled 双保险：整链（PATCH + 800ms +
-                                // rescan）期间禁止并行第二条，防止归属记录互相覆盖。
+                                // 整条修复链期间禁止并行第二条，防止归属记录互相覆盖。
                                 guard !repairingRoutes else { return }
                                 repairingRoutes = true
                                 Task {
                                     defer { repairingRoutes = false }
-                                    // Same planner the automatic path uses.
                                     let plan = Coexistence.plan(await Coexistence.detect())
-                                    // A tun PATCH must restate the whole block:
-                                    // `PATCH /configs` replaces nested objects, so
-                                    // sending route-exclude-address alone comes back
-                                    // with enable=false and tears TUN down.
-                                    // Route exclusion only. Disabling auto-route
-                                    // used to ride along here whenever a default
-                                    // route was seen on any utun — including our
-                                    // own, and including a peer's harmless
-                                    // scoped one — and a TUN with auto-route off
-                                    // installs no routes at all: the observed
-                                    // "utun100 接管后无网络". A competing tunnel
-                                    // is reported, not "fixed" by crippling us.
-                                    // tunPatchBody already restates the exclusions
-                                    // the config carries; this only *adds* what
-                                    // the current peer set needs on top.
+                                    // `PATCH /configs` replaces nested objects, so the whole tun block must be restated;
+                                    // sending route-exclude-address alone sets enable=false and tears TUN down.
+                                    // Never disable auto-route here: TUN would then install no routes at all.
                                     var fix = M.tunPatchBody(enable: M.tunOn)
                                     var injected: [String] = []
-                                    // 排除表有两个源（对端 + 直连采纳），必须走同一个合并点：
-                                    // 只合并对端会把用户采纳的直连网段判成「上次注入、这次不要」，
-                                    // 静默撤回——点一次"一键修复"就丢一批直连排除。
+                                    // 排除表有两个源（对端 + 直连采纳），必须走同一个合并点，
+                                    // 否则用户采纳的直连网段会被静默撤回。
                                     M.refreshDirectExclusions()
                                     if let ex = M.routeExclusionBody(
                                         RouteExclusionSources(peer: plan.routeExcludes,
@@ -297,16 +254,10 @@ struct SdwanPage: View {
                                         fix["route-exclude-address"] = ex.merged
                                         injected = ex.record
                                     }
-                                    // C8（TUN-1 的 UI 半边）：IPv6 断供排除 2000::/3
-                                    // 必须在多源合并**之后**追加——ex.merged 来自运行时
-                                    // 快照，首开 TUN 时不含它，先写会被整块覆盖丢掉。
+                                    // IPv6 断供排除 2000::/3 必须在多源合并**之后**追加，先写会被 ex.merged 整块覆盖。
                                     M.applyIPv6ExclusionIfNeeded(&fix)
-                                    // Claim provenance only for what we actually
-                                    // *applied*. Recording on a dropped PATCH
-                                    // mis-attributes the user's own entries as
-                                    // ours (and the next withdrawal deletes them),
-                                    // and also makes the automatic reconciler
-                                    // think the plan is already live.
+                                    // Claim provenance only for an applied PATCH. Otherwise the user's own entries would be recorded
+                                    // as ours and deleted by the next withdrawal.
                                     let ok = await M.patch(["tun": fix])
                                     if ok {
                                         Coexistence.commitProvenance(
@@ -332,11 +283,6 @@ struct SdwanPage: View {
                     .padding(DS.Spacing.l)
                     .dsCardChrome()
 
-                    // What the periodic audit last put back, and what it could
-                    // not. Shown whenever a repair has run this session — a
-                    // silent self-heal is indistinguishable from a self-heal
-                    // that never happened, and the whole point of repairing at
-                    // the route layer is that the user feels nothing.
                     if let r = M.lastRouteRepair {
                         Card(title: "自动路由修复 · \(Self.clock.string(from: r.at))",
                              icon: "wrench.and.screwdriver.fill") {
@@ -372,9 +318,8 @@ struct SdwanPage: View {
                         }
                     }
 
-                    // 手动重建对端路由：tailscaled 只在 Reconfig 时装路由，外部
-                    // 删除后不会自愈（1.6.0 附录实测）。本应用不替它装，所以
-                    // 这里给一个显式、可预期的动作，而不是在后台偷偷 route add。
+                    // tailscaled 只在 Reconfig 时装路由，外部删除后不会自愈。
+                    // 本应用不替它装路由，只提供显式的手动重建入口。
                     if M.peerRoutingNeedsReplay {
                         Card(title: "对端网段失去承载", icon: "arrow.triangle.2.circlepath") {
                             VStack(alignment: .leading, spacing: DS.Spacing.xs) {
@@ -409,7 +354,6 @@ struct SdwanPage: View {
                         }
                     }
 
-                    // Conflict detail card (shown when prefix-shadowing detected)
                     if !conflicts.isEmpty {
                         Card(title: "路由遮蔽冲突 · \(conflicts.count)", icon: "exclamationmark.triangle.fill") {
                             VStack(spacing: DS.Spacing.xs) {
@@ -438,11 +382,7 @@ struct SdwanPage: View {
                         }
                     }
 
-                    // Subnets the peer says it carries but the kernel does not
-                    // route there. Invisible to route-table scanning by
-                    // construction — an absent route contributes nothing to scan
-                    // — so it gets its own card rather than joining the
-                    // shadowing conflicts above.
+                    // An absent route cannot be found by scanning the route table, so gaps get their own card.
                     if !subnetGaps.isEmpty {
                         Card(title: "对端网段不可达 · \(subnetGaps.count)", icon: "exclamationmark.triangle.fill") {
                             VStack(spacing: DS.Spacing.xs) {
@@ -487,10 +427,7 @@ struct SdwanPage: View {
                         }
                     }
 
-                    // DNS resolver pins that outlived the interface they name.
-                    // Separate card from the route conflicts above: this one is
-                    // fixed by rewriting config.yaml + reload (drops connections),
-                    // never by the runtime PATCH the route repair uses.
+                    // Fixed by rewriting config.yaml and reloading (drops connections), never by the runtime PATCH.
                     if !dnsDrift.isEmpty {
                         Card(title: "DNS 出口绑定漂移 · \(dnsDrift.count)", icon: "arrow.triangle.branch") {
                             VStack(spacing: DS.Spacing.xs) {
@@ -527,9 +464,8 @@ struct SdwanPage: View {
                         }
                     }
 
-                    // 共存 DNS 预设：唯一能真正改 DNS 的通道是改写 config.yaml
-                    // 再 reload（内核忽略运行期的 dns PATCH），所以它只能是一个
-                    // 用户显式点的按钮 —— 代价是重载期间连接会断。
+                    // 内核忽略运行期的 dns PATCH，只能改写 config.yaml 再 reload。重载会断开连接，
+                    // 所以必须由用户显式触发。
                     if !dnsPresetMissing.isEmpty {
                         Card(title: "共存 DNS 预设 · \(dnsPresetMissing.count)", icon: "globe") {
                             VStack(spacing: DS.Spacing.xs) {
@@ -562,11 +498,8 @@ struct SdwanPage: View {
                         }
                     }
 
-                    // Topology view of the network routing relation map
                     SdwanTopologyView(ifaces: ifaces, routes: routes)
 
-                    // interfaces — agated by interface: each interface is
-                    // one mini-card; its carried route prefixes flow inside it.
                     let ifaceGroups = aggregateByIface()
                     Card(title: "网络接口拓扑 · \(ifaces.count)", icon: "network") {
                         if ifaces.isEmpty {
@@ -582,9 +515,6 @@ struct SdwanPage: View {
                         }
                     }
 
-                    // utun routes — same aggregate-by-egress style; here the
-                    // group key is purely the utun egress and the body lists its
-                    // prefixes, also wrapped in mini-cards.
                     let routeGroups = routeGroupsByIface()
                     Card(title: "UTUN 路由表 · \(routes.count)", icon: "list.bullet.indent") {
                         if routeGroups.isEmpty {
@@ -604,7 +534,6 @@ struct SdwanPage: View {
                           systemImage: "lock.shield").font(.dsBody).foregroundColor(.secondary)
                     Spacer(minLength: 0)
                 }
-                // 顶距与配置页一致，避免内容贴死 chrome 分割线
                 .padding(.horizontal, DS.Layout.pageContentInset)
                 .padding(.top, DS.Layout.contentTopInset)
                 .padding(.bottom, DS.Layout.contentBottomInset)
@@ -616,19 +545,15 @@ struct SdwanPage: View {
     private func rescan() {
         ifaces = NetScanner.interfaces()
         Task {
-            // 口径：`tunRoutes()` 给的是**全部** utun 的路由，不是「本 App 的 TUN」。
-            // 本页三处消费者（拓扑连线 / 网络接口拓扑 / UTUN 路由表）都按出口接口
-            // 分组，Tailscale、ZeroTier、Oray 的路由与我们的并列展示是刻意的。
-            // 要判定某条路由是否归 mihomo，用 `NetScanner.ownMihomoTunInterface()`
-            // （`conflictingRoutes()` 就是这么判的），别拿这份列表当归属证据。
+            // `tunRoutes()` 返回**全部** utun 的路由，其他隧道的路由并列展示是刻意的。
+            // 判定归属要用 `NetScanner.ownMihomoTunInterface()`。
             async let r = NetScanner.tunRoutes()
             async let c = NetScanner.conflictingRoutes()
             let (routes_, conflicts_) = await (r, c)
             let drift_ = await M.dnsInterfaceDrift()
             let preset_ = await M.missingCoexistenceDNSPreset()
             let gaps_ = await M.peerSubnetGaps()
-            // Only worth a fork when there is a gap to explain; an empty scan
-            // must not pay for the CLI round-trip on every visit.
+            // The CLI call forks a process, so only run it when there is a gap to explain.
             let accepts_ = gaps_.isEmpty ? nil : await Coexistence.tailscaleAcceptsRoutes()
             let holder_ = await NetScanner.foreignDefaultRouteHolder()
             await MainActor.run {
@@ -643,10 +568,8 @@ struct SdwanPage: View {
         }
     }
 
-    /// Flip tailscaled's own `--accept-routes`. The route install that follows is
-    /// its work and lands seconds later (measured 1–3 s in the field), so the
-    /// rescan is delayed: an immediate one would report the same gap and make
-    /// the click look like it did nothing.
+    /// tailscaled installs the routes itself 1–3 s after the pref flips, so the rescan is delayed;
+    /// an immediate one would still report the gap.
     private func repairSubnets() {
         guard !repairingSubnets else { return }
         repairingSubnets = true
@@ -662,10 +585,6 @@ struct SdwanPage: View {
         }
     }
 
-    /// Build per-interface aggregate rows for the "网络接口拓扑" card.
-    /// Each interface becomes one expandable row; dests seeded from routes
-    /// routed via that interface (so a utun's bundled /22–/24 prefixes surface
-    /// inline instead of as a separate flat list).
     private func aggregateByIface() -> [SdwanRouteGroup] {
         var groups: [String: SdwanRouteGroup] = [:]
         for i in ifaces {
@@ -683,8 +602,6 @@ struct SdwanPage: View {
             g.dests.append(r.dest)
             groups[r.iface] = g
         }
-        // Order: utun (proxyTun > tailscale > zerotier > oray > otherTun) then physical,
-        // then anything left, each bucket by name so the display is stable across refreshes.
         func rank(_ k: IfaceKind) -> Int {
             switch k {
             case .proxyTun: return 0
@@ -703,8 +620,6 @@ struct SdwanPage: View {
         }
     }
 
-    /// Per-utun-egress groups for the "UTUN 路由表" card: purely route-driven,
-    /// so interfaces carrying no routes won't appear here.
     private func routeGroupsByIface() -> [SdwanRouteGroup] {
         var groups: [String: SdwanRouteGroup] = [:]
         for r in routes {
@@ -718,8 +633,6 @@ struct SdwanPage: View {
                 )
             }
         }
-        // Sort by kind (utun roles first) then name, same key as interface card
-        // so the two cards visually mirror each other.
         func rank(_ k: IfaceKind) -> Int {
             switch k {
             case .proxyTun: return 0
@@ -737,8 +650,6 @@ struct SdwanPage: View {
         }
     }
 
-    /// Small inline row for one route destination — shown inside an expanded
-    /// SdwanAggregateRow. Pure presentational.
     @ViewBuilder
     private func routeDestLabel(_ dest: String, kind: IfaceKind) -> some View {
         HStack(spacing: DS.Spacing.xs) {
@@ -751,7 +662,6 @@ struct SdwanPage: View {
             Spacer(minLength: 0)
         }
         .padding(.leading, DS.Spacing.m + 6)
-        // Looser vertical padding: each dest reads as its own line, not cramped stripes.
         .padding(.vertical, DS.Spacing.xs)
     }
 }
@@ -759,11 +669,8 @@ struct SdwanPage: View {
 
 // MARK: - Aggregated row (utun-egress group)
 
-/// Per-egress group used by both the 网络接口拓扑 and UTUN 路由表 cards so they
-/// share the same collapsed→expanded shape: an egress (iface) + the routes it
-/// carries. Mirrors the ``ConnectionsPage.ConnGroup`` pattern.
 struct SdwanRouteGroup: Identifiable {
-    let id: String          // iface name
+    let id: String
     let ifaceName: String
     let primaryIP: String
     let kind: IfaceKind
@@ -780,10 +687,6 @@ struct SdwanRouteGroup: Identifiable {
     }
 }
 
-/// Collapsible egress card: egress header + (when expanded) the bundled
-/// route prefixes, all wrapped in a single nested surface (`dsControlChrome`)
-/// so each utun group reads as its own mini-card inside the parent `Card`.
-/// Tapping anywhere on the header toggles the whole group.
 struct SdwanAggregateRow<Dest: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let group: SdwanRouteGroup
@@ -795,9 +698,6 @@ struct SdwanAggregateRow<Dest: View>: View {
         let tint = group.kind.topologyColor
         return VStack(spacing: 0) {
             if group.dests.isEmpty {
-                // Leaf egress (physical NIC carrying no tun routes) — no chevron,
-                // not expandable, dashed (not solid) tinted border: signals
-                // "this is a terminal endpoint, no bundled prefixes below".
                 leafHeader
             } else {
                 Button {
@@ -810,8 +710,6 @@ struct SdwanAggregateRow<Dest: View>: View {
                     .buttonStyle(.plain)
 
                 if expanded && !group.dests.isEmpty {
-                    // Body — bundled prefixes flow inside the same mini-card so
-                    // the surface wraps both header and details.
                     VStack(alignment: .leading, spacing: DS.Spacing.s - 2) {
                         Rectangle().fill(tint.opacity(0.25)).frame(height: 0.6)
                         ForEach(Array(group.dests.enumerated()), id: \.offset) { _, dest in
@@ -826,12 +724,9 @@ struct SdwanAggregateRow<Dest: View>: View {
         .modifier(NestedControlSurface(tint: tint, dashed: group.dests.isEmpty))
     }
 
-    /// Static (no-button) header for leaf egresses: only icon + name + IP +
-    /// status dot; no chevron, no route-count pill, not tappable.
     private var leafHeader: some View {
         let tint = group.kind.topologyColor
         return HStack(spacing: DS.Spacing.s) {
-            // Reserve the chevron slot so leaf rows align with expandable ones.
             Color.clear.frame(width: 14)
             Image(systemName: group.kind.topologyIcon)
                 .foregroundColor(tint)
@@ -856,8 +751,6 @@ struct SdwanAggregateRow<Dest: View>: View {
         .contentShape(RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous))
     }
 
-    /// Button label for expandable egresses: chevron + icon + name + count
-    /// pill + IP + status dot. Tapping the header toggles the whole group.
     private var expandableHeader: some View {
         let tint = group.kind.topologyColor
         return HStack(spacing: DS.Spacing.s) {
@@ -871,8 +764,6 @@ struct SdwanAggregateRow<Dest: View>: View {
                 .frame(width: 18)
             Text(group.ifaceName).font(.dsMonoBold)
             Spacer(minLength: 0)
-            // Demoted count pill: 14% tinted fill + tinted text, same tier as
-            // a header chip. Lets the colored border carry the visual lead.
             if group.dests.count > 0 {
                 Text("\(group.dests.count)")
                     .font(.dsMono)
@@ -899,16 +790,8 @@ struct SdwanAggregateRow<Dest: View>: View {
     }
 }
 
-/// Wraps a view in a tinted control surface: card bg + 1.2pt stroke in the
-/// egress's role color ("角色色描边"), no ambient shadow so the parent Card
-/// keeps breathing. Replaces the textual role chip in the header — the border
-/// now carries the "which egress am I" signal at a glance.
-/// 共享组件（design.md §6.9）：连接页聚合行 `ConnAggregateRow` 复用同一形状，
-/// 不要在各页再手写第二份嵌套表面。
 struct NestedControlSurface: ViewModifier {
     let tint: Color
-    /// Dashed border for leaf egresses (no bundled routes below):
-    /// visually signals "terminal endpoint, nothing to expand".
     let dashed: Bool
 
     func body(content: Content) -> some View {
@@ -928,11 +811,7 @@ struct NestedControlSurface: ViewModifier {
 }
 
 // MARK: - IfaceKind → 拓扑视觉（角色色 / 图标）
-//
-// 原先 SdwanTopologyView / SdwanPage / SdwanAggregateRow 各持一份逐字相同的
-// switch（颜色、图标各三份），漂移一次就是三个角色色不一致；收敛为本文件
-// 私有扩展作唯一真相。口径与 AGENTS.md「UI 约定」一致：proxyTun 用 accent，
-// 其余走 rolePhysical / roleTailscale / roleZerotier / roleOray / roleOther。
+// 本文件内角色色与图标的唯一来源。
 private extension IfaceKind {
     var topologyColor: Color {
         switch self {
@@ -946,7 +825,7 @@ private extension IfaceKind {
         }
     }
 
-    /// Text-safe counterpart for badges (never use bright role graphic colors as text).
+    /// Never use the bright role graphic colors as text.
     var topologyTextColor: Color {
         switch self {
         case .physical: return DS.Palette.rolePhysicalText

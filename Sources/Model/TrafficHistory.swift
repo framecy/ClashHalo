@@ -4,9 +4,9 @@ import SwiftUI
 
 // MARK: - Single traffic classification source
 
-/// Terminal outbound action inferred from mihomo's `chains` array. `chains[0]`
-/// is the leaf outbound; matching on the exact name avoids the old substring
-/// bug where `DIRECT-HK` or `direct.example.com` looked like DIRECT.
+/// Terminal outbound action inferred from mihomo's `chains` array; `chains[0]`
+/// is the leaf outbound. Must match the exact name: a substring match would
+/// count `DIRECT-HK` as DIRECT.
 enum TrafficAction: String, Equatable {
     case direct, proxy, reject, rejectDrop, pass
 }
@@ -27,9 +27,8 @@ enum TrafficClassifier {
         }
     }
 
-    /// History/dashboard bucket. `PASS` has no terminal outbound of its own;
-    /// it is counted as proxy rather than silently dropped. Reject variants both
-    /// land in `reject`, which is what makes REJECT-DROP show up as 拦截.
+    /// `PASS` has no terminal outbound of its own; it is counted as proxy rather
+    /// than silently dropped.
     static func category(chains: [String]) -> TrafficCategory {
         switch action(chains: chains) {
         case .direct: return .direct
@@ -39,9 +38,9 @@ enum TrafficClassifier {
     }
 }
 
-/// One tick's authoritative ledger after reconciling mihomo's global counters
-/// with per-connection deltas. Short-lived connections that vanish between two
-/// snapshots remain in `unattributed`, so the day total never loses bytes.
+/// One tick's ledger after reconciling mihomo's global counters with
+/// per-connection deltas. Short-lived connections that vanish between two
+/// snapshots stay in `unattributed`, so the day total never loses bytes.
 struct TrafficTickTotals: Equatable {
     var direct = 0.0
     var proxy = 0.0
@@ -72,13 +71,10 @@ enum TrafficLedger {
 @MainActor final class TrafficHistory: ObservableObject {
     struct Day: Codable {
         var direct = 0.0, proxy = 0.0, reject = 0.0
-        /// Bytes in the authoritative `/connections` totals that could not be
-        /// attributed to a live connection (typically short-lived connections
-        /// born and closed between snapshots). Optional in old files.
+        /// Bytes in the `/connections` totals that could not be attributed to a live
+        /// connection.
         var unattributed = 0.0
-        /// Number of rejected connection observations. Optional for old files.
         var rejectCount: Int? = nil
-        /// Schema version for future migrations. Optional for old files.
         var version: Int? = nil
         var hourlyDown = [Double](repeating: 0, count: 24)
         var total: Double { direct + proxy + reject + unattributed }
@@ -108,8 +104,6 @@ enum TrafficLedger {
     private var dirty = false
     private var lastSave = Date.distantPast
 
-    /// Shared formatter — constructing DateFormatter per call is expensive on the
-    /// per-connection hot path (record is invoked once per active conn per tick).
     private static let dayDF: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd"
@@ -117,15 +111,13 @@ enum TrafficLedger {
         return f
     }()
 
-    /// `dayDF.string(from:)` is not cheap, and the key is needed on every read
-    /// and every write of the hot path. The answer only changes at midnight, so
-    /// cache it and re-derive when the calendar day rolls over.
+    /// `dayDF.string(from:)` is not cheap and the key is needed on every read and
+    /// write of the hot path, so cache it until the calendar day rolls over.
     private var cachedDayKey = ""
     private var cachedDayStart = Date.distantPast
     private var todayKey: String {
         let now = Date()
-        // C5：用日历日界（startOfDay）判翻转，而不是固定 86400s——DST 切换日
-        // 一天是 23/25 小时，旧判断会把日键翻转推迟/提前一小时，流量劈进两天。
+        // 用日历日界而不是固定 86400s：DST 切换日一天是 23/25 小时。
         let start = Calendar.current.startOfDay(for: now)
         if start != cachedDayStart {
             cachedDayStart = start
@@ -137,22 +129,13 @@ enum TrafficLedger {
     func load() {
         if let data = FileManager.default.contents(atPath: path),
            let d = try? JSONDecoder().decode([String: Day].self, from: data) {
-            // keep only last 60 days
             let cutoff = Calendar.current.date(byAdding: .day, value: -60, to: Date())!
             days = d.filter { (Self.dayDF.date(from: $0.key) ?? .distantPast) >= cutoff }
         }
     }
 
-    /// One tick's totals in a single write.
-    ///
-    /// The caller used to invoke `record` once per active connection, and each
-    /// call copied the whole `Day` (including its 24-element hourly array) out
-    /// of the dictionary, mutated it, and wrote it back — through a `@Published`
-    /// property, so every one of them also emitted an `objectWillChange`. On a
-    /// busy kernel that is a couple of thousand array copies and a couple of
-    /// thousand SwiftUI invalidations *per poll*, for three numbers that could
-    /// just as well be summed first. Callers now accumulate locally and land
-    /// here once.
+    /// One tick's totals in a single write. Do not call this once per connection:
+    /// each call copies the whole `Day` and emits an `objectWillChange`.
     func recordBatch(direct: Double, proxy: Double, reject: Double,
                      unattributed: Double = 0, down: Double, hour: Int,
                      rejectCount: Int = 0) {
@@ -177,17 +160,14 @@ enum TrafficLedger {
     }
     func save() {
         dirty = false; lastSave = Date()
-        // prune older than 60 days before saving
         let cutoff = Calendar.current.date(byAdding: .day, value: -60, to: Date())!
         days = days.filter { (Self.dayDF.date(from: $0.key) ?? .distantPast) >= cutoff }
-        // Atomic: a torn file makes load() silently drop the whole 60-day
-        // history (decode failure → empty start), so never write in place.
+        // Atomic: a torn file makes load() silently drop the whole 60-day history.
         if let data = try? JSONEncoder().encode(days) {
             try? data.write(to: URL(fileURLWithPath: path), options: [.atomic])
         }
     }
 
-    // Aggregates for the dashboard
     var today: Day { days[todayKey] ?? Day() }
 
     var last7Days: Day {
@@ -231,7 +211,7 @@ enum TrafficLedger {
     }
 
     var month: Day {
-        let prefix = String(todayKey.prefix(7))  // yyyy-MM
+        let prefix = String(todayKey.prefix(7))
         var m = Day()
         for (k, d) in days where k.hasPrefix(prefix) {
             m.direct += d.direct; m.proxy += d.proxy; m.reject += d.reject
@@ -241,13 +221,11 @@ enum TrafficLedger {
         }
         return m
     }
-    /// Daily totals for the current month, oldest→newest (for the month timeline).
     var monthDailyTotals: [Double] {
         let prefix = String(todayKey.prefix(7))
         return days.filter { $0.key.hasPrefix(prefix) }.sorted { $0.key < $1.key }.map { $0.value.total }
     }
 
-    /// Daily totals for the last 7 days
     var last7DaysTotals: [Double] {
         let cal = Calendar.current
         let now = Date()
@@ -257,7 +235,6 @@ enum TrafficLedger {
         }
     }
 
-    /// Daily totals for the last 30 days
     var last30DaysTotals: [Double] {
         let cal = Calendar.current
         let now = Date()

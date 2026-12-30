@@ -2,33 +2,22 @@ import Foundation
 
 // MARK: - 局域网设备身份（MAC / 厂商 / 类型）
 //
-// 纯逻辑：无 SwiftUI、无 MainActor、无进程调用、无文件读取，可单独编译进回归套件
-// （`Tests/DeviceIdentity`，登记在 `Scripts/run-tests.sh`）。
+// 纯逻辑：无 SwiftUI、无 MainActor、无进程调用、无文件读取。
 //
-// 网关模式下设备列表过去只有裸 IP，用户判断不了「要不要给这台设备放行」。
-// 身份的三个来源与各自的可信度：
-//   1. MAC —— `/usr/sbin/arp -an` 无需特权即可读，但**只含同网段最近通信过的设备**；
-//      跨 VLAN / 三层网关后拿不到，必须如实显示「未知」，不能留空让人以为坏了。
-//   2. 厂商 —— OUI 前 3 字节查内置表。IEEE 全量约 3.5 万条、CSV 约 2 MB，超出
-//      「进包体」预算（文档要求先测体积，>500KB 就不该进包），因此只收消费级/IoT
-//      常见厂商，其余归「未知厂商」。
-//   3. 类型 —— 先看厂商白名单，再看连接目标端口指纹（mDNS/SSDP/APNs/GCM），
-//      两者都没有就显示「未知」。**判不出不猜**。
+// `/usr/sbin/arp -an` 无需特权，但只含同网段最近通信过的设备；跨 VLAN / 三层网关拿不到
+// MAC，必须如实显示「未知」。厂商和类型同样判不出不猜。
 
 struct DeviceIdentity: Equatable {
     /// 归一化 MAC（小写、每段两位），拿不到时为空串。
     let mac: String
-    /// 厂商名，未知时为空串。
     let vendor: String
-    /// 推测的设备类型（「手机」「IoT 设备」…），未知时为空串。
     let deviceType: String
-    /// 类型判定的依据，用于界面上标注可信度。
     let evidence: Evidence
 
     enum Evidence: String, Equatable {
-        case vendor      // 厂商白名单
-        case port        // 目标端口指纹
-        case none        // 判不出
+        case vendor
+        case port
+        case none
     }
 
     /// 展示用一行：`Apple · Apple 设备（推测）`；全未知时返回空串。
@@ -50,7 +39,7 @@ enum DeviceIdentityResolver {
 
     /// 解析 `/usr/sbin/arp -an` 的一行：
     /// `? (192.168.1.33) at 0:e0:4c:12:34:56 on en0 ifscope [ethernet]`
-    /// 只认完整条目；`at (incomplete)`、IPv6、异常行一律返回 nil（如实显示未知）。
+    /// `at (incomplete)`、IPv6、异常行一律返回 nil。
     static func parseARPLine(_ line: String) -> (ip: String, mac: String)? {
         guard let open = line.firstIndex(of: "("),
               let close = line[line.index(after: open)...].firstIndex(of: ")") else { return nil }
@@ -84,12 +73,9 @@ enum DeviceIdentityResolver {
 
     // MARK: - 厂商表
 
-    /// 常见消费级 / IoT 厂商 OUI（前 3 字节，大写、无分隔）。
-    ///
-    /// **刻意保持小而稳定**：这是数据资产，不随版本频繁更新；未收录一律「未知厂商」。
-    /// 用文本表而不是字典字面量：字典字面量里出现重复键会在**运行时崩溃**，而这是
-    /// 一份手写的长列表——文本表在解析时校验格式，写错一条最多是查不到，不会崩。
-    /// 体积约 7 KB 源码（IEEE 全量约 3.5 万条 / 约 2 MB，不满足进包体预算）。
+    /// 常见消费级 / IoT 厂商 OUI（前 3 字节，大写、无分隔），未收录一律「未知厂商」。
+    /// 刻意保持小：IEEE 全量约 3.5 万条 / 约 2 MB，不适合进包体。
+    /// 不要改成字典字面量：手写长表一旦出现重复键，字典字面量会在**运行时崩溃**。
     private static let ouiSource = """
 001B63 Apple
 001CB3 Apple
@@ -587,14 +573,13 @@ F0272D Amazon
 001565 Yealink
 """
 
-    /// 厂商名兜底可读化：表里用无空格的英文名，展示时不额外加空格。
     private static let ouiTable: [String: String] = {
         var map: [String: String] = [:]
         for line in ouiSource.split(separator: "\n") {
             let parts = line.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
             guard parts.count == 2 else { continue }
             let key = String(parts[0]).uppercased()
-            // 手写长表难免打错：格式不对就跳过（查不到 = 显示未知），绝不让它崩。
+            // 手写长表难免打错：格式不对就跳过（查不到 = 显示未知）。
             guard key.count == 6, key.allSatisfy({ $0.isHexDigit }) else { continue }
             map[key] = String(parts[1]).trimmingCharacters(in: .whitespaces)
         }
@@ -604,8 +589,7 @@ F0272D Amazon
     /// 表内条目数，供回归套件断言表没有在编辑中被写坏。
     static var ouiEntryCount: Int { ouiTable.count }
 
-    /// 表内全部 OUI 键（只读）。套件用它断言「每条都是 6 位 hex 且不重复」——
-    /// 手写长表最怕的是重复键，而字典字面量的重复键会直接崩在运行时。
+    /// 表内全部 OUI 键（只读），供回归套件校验格式。
     static var ouiKeys: [String] { Array(ouiTable.keys) }
 
     static func vendor(forMAC mac: String) -> String {
@@ -634,10 +618,8 @@ F0272D Amazon
         }
     }
 
-    /// 端口指纹 → 类型。只认有明确含义的端口，别的不猜。
-    /// - 5223 APNs → Apple 设备；5228 GCM/FCM → Android
-    /// - 7680 Windows 更新 → 电脑
-    /// - 5353 mDNS / 1900 SSDP → 家庭网络设备
+    /// 端口指纹 → 类型。5223 = APNs，5228 = GCM/FCM，7680 = Windows 更新，
+    /// 5353 = mDNS，1900 = SSDP。只认有明确含义的端口。
     private static func typeFromPorts(_ ports: Set<Int>) -> String {
         if ports.contains(5223) { return "Apple 设备" }
         if ports.contains(5228) { return "Android 设备" }
@@ -646,7 +628,6 @@ F0272D Amazon
         return ""
     }
 
-    /// 组合判定。`observedPorts` 是该设备最近观察到的目标端口（聚合热路径收集）。
     static func identify(mac: String?, observedPorts: Set<Int> = []) -> DeviceIdentity {
         let normalized = mac.flatMap { normalizeMAC($0) } ?? ""
         let v = normalized.isEmpty ? "" : vendor(forMAC: normalized)
@@ -662,9 +643,7 @@ F0272D Amazon
         return DeviceIdentity(mac: normalized, vendor: "", deviceType: "", evidence: .none)
     }
 
-    /// F23：严格四段十进制。旧实现只靠 `Int(p)` 判定，而 `Int("+1") == 1`、
-    /// `Int("1_0") == 10`、Unicode 数字也能过——ARP 行里这些都不是合法 IPv4。
-    /// 现在每段必须是非空 ASCII 数字且值在 0...255。
+    /// 严格四段十进制。不能只靠 `Int(p)` 判定：`Int("+1")` 也能通过，但不是合法 IPv4。
     static func isIPv4(_ s: String) -> Bool {
         let parts = s.split(separator: ".", omittingEmptySubsequences: false)
         guard parts.count == 4 else { return false }

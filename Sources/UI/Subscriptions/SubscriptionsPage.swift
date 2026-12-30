@@ -5,9 +5,8 @@ import CoreImage.CIFilterBuiltins
 
 // MARK: - Subscriptions (proxy providers)
 
-/// 打开弹窗那一刻的快照。用 `.sheet(item:)` 承载初值：SwiftUI 只在视图身份
-/// 首次出现时采用 `@State` 初值，复用同一身份会让「编辑」沿用上一次的勾选
-/// （规则页 2026-10-20 的同款根因）。
+/// 打开弹窗那一刻的快照。必须用 `.sheet(item:)` 承载：SwiftUI 只在视图身份首次出现时
+/// 采用 `@State` 初值，复用同一身份会让「编辑」沿用上一次的内容。
 struct SubscriptionDraft: Identifiable {
     enum Mode { case add, editFull, editGroups, bindSource }
     let id = UUID()
@@ -21,22 +20,19 @@ struct SubscriptionDraft: Identifiable {
 struct SubscriptionsPage: View {
     @EnvironmentObject var M: AppModel
     @State private var providers: [ProviderEntry] = []
-    /// 磁盘 config.yaml 里的订阅清单，读取不需要内核。内核未连接 / 配置未应用时
-    /// 订阅依然要能添加、编辑、删除——旧实现整页被「内核未连接」空态挡住。
+    /// 磁盘 config.yaml 里的订阅清单。内核未连接时订阅依然要能添加、编辑、删除。
     @State private var localProviders: [(name: String, url: String)] = []
     @State private var busy: Set<String> = []
-    /// UI-6：loading ≠ empty——首次 reload 完成前不画「无订阅」空态。
+    /// 首次 reload 完成前不画「无订阅」空态。
     @State private var loaded = false
-    /// P3：「全部刷新节点」重入守卫，防两条更新链并行互相覆盖 reload。
+    /// 「全部刷新节点」重入守卫，防两条更新链并行互相覆盖 reload。
     @State private var updatingAll = false
     @State private var draft: SubscriptionDraft?
     @State private var confirmDelete: String? = nil
-    /// provider 名 → 显式引用它的策略组名（`use:`）。随 reload 一起刷新。
     @State private var memberships: [String: [String]] = [:]
-    /// 配置里的策略组清单（含 include-all 标记），弹窗与卡片共用。
     @State private var groups: [ProviderGroupBinding.Group] = []
-    /// 已被 App 转成本地文件的 provider（`type: file`）。这些的节点由 App 维护，
-    /// 编辑 URL 没有意义，也不该再走 http 模板重写。
+    /// 已被 App 转成本地文件的 provider（`type: file`）。节点由 App 维护，不该再走 http
+    /// 模板重写。
     @State private var localFileProviders: Set<String> = []
     @State private var managedFileProviders: Set<String> = []
     @State private var draftProfileID = ""
@@ -73,8 +69,8 @@ struct SubscriptionsPage: View {
                     DSChoice("每 6 小时", 360)
                 ])
                 .frame(width: 150)
-                // P2-2（方案 B）：本页刷的是**内核里的 proxy-provider 缓存**，不重写
-                // 磁盘配置文件（那是配置页的事）。文案必须让两者分得开。
+                // 本页刷的是**内核里的 proxy-provider 缓存**，不重写磁盘配置文件；
+                // 文案必须与配置页的刷新区分开。
                 Button { Task { await updateAll() } } label: { Label("全部刷新节点", systemImage: "arrow.clockwise") }
                     .dsButton()
                     .disabled(updatingAll || M.engine.isBusy || localProviders.isEmpty)
@@ -132,7 +128,6 @@ struct SubscriptionsPage: View {
             lastAutoRefresh = now
             Task { await updateAll() }
         }
-        // UI-6：内核恢复后自动重取，不需要切走再切回。
         .onChange(of: M.reachable) { _, _ in Task { await reload() } }
         .onChange(of: M.configContentEpoch) { _, _ in Task { await reload() } }
         .onChange(of: M.store.activeID) { _, _ in
@@ -172,8 +167,7 @@ struct SubscriptionsPage: View {
                 HStack(spacing: DS.Spacing.s) {
                     Image(systemName: "icloud.fill").foregroundColor(DS.Palette.accent)
                     Text(p.name).font(.dsBodySemibold)
-                    // 失败订阅的节点数是 0，但那是「没拉到」而不是「拉到了空订阅」：
-                    // 有失败原因时显示「未加载」，避免把失败读成订阅真的没有节点。
+                    // 失败订阅的节点数是 0，但那是「没拉到」而不是「拉到了空订阅」。
                     Text(nodeCountLabel(p)).font(.dsBody).foregroundColor(DS.Palette.badgeText)
                         .padding(.horizontal, DS.Spacing.xs)
                         .padding(.vertical, 1)
@@ -232,9 +226,6 @@ struct SubscriptionsPage: View {
                             .disabled(M.engine.isBusy)
                     }
                 }
-                // 协议分布：一眼看出这份订阅是什么货色（VLESS 61 · HYSTERIA2 25 · SS 2）。
-                // `proxies` 为 nil（provider 还没下载完）或为空时不显示——显示「0」会
-                // 被读成订阅坏了，而事实是还没拉取。
                 if let proxies = p.proxies, !proxies.isEmpty {
                     let summary = ProviderProtocols.summarize(proxies.map { $0.type })
                     if !summary.isEmpty {
@@ -256,9 +247,7 @@ struct SubscriptionsPage: View {
                     Text("该文件未绑定当前配置的远程源；点击链接图标绑定后可下载刷新。")
                         .font(.dsCaption).foregroundStyle(.secondary)
                 }
-                // 刷新失败的原因：内核只在 PUT 的 503 正文里给一次，刷新结束就没了，
-                // 所以留在这里直到下次刷新。它是用户区分「链接过期」和「机场返回
-                // 登录页」的唯一依据。
+                // 内核只在 PUT 的 503 正文里给一次失败原因，所以保留到下次刷新。
                 if let issue = M.providerIssues[p.name] {
                     Label(issue, systemImage: "exclamationmark.triangle.fill")
                         .font(.dsCaption)
@@ -300,7 +289,6 @@ struct SubscriptionsPage: View {
         return "\(p.proxies?.count ?? 0) 节点"
     }
 
-    /// 归属行：显式 `use:` 的组名 chips + 「编辑分组」；一个组都没有时给出可操作提示。
     @ViewBuilder
     private func groupRow(_ p: ProviderEntry) -> some View {
         let refs = memberships[p.name] ?? []
@@ -322,7 +310,6 @@ struct SubscriptionsPage: View {
             HStack(spacing: DS.Spacing.s) {
                 Text("策略组").font(.dsCaption).foregroundColor(.secondary)
                 if refs.isEmpty {
-                    // 仅靠 include-all-providers 生效：说清来源，不误报成用户勾选。
                     Text("已由 " + includeAll.joined(separator: "、") + " 自动包含")
                         .font(.dsCaption)
                         .foregroundColor(.secondary)
@@ -352,7 +339,6 @@ struct SubscriptionsPage: View {
 
     private func openAdd() {
         draftProfileID = M.store.activeID
-        // 「默认全选」：勾上全部可加入的组；include-all-providers 组置灰展示。
         draft = SubscriptionDraft(mode: .add, name: "", url: "",
                                   selected: Set(groups.filter { !$0.includesAllProviders }.map(\.name)),
                                   originalName: nil)
@@ -401,7 +387,7 @@ struct SubscriptionsPage: View {
             if let old = originalName, let i = list.firstIndex(where: { $0.name == old }) {
                 list[i] = (name: name, url: url)
             } else if let i = list.firstIndex(where: { $0.name == name }) {
-                list[i] = (name: name, url: url)   // upsert by name
+                list[i] = (name: name, url: url)
             } else {
                 list.append((name: name, url: url))
             }
@@ -437,7 +423,6 @@ struct SubscriptionsPage: View {
         var list = M.engine.proxyProviders()
         list.removeAll { $0.name == name }
         guard await M.saveProxyProviders(list) else { return }
-        // 源地址和节点文件由保存事务按 profileID 清理，UI 不再拥有第二个写点。
         await reload()
     }
 
@@ -460,10 +445,8 @@ struct SubscriptionsPage: View {
         let fetched = try? await M.api.fetchProviders()
         guard generation == reloadGeneration, profileID == M.store.activeID else { return }
         guard let p = fetched else { providers = []; return }
-        // HTTP 与 File 都要留在运行时清单里：转成本地 provider 的订阅（type: file）
-        // 节点由 App 维护，但节点数 / 协议分布只存在于 `/providers` 的返回里。
-        // 只留 HTTP 会让这类订阅回落到 displayed 的兜底条目，卡片显示「0 节点」
-        // ——看上去就像整条订阅挂了（2026-11-17 现场）。
+        // HTTP 与 File 都要保留：转成本地 provider 的订阅（type: file）的节点数和协议
+        // 分布只存在于 `/providers` 的返回里，只留 HTTP 会让它们显示「0 节点」。
         providers = p.providers.values
             .filter { $0.vehicleType == "HTTP" || $0.vehicleType == "File" }
             .sorted { $0.name < $1.name }
@@ -503,8 +486,7 @@ struct SubscriptionsPage: View {
         let others = Set(displayed.filter { $0.name != p.name }.flatMap { ($0.proxies ?? []).map(\.name) })
         return own.intersection(others).count
     }
-    // 到期日只渲染为墙上日期；formatter 构建一次（LogsPage.logDF 同款写法），
-    // 不随每行每次 body 求值重建（DateFormatter 初始化是重对象操作）。
+    // 缓存一份：DateFormatter 初始化开销大，不能随每行每次 body 求值重建。
     private static let dateDF: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd"
@@ -634,7 +616,6 @@ private struct SubscriptionSheet: View {
                     .keyboardShortcut(.defaultAction)
             }
 
-            // 固定占位：出现/消失不改变弹窗高度（design.md §6.4）。
             Text(error ?? " ")
                 .font(.dsBody)
                 .foregroundColor(DS.Palette.errorText)
@@ -726,7 +707,6 @@ private struct SubscriptionSheet: View {
                 .background(DS.Shape.control().fill(DS.Palette.insetBg))
                 .overlay(DS.Shape.control().stroke(DS.Palette.border, lineWidth: 1))
                 if includeAllGroups.isEmpty {
-                    // 固定占位：提示出现/消失不改变弹窗高度。
                     Text(chosenCount == 0
                          ? "至少选择一个策略组；不选的话订阅节点不会出现在「代理节点」页。"
                          : " ")

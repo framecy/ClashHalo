@@ -4,8 +4,7 @@ import Darwin
 // MARK: - Data provider
 //
 // The tool layer never touches AppModel directly. The app supplies an
-// implementation (`MCPAppFacade`) that snapshots state on the MainActor;
-// tests supply a fake. Everything here stays Sendable and MainActor-free.
+// implementation (`MCPAppFacade`) that snapshots state on the MainActor.
 
 public protocol MCPDataProvider: AnyObject, Sendable {
     func status() async -> JSONValue
@@ -25,7 +24,7 @@ public protocol MCPDataProvider: AnyObject, Sendable {
     func testLatency(name: String) async -> JSONValue
     func agentGuide() async -> String
 
-    // P1 write operations. Each returns a payload object:
+    // Each write returns a payload object:
     // { state: "applied"|"noop"|"failed", verified, result, error?, undo? }.
     func selectProxy(group: String, name: String) async -> JSONValue
     func switchProfile(id: String) async -> JSONValue
@@ -36,7 +35,6 @@ public protocol MCPDataProvider: AnyObject, Sendable {
     func applyRuleChange(action: String, rule: String) async -> JSONValue
     func performUndo(_ descriptor: JSONValue) async -> JSONValue
 
-    // P2 privileged operations (scope: privileged).
     func setTun(enabled: Bool) async -> JSONValue
     func setGateway(enabled: Bool) async -> JSONValue
     func restartKernel() async -> JSONValue
@@ -71,8 +69,7 @@ public enum MCPRuleSimulator {
     }
 
     /// Types this simulator cannot evaluate without the kernel's geodata /
-    /// rule-providers. They are reported in `skipped_types` rather than
-    /// silently treated as non-matches.
+    /// rule-providers. Reported in `skipped_types`, never treated as non-matches.
     private static let unsupportedTypes: Set<String> = [
         "GEOIP", "SRC-GEOIP", "GEOSITE", "RULE-SET", "IP-ASN", "SRC-IP-CIDR",
         "SRC-PORT", "IN-PORT", "DSCP", "NETWORK", "SUB-RULE", "AND", "OR", "NOT",
@@ -158,8 +155,7 @@ public enum MCPRuleSimulator {
         return pi == p.count
     }
 
-    /// Returns nil when the CIDR / address cannot be parsed (not an IPv4/IPv6
-    /// pair of the expected family).
+    /// Returns nil when the CIDR / address cannot be parsed as the expected family.
     static func cidrContains(_ cidr: String, _ ip: String, expectV6: Bool) -> Bool? {
         let parts = cidr.split(separator: "/", maxSplits: 1).map(String.init)
         guard parts.count == 2, let prefix = Int(parts[1]) else { return nil }
@@ -423,7 +419,6 @@ public final class MCPToolCatalog: @unchecked Sendable {
                 return .ok(value)
             },
 
-            // ── P1 write tools (scope: operate) ────────────────────────────
             make("select_proxy", "切换节点",
                  "在策略组中选择一个节点。写入类工具，返回带 operation_id 的回执；可撤销（恢复原选中项）。",
                  scope: .operate, annotations: write,
@@ -521,7 +516,6 @@ public final class MCPToolCatalog: @unchecked Sendable {
                 .error("handled by server core")
             },
 
-            // ── P2 privileged tools (scope: privileged) ────────────────────
             make("set_tun", "开关 TUN",
                  "开启或关闭 TUN 模式（复用客户端的 TUN 状态机与重复开启闸门）。特权操作；可撤销；返回 TUN 接口与数据面探测等验收证据。",
                  scope: .privileged, annotations: privWrite,
@@ -572,7 +566,6 @@ public final class MCPToolCatalog: @unchecked Sendable {
                 .ok(await p.runSelfHeal())
             },
 
-            // ── P1 operation/approval inspection (read-only) ───────────────
             make("get_operation", "查询操作回执",
                  "按 operation_id 查询写操作回执：状态、验收证据、结果、是否可撤销、是否已撤销。",
                  scope: .observe, annotations: readOnly,

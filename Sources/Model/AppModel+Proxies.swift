@@ -1,14 +1,9 @@
 import Foundation
 
 // MARK: - AppModel · Proxies
-// Proxy groups, nodes, selection and latency testing.
 
 extension AppModel {
-    /// Parse the order of proxy-groups from the active profile's YAML text.
-    ///
-    /// 口径统一到 `ProviderUsage.groupNames(in:)`（同一套行扫描）：这里原先自带一份
-    /// 正则，规则表单的存在性校验又需要同一份「组名从哪来」的理解，两份实现迟早会漂。
-    /// 顺带的差异是现在会剥掉行尾注释——旧正则会把 `# 备注` 一起当成组名的一部分。
+    /// 组名只能由 `ProviderUsage.groupNames(in:)` 解析，规则表单的存在性校验依赖同一份口径。
     private func parseProxyGroupsOrder(from yaml: String) -> [String] {
         ProviderUsage.groupNames(in: yaml)
     }
@@ -34,7 +29,7 @@ extension AppModel {
 
         var gs: [ProxyGroup] = []
         var ns: [String: Node] = [:]
-        var n2p: [String: String] = [:]  // nodeName -> providerName
+        var n2p: [String: String] = [:]
 
         for (name, e) in p.proxies {
             if let all = e.all {
@@ -45,14 +40,11 @@ extension AppModel {
             }
         }
 
-        // Also merge proxy-provider nodes (these are NOT in /proxies but in /providers/proxies)
         if let providers = try? await api.fetchProviders() {
             for (provName, prov) in providers.providers {
-                // Skip built-in "default" and rule providers
                 guard prov.vehicleType != "Compatible", let proxies = prov.proxies else { continue }
                 for e in proxies {
                     let name = e.name
-                    // Skip if already registered as a proxy group or built-in
                     if gs.contains(where: { $0.id == name }) { continue }
                     if ["DIRECT", "REJECT", "REJECT-DROP", "PASS"].contains(name) { continue }
                     let delay = e.history?.last?.delay ?? 0
@@ -62,31 +54,26 @@ extension AppModel {
             }
         }
 
-        // Preserve only the historical "last known" value for nodes the kernel
-        // currently reports as 0. The current state becomes untested: a stale
-        // green delay must not survive a refresh after the node went down.
+        // Keep only the historical "last known" value for nodes the kernel now reports as 0:
+        // a stale green delay must not survive a refresh after the node went down.
         for (k, v) in nodes where ns[k]?.delay == 0 {
             ns[k]?.delayState.lastKnownDelay = v.delayState.lastKnownDelay
             ns[k]?.delayState.lastTestedAt = v.delayState.lastTestedAt
         }
 
-        // TS-3：重建后对 peer-only Tailscale 节点重新分类（与 test() 同一判据）。
-        // 无 exit node 时它们没有公网出口，URL 测试必红；旧实现每次 refresh 都把
-        // -2 哨兵抹回 0，界面重新显示「未测试」，下一轮测试又把它们打红。
-        let exitNode = ""   // v1.6.0: 内置 Tailnet 已移除，App 侧不再有出口节点配置
+        // 重建后必须对 peer-only Tailscale 节点重新分类（与 test() 同一判据），否则每次
+        // refresh 都会把哨兵抹回 0。无 exit node 时它们没有公网出口，URL 测试必红。
+        let exitNode = ""  // 内置 Tailnet 已移除，App 侧没有出口节点配置
         for (name, node) in ns
         where !TailscaleLatency.usesPublicURLTest(nodeType: node.type, exitNode: exitNode) {
             ns[name]?.delay = TailscaleLatency.peerOnlySentinel
         }
 
-        // Store provider mapping for use by the test engine
         nodeToProvider = n2p
 
-        // Retrieve order from current active profile configuration file
         let yaml = store.content(store.activeID)
         let order = parseProxyGroupsOrder(from: yaml)
 
-        // Update only if changed to avoid unnecessary SwiftUI re-evaluations (RSS optimization)
         let sortedGroups = gs.sorted { a, b in
             let idxA = order.firstIndex(of: a.name) ?? 999
             let idxB = order.firstIndex(of: b.name) ?? 999
@@ -102,21 +89,12 @@ extension AppModel {
         if ns != nodes { nodes = ns }
     }
 
-    /// 规则的「目标」在配置里真实可用的名字集合：策略组 + 节点 + 内置策略 + config.yaml 里的组。
+    /// 规则目标可用的名字集合：策略组 + 节点 + 内置策略 + config.yaml 里的组。
     ///
-    /// 用途：规则表单保存前的存在性校验（`ValidationService.validate(node:knownTargets:)`）。
-    /// 注意目标既可以是策略组名，也可以是节点名（mihomo 允许规则直接指向节点），所以
-    /// `nodes` 必须一并算进去，否则会误伤这类规则。
-    ///
-    /// **为什么要读 config.yaml**：内核 `/proxies` 只反映**运行中**的配置。手改配置新增了
-    /// 策略组、还没 reload 时，新组不在 `/proxies` 里——只信内核的话，编辑那条刚手写的
-    /// 规则会被误判成「目标已失效」。规则最终写进的就是这份 config.yaml，它的组名也算数。
-    ///
-    /// **代价与调用约定**：会读一次盘（当前 ~34 KB）。只在**打开规则弹窗那一刻**调用并
-    /// 把结果存成快照，不要放进 `body` / sheet 闭包里反复求值。
-    ///
-    /// 拿不到任何一组名字（内核没起来 + 配置文件读不到）时返回空集合，调用方据此跳过校验
-    /// ——绝不能把「没有数据」当成「所有目标都不存在」。
+    /// 必须包含节点名（mihomo 允许规则直接指向节点），也必须读 config.yaml：
+    /// 内核 `/proxies` 只反映运行中的配置，手改新增但还没 reload 的组不在其中。
+    /// 会读一次盘，只在打开规则弹窗那一刻调用并存成快照，不要放进 `body` / sheet 闭包。
+    /// 返回空集合表示没有数据，调用方必须跳过校验，不能当成「所有目标都不存在」。
     var ruleTargetNames: Set<String> {
         var names = Set(groups.map { $0.name })
         names.formUnion(nodes.keys)
@@ -130,14 +108,11 @@ extension AppModel {
     }
 
     func select(group: String, name: String) {
-        // optimistic
         let previous = groups.first(where: { $0.id == group })?.now
         if let i = groups.firstIndex(where: { $0.id == group }) { groups[i].now = name }
         Task {
             do {
                 try await api.selectProxy(group: group, name: name)
-                // Optionally drop existing connections so live traffic re-dials through
-                // the freshly selected node instead of sticking to the old one.
                 if closeOnSwitch { try? await api.closeAllConnections() }
             } catch {
                 if let previous, let i = groups.firstIndex(where: { $0.id == group }) {
@@ -163,9 +138,7 @@ extension AppModel {
         test(names: [name])
     }
 
-    /// Optional smart selection: pick the lowest measured delay in every
-    /// selectable group. Never runs automatically; the user opts in from the
-    /// proxies toolbar after a delay test.
+    /// Never runs automatically; the user opts in from the proxies toolbar.
     func selectFastestInAllGroups() {
         var changed = 0
         for group in groups where group.selectable {
@@ -184,16 +157,13 @@ extension AppModel {
         guard !names.isEmpty else { return }
         testing.formUnion(names)
 
-        // Partition: direct proxies vs proxy-provider nodes
         var directNames: [String] = []
-        var providerNames: [String] = []   // unique provider names to healthcheck
-        var providerNodeNames: [String] = [] // which node names belong to providers
+        var providerNames: [String] = []
+        var providerNodeNames: [String] = []
 
-        // Peer-only tailscale outbounds have no public egress: a URL delay test
-        // fails without falling back to direct, painting the chip red forever.
-        // Mark them with the peer-only sentinel and keep them out of the public
-        // probe set. Exit-node tailscale still takes the regular URL test.
-        let exitNode = ""   // v1.6.0: 内置 Tailnet 已移除，App 侧不再有出口节点配置
+        // Peer-only tailscale outbounds have no public egress, so a URL delay test always
+        // fails. Mark them with the sentinel and keep them out of the public probe set.
+        let exitNode = ""  // 内置 Tailnet 已移除，App 侧没有出口节点配置
         var peerOnly: [String] = []
 
         for name in names {
@@ -218,9 +188,8 @@ extension AppModel {
             testing.remove(name)
         }
 
-        // Test direct proxies individually via /proxies/{name}/delay, bounded
-        // to 16 in flight — a 200-node subscription used to fire one Task per
-        // node, hammering the kernel with simultaneous delay probes.
+        // Bounded to 16 in flight so a large subscription does not hit the kernel
+        // with hundreds of simultaneous delay probes.
         Task { [weak self] in
             guard let self else { return }
             await withTaskGroup(of: Void.self) { group in
@@ -254,8 +223,6 @@ extension AppModel {
             }
         }
 
-        // Test provider nodes by triggering provider-level healthcheck,
-        // then reading updated delay from the provider's proxy history.
         for provName in providerNames {
             Task {
                 let startedAt = Date()
@@ -295,7 +262,6 @@ extension AppModel {
     }
 
     func currentProxyName() -> String {
-        // Follow GLOBAL or the primary selector chain to a leaf node
         let primary = groups.first(where: { $0.name == "默认代理" || $0.name == "GLOBAL" || $0.selectable })
         guard var cur = primary?.now else { return "—" }
         var guard0 = 0

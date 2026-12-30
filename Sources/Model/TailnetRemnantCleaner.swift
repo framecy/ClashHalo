@@ -1,20 +1,10 @@
 import Foundation
 
-/// v1.6.0 移除了内置 Tailnet（mihomo `type: tailscale` 出站 + overlay 注入）。
-/// 本清理器是升级路径上的一次性兜底：旧版本留在磁盘上的节点、规则、`ts://`
-/// DNS 策略、Keychain 凭据、UserDefaults 开关与 tsnet 状态目录必须清掉，否则
-/// mihomo 会继续为幽灵节点拨号、`ts://` 策略继续劫持 `ts.net`。
-///
-/// 设计约束（每一条都由回归套件或真机演练钉住）：
-/// - **引用完整性优先**：删掉节点后，指向它的 rules 与 `ts://` DNS 值必须同时
-///   删。实测 mihomo 对「规则引用不存在的节点」是 `level=fatal` 直接退出，
-///   不是跳过——残留就等于升级后内核起不来、用户只看到「一直连不上」。
-/// - **写完自证**：用 `mihomo -d <dir> -t` 校验；错误提到本次被删节点才回滚，
-///   与本次无关的坏配置放行（否则永远清不掉）。
-/// - **幂等**：可反复运行；只有零告警且零凭据残留才写完成标记（仅作观测，
-///   不作为跳过条件——降级回 1.5.x 再升级上来仍需清理）。
-/// - 纯同步、不碰 MainActor；磁盘写入由调用方注入（生产走
-///   `EngineControl.writeConfigFile`，保住审计日志与 0600）。
+/// 清理旧版本内置 Tailnet 的残留。磁盘写入由调用方注入，以保住审计日志与 0600。
+/// - 删掉节点后，指向它的 rules 与 `ts://` DNS 值必须同时删：mihomo 遇到规则引用不存在的
+///   节点会 `level=fatal` 直接退出。
+/// - 用 `mihomo -t` 校验，错误提到本次被删节点才回滚；无关的坏配置放行，否则永远清不掉。
+/// - 必须可反复运行：完成标记不作为跳过条件，因为降级再升级后仍需清理。
 enum TailnetRemnantCleaner {
 
     static let fenceBegin = "# >>> clashhalo:tailscale >>>"
@@ -87,8 +77,7 @@ enum TailnetRemnantCleaner {
             out.append(line)
         }
         // 摘掉 ts:// 后若某个 policy 条目的值全没了，必须连条目键一起删：
-        // mihomo 对 `"+.ts.net":`（null 值）是 panic（nil pointer），不是校验失败，
-        // 会直接把内核打死——正是本清理器要防的「升级后连不上」。
+        // mihomo 对 `"+.ts.net":`（null 值）会 panic，内核直接退出。
         let pruned = pruneDanglingPolicyEntries(out)
         dropped += pruned.removed
         return Scrub(yaml: pruned.lines.joined(separator: "\n"), nodes: removed.sorted(), lines: dropped)
@@ -162,8 +151,7 @@ enum TailnetRemnantCleaner {
             let s = scrub(original, names: names)
             if s.changed, s.yaml != original {
                 if writeConfig(s.yaml) {
-                    // 报告先记被摘节点：校验降级（内核不可用）时它仍然是用户
-                    // 需要知道的事实；只有回滚才清空——盘上的节点又回来了。
+                    // 校验降级（内核不可用）时用户仍需要知道被摘的节点；只有回滚才清空。
                     report.removedNodes = s.nodes
                     switch validate(root: root, kernel: kernelPath,
                                     removed: names.union(s.nodes)) {
@@ -228,8 +216,7 @@ enum TailnetRemnantCleaner {
         p.waitUntilExit()
         if p.terminationStatus == 0 { return .ok }
         let out = String(data: data, encoding: .utf8) ?? ""
-        // panic（例如 nameserver-policy 出现 null 值）不是「与本次无关的坏配置」，
-        // 它会把内核直接打死；必须算失败并回滚。
+        // panic 会让内核直接退出，不能当作「与本次无关的坏配置」放行；必须回滚。
         if out.contains("panic:") { return .failed("配置校验 panic（内核崩溃）") }
         let err = out.split(separator: "\n")
             .last { $0.contains("level=error") || $0.contains("level=fatal") }
@@ -305,11 +292,9 @@ enum TailnetRemnantCleaner {
             var rest = line[r.upperBound...].drop { $0 == " " || $0 == "\t" }
             var v: String
             if rest.first == "\"" {
-                // flow-map / 带引号：取到下一个引号为止
                 let inner = rest.dropFirst()
                 v = String(inner.prefix { $0 != "\"" })
             } else {
-                // 无引号：取到 , 或 } 或行尾，再 rtrim
                 let end = rest.firstIndex { $0 == "," || $0 == "}" } ?? rest.endIndex
                 v = rest[..<end].trimmingCharacters(in: .whitespaces)
             }

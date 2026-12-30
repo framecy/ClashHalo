@@ -1,12 +1,8 @@
 import Foundation
 import CoreFoundation
 
-/// 下载订阅时的失败原因。
-///
-/// 旧实现把所有失败折叠成 `nil`（`ConfigStore.download` 返回 `String?`），界面只能
-/// 说「下载失败或内容不是 YAML」——用户拿不到任何可行动的信息：是没网、被墙、
-/// 链接过期，还是服务器返回了登录页。这里把原因拆开，文案由
-/// `ImportDiagnostics.fetchFailure` 再补上「下一步该做什么」。
+/// 下载订阅时的失败原因。逐项拆开，用户才能区分没网、被墙、链接过期与返回登录页；
+/// 下一步建议由 `ImportDiagnostics.fetchFailure` 补上。
 public enum SubscriptionFetchFailure: Error, Equatable {
     public enum Transport: String, Equatable {
         case offline
@@ -58,7 +54,6 @@ public enum SubscriptionFetchFailure: Error, Equatable {
     }
 }
 
-/// 本次订阅实际经由哪条网络路径下载（用于日志与界面说明）。
 public enum SubscriptionFetchRoute: String, Equatable {
     case direct
     case systemProxy
@@ -73,7 +68,6 @@ public enum SubscriptionFetchRoute: String, Equatable {
     }
 }
 
-/// 一次成功下载的原始结果。
 public struct RawPayload: Equatable {
     public var text: String
     /// 0 表示本地文件。
@@ -81,7 +75,6 @@ public struct RawPayload: Equatable {
     public var contentType: String?
     public var byteCount: Int
     public var finalURL: String?
-    /// 实际使用的解码方式（UTF-8 / GB18030 / UTF-16LE …），用于向用户解释「乱码」问题。
     public var encoding: String
     public var route: SubscriptionFetchRoute
 
@@ -102,27 +95,21 @@ public struct RawPayload: Equatable {
     }
 }
 
-/// 订阅 / 配置的**唯一抓取入口**。
+/// 订阅 / 配置的唯一抓取入口。
 ///
-/// 三条硬约束：
-///  1. **直连**。旧的导入预览走 `URLSession.shared`，会继承 App 自己刚设的系统
-///     代理；常见现场是「代理没起来 / TUN 半死」时预览必失败，而用户以为订阅坏了。
-///     与 `KernelManager` 下载内核同一处理：`connectionProxyDictionary = [:]`。
-///  2. **带 UA**。机场普遍按 `clash.meta` 下发配置，不认识的 UA 会给 HTML 或空。
-///  3. **编码梯子**。旧代码 `String(data:, encoding: .utf8)` 一旦失败就整页报错，
-///     而国内不少面板回 GBK / Unicode 文件。
-///
-/// 网络部分不做单元测试（依赖真实服务器），可测的只有 `decode(_:)`。
+/// 1. 默认直连，不继承系统代理：代理没起来或 TUN 半死时，经代理下载必失败。
+/// 2. 必须带 UA：机场按 `clash.meta` 下发配置，不认识的 UA 会给 HTML 或空。
+/// 3. 不能只认 UTF-8：不少面板返回 GBK / Unicode 文件。
 public enum SubscriptionFetch {
-    /// 机场按 UA 判断下发格式；带 `clash.meta` 前缀与 `mihomo` 标识可兼容「clash.meta 前缀」
-    /// 与「clash / mihomo 子串」两类后端分流规则，同时不再冒充某个不存在的具体面板客户端。
+    /// 机场按 UA 判断下发格式；这个值同时兼容「clash.meta 前缀」与
+    /// 「clash / mihomo 子串」两类后端分流规则。
     public static let userAgent = "clash.meta/v1.19.34 mihomo"
-    /// 订阅体积上限：正常机场订阅 < 1 MB；超过这个量级要么是配置带图，要么被打成了压缩包。
+    /// 正常机场订阅 < 1 MB；超过这个量级要么是配置带图，要么被打成了压缩包。
     public static let maxBytes = 4 * 1024 * 1024
 
     private static func makeConfiguration() -> URLSessionConfiguration {
         let configuration = URLSessionConfiguration.ephemeral
-        // 直连：不继承系统代理（理由见类型注释 1）
+        // 直连：不继承系统代理
         configuration.connectionProxyDictionary = [:]
         configuration.timeoutIntervalForRequest = 30
         configuration.timeoutIntervalForResource = 60
@@ -131,10 +118,9 @@ public enum SubscriptionFetch {
         return configuration
     }
 
-    /// Streams the body through URLSessionDataDelegate. `data(for:)` reads the
-    /// whole response before the size check, so a 100 MB response could exhaust
-    /// memory before `.tooLarge` was ever returned. This loader checks both
-    /// Content-Length and every incoming chunk, cancelling immediately.
+    /// `data(for:)` reads the whole response before any size check, so a huge response
+    /// could exhaust memory. This loader checks Content-Length and every incoming chunk,
+    /// and cancels immediately.
     private final class StreamingLoader: NSObject, URLSessionDataDelegate {
         typealias Completion = (Result<(Data, HTTPURLResponse), SubscriptionFetchFailure>) -> Void
 
@@ -235,12 +221,9 @@ public enum SubscriptionFetch {
         await fetchInternal(urlString, configuration: configuration, maxBytes: maxBytes, route: .direct)
     }
 
-    /// 生产订阅入口：**直连优先，直连遇到网络层失败 / 403 拦截时自动回退经系统代理重试一次**。
+    /// 生产订阅入口：直连优先，遇到网络层失败或 403 时经系统代理重试一次。
     ///
-    /// 为什么不是「永远直连」：机场订阅域名常在墙外或有 CDN 地域/风控拦截，Clash Verge
-    /// 能导入正是因为它会走当前已开启的系统代理。当本机本来就有可用代理（比如用户
-    /// 同时在用其它代理客户端，或 ClashHalo 自身代理在线）时，直连失败应自动回退。
-    /// 回退会话设置 15s 超时上限，避免挂死界面。
+    /// 机场订阅域名常在墙外或有 CDN 地域/风控拦截，本机有可用代理时回退才能导入。
     public static func fetchWithProxyFallback(
         _ urlString: String,
         maxBytes: Int = maxBytes,
@@ -266,8 +249,8 @@ public enum SubscriptionFetch {
                 return .success(payload)
             case .failure(let f2):
                 onRetryLog?("系统代理重试也失败（\(f2.message)），保留首次直连原因")
-                // 返回第二次的失败原因（例如代理活着但订阅 401），更贴近服务器真实回应；
-                // 若第二次只是传输层失败而第一次是 HTTP 明确状态码，则保留第一次更有信息量的结论。
+                // 第二次的失败原因（例如代理活着但订阅 401）更贴近服务器真实回应；
+                // 但第二次只是传输层失败而第一次有明确 HTTP 状态码时，保留第一次的结论。
                 if case .transport = f2, case .http = f1 {
                     return .failure(f1)
                 }
@@ -277,7 +260,6 @@ public enum SubscriptionFetch {
         return first
     }
 
-    /// 哪些直连失败值得经系统代理重试：传输层不可达 / DNS / 超时 / 拒连，或 WAF 常见 403。
     static func shouldRetryViaSystemProxy(_ failure: SubscriptionFetchFailure) -> Bool {
         switch failure {
         case .transport:
@@ -291,7 +273,7 @@ public enum SubscriptionFetch {
 
     private static func makeSystemProxyConfiguration() -> URLSessionConfiguration {
         let configuration = URLSessionConfiguration.default
-        // 不写 connectionProxyDictionary（nil = 跟随系统代理 / PAC），请求超时收紧到 20s
+        // nil = 跟随系统代理 / PAC
         configuration.connectionProxyDictionary = nil
         configuration.timeoutIntervalForRequest = 20
         configuration.timeoutIntervalForResource = 30
@@ -351,7 +333,7 @@ public enum SubscriptionFetch {
         ))
     }
 
-    /// 本地文件走同一套解码梯子（旧实现 `String(contentsOf:encoding:.utf8)` 只认 UTF-8）。
+    /// 本地文件走同一套解码梯子，不能只认 UTF-8。
     public static func readLocal(_ url: URL) -> Result<RawPayload, SubscriptionFetchFailure> {
         guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else {
             return .failure(.unreadable)
@@ -371,7 +353,6 @@ public enum SubscriptionFetch {
 
     // MARK: - 解码
 
-    /// UTF-8 → (BOM) UTF-16 → GB18030 → GBK。纯逻辑，可回归。
     public static func decode(_ data: Data) -> (text: String, encoding: String)? {
         guard !data.isEmpty else { return nil }
 

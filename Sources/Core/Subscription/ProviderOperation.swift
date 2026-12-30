@@ -31,7 +31,7 @@ enum ProviderOperationError: LocalizedError {
     }
 }
 
-/// 生产提交与测试共用的失败语义：成功必须包含应用确认；任何阶段失败均尝试回滚。
+/// 成功必须包含应用确认；任何阶段失败都尝试回滚。
 @MainActor
 enum ProviderCommit {
     static func run(write: () throws -> Void,

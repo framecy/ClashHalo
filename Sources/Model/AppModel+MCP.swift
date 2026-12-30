@@ -13,7 +13,6 @@ struct MCPRuntimeStatus: Equatable {
     var startedAt: Date?
 }
 
-/// Bridges the server core's approval callback onto the MainActor.
 final class MCPApprovalBridge: MCPApprovalSink, @unchecked Sendable {
     private let onRequest: @Sendable (MCPApprovalView) -> Void
 
@@ -163,7 +162,6 @@ final class MCPController: ObservableObject {
         do {
             try svc.start()
             service = svc
-            // Sync expiries from the server core to the UI queue.
             approvalExpiryTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     guard let self, let service = self.service else { return }
@@ -288,7 +286,7 @@ final class MCPController: ObservableObject {
             return
         }
         if value != port {
-            port = value // didSet restarts the service
+            port = value
         } else {
             lastError = nil
         }
@@ -336,11 +334,9 @@ private func mcpWritePayload(state: String,
 }
 
 extension AppModel {
-    /// P1 write tools. All of these run on the MainActor and reuse the same
-    /// low-level paths as the UI (api.patchConfig / selectProxy / selectForApply /
-    /// toggleSystemProxy / applyRuleEditorSaveAsync). Each returns a payload
-    /// `{ state, verified, result, error?, undo? }` that MCPServerCore turns
-    /// into a receipt and an undoable operation record.
+    /// Write tools. All of these run on the MainActor and reuse the same low-level paths
+    /// as the UI. Each returns `{ state, verified, result, error?, undo? }`, which
+    /// MCPServerCore turns into a receipt and an undoable operation record.
 
     func mcpSelectProxy(group: String, name: String) async -> JSONValue {
         guard let groupState = groups.first(where: { $0.name == group }) else {
@@ -700,9 +696,8 @@ extension AppModel {
     func mcpSetTUN(enabled: Bool) async -> JSONValue {
         NetScanner.invalidateTunCache()
         let preObs = await mcpTunObservation()
-        // Don't trust the in-memory flag alone for a duplicate-on no-op: if
-        // tunOn is true but the utun interface is gone (or root identity was
-        // lost), fall through and rebuild via applyTUNState.
+        // Don't trust `tunOn` alone: if the utun interface is gone or root identity was
+        // lost, fall through and rebuild via applyTUNState.
         let actuallyOn = tunOn && preObs.interface != nil && engine.runningAsRoot
         let previous = actuallyOn
         if actuallyOn == enabled {
@@ -719,8 +714,8 @@ extension AppModel {
             return mcpWritePayload(state: "failed", error: "内核操作进行中，请稍后重试")
         }
         let applied = await awaitEngineIdle(enabled ? "MCP 开启 TUN" : "MCP 关闭 TUN", timeout: 120) { () -> Bool in
-            // A rebuild request (state said ON but interface was missing) must not be
-            // swallowed by TUNEnableGate's 60s duplicate-enable suppression.
+            // A rebuild request must not be swallowed by TUNEnableGate's 60s
+            // duplicate-enable suppression.
             if enabled { self.lastTunEnableAcceptedAt = .distantPast }
             await self.applyTUNState(enabled, reason: "MCP set_tun")
             return self.tunOn == enabled
@@ -873,7 +868,7 @@ extension AppModel {
                 result: ["detected": .bool(false)])
         }
         await mcpHealDetachedTUN(reason: "MCP 自愈")
-        // healer restarted the kernel; clear duplicate-enable latch for callers.
+        // The healer restarted the kernel; clear the duplicate-enable latch.
         self.lastTunEnableAcceptedAt = .distantPast
         NetScanner.invalidateTunCache()
         let after = await NetScanner.upDetachedMihomoTun()
@@ -923,12 +918,10 @@ extension AppModel {
             return mcpWritePayload(state: "failed", error: "内核操作进行中，请稍后重试")
         }
         setDirectExclusions(accepted)
-        // Apply straight through the canonical merge point instead of waiting
-        // for reconcileCoexistenceIfChanged: reconcile is gated on
-        // tunStateSettleUntil (30s after bring-up) and engine.isBusy, so an MCP
-        // call right after opening TUN would save intent but never push the
-        // route-exclude-address table. Use routeExclusionBody + tunPatchBody +
-        // provenance commit + kernel readback here (same invariant as C8).
+        // Apply through the canonical merge point instead of waiting for
+        // reconcileCoexistenceIfChanged: that one is gated on tunStateSettleUntil
+        // (30s after bring-up) and engine.isBusy, so a call right after opening TUN
+        // would save the intent but never push the route-exclude-address table.
         var appliedPushed = false
         if tunOn && reachable {
             let peerPlan = await Coexistence.detect()
@@ -941,13 +934,12 @@ extension AppModel {
                 if ok {
                     Coexistence.commitProvenance(field: "route-exclude-address", injected: ex.record)
                     appliedPushed = true
-                    // Refresh configs so liveTunBlock and UI see the new list.
                     await refreshConfigs()
                     lastCoexistenceFingerprint = Self.exclusionFingerprint(Coexistence.plan(peerPlan),
                                                                           direct: directExcludeActive)
                 }
             } else if directExcludeActive.isEmpty {
-                // Nothing to merge; still make sure previously owned entries are withdrawn.
+                // Nothing to merge, but previously owned entries must still be withdrawn.
                 let existing = (liveTunBlock()["route-exclude-address"] as? [String]) ?? []
                 let kept = RouteExclusionMerge.withdraw(existing: existing)
                 if kept != existing {
@@ -989,8 +981,8 @@ extension AppModel {
         var actions: [String] = []
         var unresolved = false
 
-        // 1) Zombie TUN (respect settle windows and in-flight gateway transactions
-        // so transient utun ownership during reloads is never mislabeled zombie).
+        // Respect settle windows and in-flight gateway transactions, so transient utun
+        // ownership during reloads is never mislabeled as a zombie TUN.
         NetScanner.invalidateTunCache()
         let zombieBefore: String? = (gatewayApplyInFlight || Date() < tunStateSettleUntil || engine.isBusy)
             ? nil
@@ -1018,7 +1010,6 @@ extension AppModel {
             ]))
         }
 
-        // 2) TUN data plane (only when TUN is on)
         if tunOn && reachable {
             NetScanner.invalidateTunCache()
             if let iface = await NetScanner.mihomoTunInterface(maxAge: 0) {
@@ -1060,9 +1051,8 @@ extension AppModel {
                     ]))
                 }
             } else {
-                // TUN intent ON, interface missing (kernel lost utun while API
-                // is alive): rebuild through the canonical applyTUNState path,
-                // then verify interface + data-plane probe.
+                // The kernel lost its utun while the API is still alive: rebuild through
+                // the canonical applyTUNState path.
                 self.lastTunEnableAcceptedAt = .distantPast
                 self.tunStateSettleUntil = .distantPast
                 _ = await awaitEngineIdle("MCP 重建 TUN 接口", timeout: 60) {
@@ -1096,7 +1086,7 @@ extension AppModel {
             ]))
         }
 
-        // 3) Gateway declaration drift (only declaration drift may reload)
+        // Only declaration drift may reload the kernel.
         if gatewayModeOn && reachable {
             let disk = engine.readConfigFile() ?? [:]
             let allowLan = (disk["allow-lan"] as? Bool) ?? false

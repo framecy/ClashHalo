@@ -5,16 +5,13 @@ struct RuleFormView: View {
 
     let existingNode: RuleNode?
     let proxyGroups: [String]
-    /// 配置里真实可用的目标名（策略组 + 节点 + 内置策略 + config.yaml 里的组），
-    /// 来自 `AppModel.ruleTargetNames`（打开弹窗时取一次快照，它会读盘）。
-    /// 空集合 = 拿不到配置（内核未运行且配置文件读不到），此时跳过存在性校验。
+    /// 配置里真实可用的目标名，来自 `AppModel.ruleTargetNames`。它会读盘，只在打开弹窗时
+    /// 取一次快照。空集合 = 拿不到配置，此时跳过存在性校验。
     let knownTargets: Set<String>
-    /// 同一刻的节点名快照（内存态，无读盘）。CFG-17：目标下拉并入节点名与
-    /// 文件独有组，节点标「（节点）」后缀——只有 knownTargets 推不出类型。
+    /// 同一刻的节点名快照。只有 knownTargets 推不出目标是节点还是组。
     let nodeNames: Set<String>
     let contextConn: Conn?
-    /// UI-9：保存结果回调。true → 表单自己 dismiss；false（写入被拒 / reload
-    /// 回滚 / 抢不到锁）→ 弹窗保留、错误行提示，编辑内容不丢。
+    /// 保存结果回调。true → 表单自己 dismiss；false → 弹窗保留并提示，编辑内容不丢。
     let onSave: (RuleNode, @escaping (Bool) -> Void) -> Void
 
     @State private var type: MihomoRuleType = .domain
@@ -54,13 +51,6 @@ struct RuleFormView: View {
     }
 
     var body: some View {
-        // 布局按 Docs/design.md：
-        //   §5  间距 8pt 网格，表单行标签与控件之间 s(8)，组与组之间 l(16)
-        //   §6.4 表单行：标签在上、控件整行宽（与订阅/端口转发弹窗同一套；settings 页
-        //        才用「标签左 + fieldTrailing 右列」）
-        //   §6.5 控件高度 32：DSMenuPicker / DSSegmentedControl / inputStyle() 全同源，
-        //        按钮一律 dsButton(...)
-        //   §6.6 不用原生 Form —— 它会带入自己的行距与行内边距，令牌无法覆盖
         VStack(alignment: .leading, spacing: DS.Spacing.l) {
             Text(existingNode == nil ? "添加规则" : "编辑规则")
                 .font(.dsCardLabel)
@@ -96,8 +86,8 @@ struct RuleFormView: View {
                     fieldBlock("目标代理组") {
                         VStack(alignment: .leading, spacing: DS.Spacing.s) {
                             DSMenuPicker(selection: $proxyGroup, choices: targetChoices)
-                            // 目标已失效时的内联提示。选中项本身也会出现在下拉里（标「已失效」），
-                            // 否则 `DSMenuPicker` 找不到匹配项只会显示「—」，用户看不出原值是什么。
+                            // 失效目标也必须出现在下拉里，否则 `DSMenuPicker` 只会显示「—」，
+                            // 用户看不出原值是什么。
                             if let stale = staleTarget {
                                 Text("该目标在当前配置里已不存在，请重新选择")
                                     .font(.dsCaption)
@@ -123,7 +113,6 @@ struct RuleFormView: View {
                 }
             }
 
-            // 错误区固定占位：出现/消失不能让整张表跳动（§10.1 反馈要稳定）。
             Text(errorMessage ?? " ")
                 .font(.dsBody)
                 .foregroundColor(errorMessage == nil ? .clear : DS.Palette.errorText)
@@ -144,14 +133,10 @@ struct RuleFormView: View {
             }
         }
         .padding(DS.Spacing.xl)
-        // UI-15：固定 height 500 改 minHeight——大字号 / 多行错误提示时表单
-        // 可以长高，不再裁切底部按钮；行数少时仍保持 500 的稳定按钮位置。
         .frame(width: 480)
         .frame(minHeight: 500)
-        // 兜底：SwiftUI 的 `@State` 初值只在视图身份首次出现时生效，若调用方用
-        // `.sheet(isPresented:)` 复用身份，弹窗会沿用上一次的字段值（表现就是
-        // 「编辑时没带入原匹配内容」）。这里在每次出现时把状态对齐到传入节点，
-        // 只在值不同时写入，不会覆盖用户刚输入的内容。
+        // SwiftUI 的 `@State` 初值只在视图身份首次出现时生效；调用方若复用身份，弹窗会
+        // 沿用上一次的字段值，所以每次出现时对齐到传入节点。
         .onAppear(perform: syncFieldsFromExistingNode)
         .onChange(of: type) { _, newType in
             if let c = contextConn {
@@ -168,7 +153,7 @@ struct RuleFormView: View {
                 case .domainRegex:
                     newMatch = c.host != c.dstIP ? "^" + c.host.replacingOccurrences(of: ".", with: "\\.") + "$" : c.dstIP
                 case .ipCidr, .ipCidr6, .srcIpCidr:
-                    // CFG-5：v6 单 IP 写 /128——/32 在 v6 是 2^96 地址的巨段。
+                    // v6 单 IP 写 /128：/32 在 v6 是 2^96 个地址的巨段。
                     let ip = newType == .srcIpCidr ? c.srcIP : c.dstIP
                     newMatch = ip.contains(":") ? "\(ip)/128" : "\(ip)/32"
                 case .ipSuffix:
@@ -199,8 +184,6 @@ struct RuleFormView: View {
         .onChange(of: action) { _, _ in validateLive() }
     }
 
-    /// 表单行：标签在上、控件占满整行宽（§6.4）。
-    /// 标签用 `dsCaption` + `secondary`，与订阅/端口转发弹窗保持同一种层级。
     @ViewBuilder
     private func fieldBlock<Content: View>(_ label: String,
                                            @ViewBuilder content: () -> Content) -> some View {
@@ -213,8 +196,6 @@ struct RuleFormView: View {
         }
     }
 
-    /// 备注字段的说明文案：`no-resolve` 只对 IP 类规则有意义，写清楚免得用户
-    /// 给 DOMAIN 规则加一个无效参数。
     private var noteLabel: String {
         switch type {
         case .ipCidr, .ipCidr6, .ipSuffix, .geoip, .srcGeoip:
@@ -224,7 +205,6 @@ struct RuleFormView: View {
         }
     }
 
-    /// 按规则类型给一个真实可用的示例值——空占位框比任何说明都省事。
     private var matchPlaceholder: String {
         switch type {
         case .domain:            return "如 api.example.com"
@@ -268,7 +248,6 @@ struct RuleFormView: View {
         if parametersText != paramsText { parametersText = paramsText }
     }
 
-    /// 当前选中的目标是否已不在配置里（`nil` = 没失效，或拿不到配置而无从判断）。
     private var staleTarget: String? {
         guard action == .proxy,
               !knownTargets.isEmpty,
@@ -277,17 +256,13 @@ struct RuleFormView: View {
         return proxyGroup
     }
 
-    /// 下拉选项（CFG-17）：运行态策略组 + knownTargets 快照里的文件独有组 +
-    /// 节点名（标「（节点）」后缀区分）。此前只有运行态组：校验放行节点/文件组
-    /// 目标，选择器却显示「—」，一动就丢目标。目标失效时把原值列进来标「已失效」，
-    /// 让用户看见「原来指向的是谁」而不是一个空白的「—」。
+    /// 下拉选项：运行态策略组 + 只在 config.yaml 里的组 + 节点名（标「（节点）」）。
+    /// 必须覆盖校验放行的所有目标，否则选择器显示「—」，一动就丢目标。
     private var targetChoices: [DSChoice<String>] {
         var choices = proxyGroups.map { DSChoice($0, $0) }
         let builtins: Set<String> = ["DIRECT", "REJECT", "REJECT-DROP", "PASS"]
         let extras = knownTargets.subtracting(proxyGroups).subtracting(builtins)
-        // 文件独有组（config.yaml 里有、运行态没有）：原样列出。
         choices.append(contentsOf: extras.subtracting(nodeNames).sorted().map { DSChoice($0, $0) })
-        // 节点名：mihomo 允许规则直接指向节点，加后缀与策略组区分。
         choices.append(contentsOf: extras.intersection(nodeNames).sorted().map { DSChoice("\($0)（节点）", $0) })
         if let stale = staleTarget, !choices.contains(where: { $0.value == stale }) {
             choices.insert(DSChoice("\(stale)（已失效）", stale), at: 0)
@@ -296,7 +271,6 @@ struct RuleFormView: View {
     }
 
     private func validateLive() {
-        // live validation clears error if it's becoming valid
         let node = RuleNode(
             type: type,
             match: match,
@@ -326,8 +300,7 @@ struct RuleFormView: View {
 
         let res = ValidationService.shared.validate(node: node, knownTargets: knownTargets)
         if res.isValid {
-            // UI-9：校验通过只是第一关；磁盘写入 / 内核 reload 仍可能失败。
-            // 结果回来之前不 dismiss——失败时弹窗保留，编辑内容不丢。
+            // 校验通过后磁盘写入 / 内核 reload 仍可能失败，结果回来之前不能 dismiss。
             onSave(node) { ok in
                 if ok {
                     dismiss()

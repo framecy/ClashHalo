@@ -49,8 +49,8 @@ private func setNoSigPipe(_ fd: Int32) {
     setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
 }
 
-/// Blocks a background queue until an async core call returns. Safe because
-/// transports only call this from connection queues, never the main thread.
+/// Used to block a queue until an async core call returns. Safe only because
+/// transports call this from connection queues, never the main thread.
 private final class MCPResultBox<T>: @unchecked Sendable {
     var value: T?
 }
@@ -115,7 +115,6 @@ final class MCPFileAuditSink: MCPAuditSink, @unchecked Sendable {
         self.maxBytes = maxBytes
     }
 
-    /// 等待已提交的记录写完（测试用）。
     func flush() { queue.sync {} }
 
     func record(_ entry: MCPAuditEntry) {
@@ -229,9 +228,8 @@ final class MCPUDSServer: @unchecked Sendable {
                 close(cfd)
                 continue
             }
-            // Accepted sockets can inherit O_NONBLOCK from the listener on
-            // macOS; a non-blocking read returns EAGAIN before the next line
-            // arrives and would drop a live stdio session. Force blocking mode.
+            // Accepted sockets can inherit O_NONBLOCK from the listener on macOS; a
+            // non-blocking read returns EAGAIN and would drop a live stdio session.
             let cflags = fcntl(cfd, F_GETFL, 0)
             _ = fcntl(cfd, F_SETFL, cflags & ~O_NONBLOCK)
             setNoSigPipe(cfd)
@@ -352,9 +350,8 @@ final class MCPHTTPServer: @unchecked Sendable {
         listenFD = -1
     }
 
-    /// Checks session ownership for a Bearer-authenticated request.
-    /// Returns the canonical session ID to use, or nil if the supplied
-    /// `Mcp-Session-Id` is unknown or owned by a different token.
+    /// Returns the session ID to use, or nil if the supplied `Mcp-Session-Id` is
+    /// unknown or owned by a different token.
     private func resolveSession(headerSession: String?, tokenID: String, isInitialize: Bool) -> String? {
         sessionLock.lock()
         defer { sessionLock.unlock() }
@@ -416,7 +413,6 @@ final class MCPHTTPServer: @unchecked Sendable {
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
 
-        // Read headers.
         var raw = Data()
         let headerCap = 32 * 1024
         var headerEnd: Range<Data.Index>?
@@ -570,7 +566,6 @@ enum MCPStdioBridge {
         let path = MCPTransportPaths.socketPath
         var fd = connectSocket(path: path)
         if fd < 0 {
-            // Launch the app in the background and wait for its socket.
             let bundlePath = Bundle.main.bundlePath
             if bundlePath.hasSuffix(".app") {
                 let process = Process()
@@ -683,7 +678,6 @@ final class MCPService: @unchecked Sendable {
             operationsFileURL: URL(fileURLWithPath: operationsFilePath))
     }
 
-    /// Resolve a pending write approval (called from the app's approval UI).
     func resolveApproval(id: String, approved: Bool) async -> MCPApprovalView? {
         await core.resolveApproval(id: id, approved: approved)
     }

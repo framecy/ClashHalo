@@ -24,17 +24,13 @@ enum SettingsSearch {
         isCardVisible(query: query, cardTitle: cardTitle, rows: [(label, key)])
     }
 
-    /// Row-level match used inside a card whose header is already filtered.
-    /// `cardTitle` is only supplied so callers can pass `isRowMatch` alongside
-    /// the card header; rows do NOT match the card title themselves, otherwise
-    /// a card-header match would hide every row in the card.
+    /// Does not match the card title; `isRowVisible` handles that.
     static func isRowMatch(query: String, label: String, key: String) -> Bool {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !q.isEmpty else { return true }
         return label.lowercased().contains(q) || key.lowercased().contains(q)
     }
 
-    /// Card visibility: header matches, or at least one row in the card matches.
     static func isCardVisible(query: String, cardTitle: String, rows: [(label: String, key: String)]) -> Bool {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !q.isEmpty else { return true }
@@ -42,9 +38,7 @@ enum SettingsSearch {
         return rows.contains { isRowMatch(query: q, label: $0.label, key: $0.key) }
     }
 
-    /// Whether a row should render inside a card. When the card header itself
-    /// matches the query, every row in that card is shown; otherwise only the
-    /// rows matching label/key are shown.
+    /// When the card header itself matches the query, every row in that card is shown.
     static func isRowVisible(query: String, cardTitle: String, label: String, key: String) -> Bool {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !q.isEmpty else { return true }
@@ -53,8 +47,7 @@ enum SettingsSearch {
     }
 }
 
-/// Defaults for settings rows that are not part of `KernelDefaults` (which is
-/// focused on toggles/pickers that have a kernel materialized default).
+/// Defaults for settings rows that `KernelDefaults` does not cover.
 enum SettingsDefaults {
     static let ints: [String: Int] = [
         "geo-update-interval": 24,

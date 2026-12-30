@@ -51,7 +51,7 @@ struct RuleEntry: Decodable, Equatable { let type: String; let payload: String; 
 struct ProvidersPayload: Decodable { let providers: [String: ProviderEntry] }
 struct ProviderEntry: Decodable {
     let name: String
-    let type: String          // Proxy
+    let type: String
     let vehicleType: String   // HTTP / File / Compatible
     let proxies: [ProxyEntry]?
     let updatedAt: String?
@@ -102,8 +102,7 @@ struct ConnMeta: Decodable {
     let sourceIP: String?
     let destinationIP: String?
     let destinationPort: String?
-    // 以下字段 mihomo 一直都在返回（实测 25 个关键字段），此前被整体丢弃。
-    // 全部可选：老内核缺失时不能把整条连接解码成 nil。
+    // 以下字段全部可选：老内核缺失时不能让整条连接解码失败。
     /// 流量从哪条入站进来：`DEFAULT-TUN` / `DEFAULT-MIXED` / listener 的 `name`。
     /// TUN 下 `sourceIP` 恒为 fake-ip 网关地址，只有它能区分本机与局域网设备。
     let inboundName: String?
@@ -119,12 +118,8 @@ struct ConnMeta: Decodable {
 
 enum MihomoError: LocalizedError {
     case badURL, http(Int), httpMessage(Int, String), notRunning, reload(String)
-    /// 订阅（proxy provider）刷新被拒时携带的内核原文。
-    ///
-    /// 单独一个 case 而不是复用 `.http(code)`：mihomo 对「订阅内容坏了」回的是
-    /// 503 + `{"message": "…"}`，正文里才有 yaml 行号 / 缺字段等真正原因。
-    /// 旧实现把正文丢掉，`refreshProviderNodes` 只数失败个数，用户看到
-    /// 「失败 1」而不知道是链接过期还是机场给了登录页。
+    /// 订阅（proxy provider）刷新被拒时携带的内核原文。不复用 `.http(code)`：mihomo 对内容坏了的
+    /// 订阅回 503 + `{"message": "…"}`，真正原因（yaml 行号、缺字段等）只在正文里。
     case provider(String)
     var errorDescription: String? {
         switch self {

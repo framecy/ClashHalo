@@ -1,6 +1,3 @@
-// DashboardPage — rich overview (ref-style): greeting, totals, traffic chart,
-// memory, distribution, policy-group ranking, hourly timeline, top rules/hosts/
-// nodes, client source IPs, target classification. All from live mihomo data.
 import SwiftUI
 
 struct DashboardPage: View {
@@ -26,17 +23,13 @@ struct DashboardPage: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // P2-3：仪表盘原先自成一套 —— 标题塞在 ScrollView 里，会随滚动消失，
-            // 高度也比其它页的顶栏差一档。现在走共享 PageToolbar：标题（问候语）
-            // 贴左、面板/时间范围靠右，与侧栏 appHeader 同一条高度基线。
             PageToolbar(title: greeting()) {
                 zashboardButton
                 rangePicker
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: DS.Spacing.l) {
-                    // UI-6：内核不可达时明确说出来并给重试，而不是让整页 0 值
-                    // 被读成「今天没有流量」。历史统计仍展示（它们是磁盘数据）。
+                    // 内核不可达时要明确说出来，否则整页 0 值会被读成「今天没有流量」。历史统计来自磁盘，照常展示。
                     if !M.reachable {
                         HStack(spacing: DS.Spacing.m) {
                             Image(systemName: "exclamationmark.triangle")
@@ -56,15 +49,11 @@ struct DashboardPage: View {
                         .dsCardChrome()
                     }
 
-                    // 与配置页空状态共用同一张卡：铺满内容行，与下方统计条 / 图表
-                    // 同宽同左缘。旧实现定宽 620 且左对齐，右侧空出一大截，
-                    // 首屏看起来像半张没排完的卡片。
                     if GettingStartedCard.shouldShowOnDashboard(M) {
                         GettingStartedCard()
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
 
-                    // Row 1: Top stats bar (4 columns, height 64)
                     HStack(spacing: DS.Spacing.l) {
                         BarStat("总下载", fmtBytes(Double(M.downloadTotal)), "arrow.down.circle.fill", DS.Palette.download)
                             .frame(height: DS.Layout.statHeight)
@@ -80,10 +69,8 @@ struct DashboardPage: View {
                             .frame(maxWidth: .infinity)
                     }
 
-                    // Row 2: Chart + memory column (height 224 = 64*3+16*2, 3:1 width ratio)
-                    // verticalSpacing 0: the empty sizing row below only defines 4 equal
-                    // columns; without this, Grid's default row spacing adds a stray gap
-                    // between Row 1 and the chart (breaking the 16px rhythm).
+                    // The empty sizing row only defines 4 equal columns; the default row spacing would add a stray
+                    // gap above the chart.
                     Grid(horizontalSpacing: DS.Spacing.l, verticalSpacing: 0) {
                         GridRow {
                             Color.clear.frame(height: 0).frame(maxWidth: .infinity)
@@ -119,7 +106,6 @@ struct DashboardPage: View {
                         }
                     }
 
-                    // Row 3: Distribution + policy groups (height 208)
                     HStack(spacing: DS.Spacing.l) {
                         Card(title: "流量分布", icon: "chart.pie.fill") {
                             distribution
@@ -135,9 +121,7 @@ struct DashboardPage: View {
                     }
 
 
-                    // Row 4: Gateway clients. Absent unless there is something to
-                    // say — Gateway off, or on with nobody behind it, both leave
-                    // the dashboard exactly as it was.
+                    // Hidden unless Gateway is on and has clients.
                     if M.gatewayModeOn && !M.gatewayDevices.isEmpty {
                         Card(title: "网关已接入设备 (\(M.gatewayDevices.count))",
                              icon: "desktopcomputer.network") {
@@ -152,7 +136,6 @@ struct DashboardPage: View {
                         .frame(height: DS.Layout.cardRow)
                     }
 
-                    // Row 5: Rank lists (3 columns, height 208)
                     HStack(spacing: DS.Spacing.l) {
                         Card(title: "高频规则", icon: "list.number") {
                             RankList(rows: topRules, accent: DS.Palette.error, mode: .count).equatable()
@@ -173,7 +156,6 @@ struct DashboardPage: View {
                         .frame(maxWidth: .infinity)
                     }
 
-                    // Row 6: process ranking + latency histogram (2 columns, height 208)
                     HStack(spacing: DS.Spacing.l) {
                         Card(title: "热门进程", icon: "app.dashed") {
                             RankList(rows: topProcs, accent: DS.Palette.warn, mode: .bytes).equatable()
@@ -194,9 +176,6 @@ struct DashboardPage: View {
 
 
             }
-            // 标题进了 chrome 顶栏后，内容与标题必须共用一个左缘：仪表盘原先用
-            // Spacing.l 比其它页的 pageContentInset 窄一档，标题一上来就会看到
-            // 4pt 的错位。顶距补 Spacing.l，与配置页/网络拓扑页的节奏一致。
             .dsPageScrollInsets()
             }
         }
@@ -206,8 +185,7 @@ struct DashboardPage: View {
 
     private var uniqueHosts: Int { M.dash.uniqueHosts }
 
-    /// Busiest client first — on a dashboard "who is using the link right now"
-    /// is the question; the Network page orders by recency instead.
+    /// Busiest client first; the Network page orders by recency instead.
     private var gatewayDevicesByRate: [GatewayDevice] {
         M.gatewayDevices.values.sorted {
             ($0.downloadRate + $0.uploadRate, $0.lastSeen)
@@ -222,7 +200,6 @@ struct DashboardPage: View {
 
     private var distribution: some View {
         let day = range == .today ? M.history.today : M.history.month
-        // Data-viz colors only (info / download / error) — not brand accent.
         return TrafficDistributionView(
             direct: day.direct,
             proxy: day.proxy,
@@ -251,7 +228,6 @@ struct TrafficDistributionView: View, Equatable {
     let reject: Double
     let unattributed: Double
     let rejectCount: Int
-    /// Proxy series color — data token, not brand accent.
     let proxyColor: Color
 
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -285,7 +261,6 @@ struct TrafficDistributionView: View, Equatable {
                 Canvas { context, size in
                     let total = direct + proxy + reject + unattributed
                     guard total > 0 else {
-                        // Draw empty placeholder ring
                         var path = Path()
                         let center = CGPoint(x: size.width / 2, y: size.height / 2)
                         let radius = min(size.width, size.height) / 2
@@ -389,8 +364,6 @@ struct LatencyHistogram: View {
     var body: some View {
         let rows = bins
         let maxCount = max(rows.map(\.count).max() ?? 0, 1)
-        // 紧凑行距保证最多 8 个分桶也能完整放进 DS.Layout.cardRow（208pt）内，
-        // 不再因底部说明文字把内容顶出卡片可视高度。
         VStack(alignment: .leading, spacing: DS.Spacing.xs) {
             ForEach(rows) { bin in
                 HStack(spacing: DS.Spacing.s) {
@@ -460,7 +433,6 @@ struct RankList: View, Equatable {
                         Text(mode == .bytes ? fmtBytes(r.value) : "\(Int(r.value))")
                             .font(.dsMono).foregroundColor(.secondary)
                     }
-                    // 用 overlay 替代 GeometryReader，避免每行嵌套布局对象
                     Capsule().fill(DS.Palette.track).frame(height: 2)
                         .overlay(alignment: .leading) {
                             GeometryReader { g in
@@ -489,8 +461,6 @@ struct BarStat: View {
         .padding(.horizontal, DS.Spacing.l)
         .frame(height: DS.Layout.statHeight)
         .frame(maxWidth: .infinity)
-        // Sibling top-level card on the dashboard grid — must use card radius (10),
-        // not control chrome (6). See design.md nested-radius cascade.
         .dsCardChrome()
     }
 }
@@ -517,15 +487,11 @@ struct MiniStat: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, DS.Spacing.l).padding(.vertical, DS.Spacing.m)
-        // Same tier as neighboring Card / BarStat — Radius.card via dsCardChrome.
         .dsCardChrome()
     }
 }
 
 // MARK: - Traffic sparkline
-// Lightweight SwiftUI line chart fed by AppModel's live downSeries/upSeries
-// (from the /traffic WebSocket). Replaces the removed mmap-backed Metal chart
-// that depended on the old self-built engine's stats producer.
 
 struct TrafficSparkline: View, Equatable {
     let samples: [TrafficSample]
@@ -544,7 +510,6 @@ struct TrafficSparkline: View, Equatable {
             ZStack(alignment: .topLeading) {
                 Canvas { context, size in
                     let gridColor = DS.Palette.hairline
-                    // Horizontal grid + zero baseline.
                     for i in 0...4 {
                         let y = size.height * CGFloat(i) / 4
                         var line = Path()
@@ -588,8 +553,7 @@ struct TrafficSparkline: View, Equatable {
                         return p
                     }
 
-                    // Download area + solid line; upload area + dashed line so
-                    // color is not the only distinction for color-blind users.
+                    // Solid vs dashed line, so color is not the only distinction for color-blind users.
                     context.fill(areaPath(down), with: .linearGradient(
                         Gradient(colors: [DS.Palette.download.opacity(0.22), DS.Palette.download.opacity(0.02)]),
                         startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
@@ -654,15 +618,10 @@ struct TrafficSparkline: View, Equatable {
 }
 
 // MARK: - Live telemetry subviews
-//
-// These exist so a traffic tick invalidates *them* and nothing else. Reading
-// `M.live.curDown` from `DashboardPage.body` would not work: a nested
-// ObservableObject does not notify the outer object's observers, so the numbers
-// would simply stop updating. Observing `live` here is what makes the split
-// both correct and the point of the exercise — the re-layout is now confined to
-// a rate label, a sparkline and two stat tiles.
+// Separate views so a traffic tick invalidates only them. They must observe `live` directly: a
+// nested ObservableObject does not notify the outer object's observers, so numbers read through
+// `M.live` in `DashboardPage.body` would stop updating.
 
-/// Download/upload rate plus the sparkline, redrawn once per traffic tick.
 struct TrafficLiveBody: View {
     @ObservedObject var live: LiveMetrics
     let window: TimeInterval
@@ -714,13 +673,11 @@ struct TrafficLiveBody: View {
     }
 }
 
-/// Kernel and app memory tiles beside the traffic card.
 struct MemoryLiveColumn: View {
     @ObservedObject var live: LiveMetrics
 
     var body: some View {
         VStack(spacing: DS.Spacing.l) {
-            // P3：核心内存是中性数据，用 info；roleOray 是网络角色色（语义漂移）。
             MiniStat("核心内存", fmtBytes(Double(live.memory)), sub: nil,
                      icon: "memorychip", color: DS.Palette.info)
                 .frame(maxHeight: .infinity)

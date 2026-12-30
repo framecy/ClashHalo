@@ -1,7 +1,7 @@
 import Foundation
 
-/// Explicit latency lifecycle. A failed probe must never leave the previous
-/// green value on screen as if it were current.
+/// A failed probe must never leave the previous green value on screen as if it
+/// were current.
 enum DelayState: String, Equatable, Codable {
     case untested, testing, ok, timeout, error, stale
 }
@@ -11,14 +11,12 @@ enum DelayFailure: Equatable {
     case error(String)
 }
 
-/// Pure state machine shared by proxy refresh, probing and the UI.
 struct DelayStateMachine: Equatable {
     var state: DelayState = .untested
     var delay: Int = 0
     var lastKnownDelay: Int? = nil
     var lastTestedAt: Date? = nil
     var lastError: String? = nil
-    /// Recent successful delays (oldest → newest), capped for a compact sparkline.
     var history: [Int] = []
     /// 0 = no automatic retry consumed; 1 = the one retry is in flight.
     var retries = 0
@@ -27,7 +25,7 @@ struct DelayStateMachine: Equatable {
         applyCompatibilityDelay(delay)
     }
 
-    /// Legacy `delay` field bridge: >0 = ok, -2 = peer-only sentinel, 0 = untested.
+    /// Legacy `delay` field: >0 = ok, -2 = peer-only sentinel, 0 = untested.
     mutating func applyCompatibilityDelay(_ value: Int) {
         delay = value
         if value == -2 {
@@ -116,8 +114,8 @@ struct DelayStateMachine: Equatable {
 
 /// 订阅整组测速后，怎样解读一个节点的历史记录。
 ///
-/// 内核测完一个节点就写一条历史。整组请求失败（超时、断连）时，还没测到的节点
-/// 只有上一轮的旧记录，不能当成这次的结果，也不能说成「超时」。
+/// 整组请求失败时，还没测到的节点只有上一轮的旧记录，不能当成这次的结果，也
+/// 不能说成「超时」。
 enum ProviderDelayOutcome: Equatable {
     case measured(Int)
     case unreachable

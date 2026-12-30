@@ -67,7 +67,6 @@ public enum ProviderDocument {
                 }
                 if name != block.name {
                     let old = lines[block.range.lowerBound]
-                    // provider 首行只有键和注释，无值；仅换掉键名。
                     let suffix = ProviderConfiguration.splitComment(old).comment
                     lines[block.range.lowerBound] = String(repeating: " ", count: block.indent)
                         + ProviderConfiguration.quoted(name) + ":" + suffix
@@ -134,7 +133,7 @@ public enum ProviderDocument {
 
     /// 活动配置编辑后，将 provider 定义与策略组归属同步到 profile。
     /// 只移植这两个顶层块；runtime 的 tun/dns/端口等绝不写回 profile。
-    /// 使用原始行片段，块内 flow/anchor 也不展开或重新渲染。
+    /// 使用原始行片段，不展开或重新渲染 flow/anchor。
     public static func synchronize(runtime: String, into profile: String) throws -> String {
         if runtime == profile { return profile }
         let keys = ["proxy-providers", "proxy-groups"]
@@ -169,9 +168,8 @@ public enum ProviderDocument {
                 append(replacement, to: &target, newline: profile.contains("\r\n") ? "\r" : "")
             }
         }
-        // 目标 profile 可能把组块放在 provider 块前。集合闭合不代表 YAML 顺序合法；
-        // 移植后 alias 的 anchor 必须已出现，不能靠只读 parser 的延迟解析蒙混通过。
-        // 单行片段完全未改字节，行内关系沿用 runtime；这里只拦跨行/跨块的新 forward alias。
+        // 目标 profile 可能把组块放在 provider 块前，移植后 alias 的 anchor 必须已经出现，
+        // 不能只靠延迟解析的 parser 判断合法。这里只拦跨行/跨块的新 forward alias。
         let resultIndexes = Set(keys.flatMap { contentSection(target, key: $0).map(Array.init) ?? [] })
         let resultScalarContent = ProviderConfiguration.blockScalarContentLines(in: target)
         var precedingAnchors = Set<String>()

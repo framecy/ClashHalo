@@ -5,8 +5,6 @@ import SwiftUI
 @MainActor final class MihomoClient: ObservableObject {
     static let shared = MihomoClient()
 
-    // Connection settings (persisted). Defaults target the ClashHalo engine's
-    // managed mihomo controller; auto-discovered from the engine at launch.
     @AppStorage("mihomo.host") var host: String = "127.0.0.1"
     @AppStorage("mihomo.port") var port: Int = 9092
     @AppStorage("mihomo.secret") var secret: String = "clashhalo"
@@ -19,15 +17,12 @@ import SwiftUI
         config.urlCache = nil
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.httpShouldUsePipelining = true
-        // 直连强制（P1-6）：与 KernelManager 同口径，内核控制面请求一律不经
-        // 系统代理——系统代理开着时它正指向 mihomo 自己：经 mixed-port 代理
-        // 访问控制器会把管理请求当代理流量转发（语义完全不同），内核死后还会
-        // 黑洞到代理超时。
+        // 直连强制：系统代理开着时它指向 mihomo 自己，经代理访问控制器会把管理请求当
+        // 代理流量转发，内核死后还会一直等到代理超时。
         config.connectionProxyDictionary = [:]
         return URLSession(configuration: config)
     }()
 
-    /// 测试可注入隔离的 URLProtocol session，生产仍使用上面的直连配置。
     init(session: URLSession? = nil) {
         if let session { self.session = session }
     }
@@ -35,9 +30,8 @@ import SwiftUI
     private var apiBase: String { "http://\(host):\(port)" }
     private var wsBase: String { "ws://\(host):\(port)" }
 
-    /// Single path-segment encoder. `urlPathAllowed` keeps `/`, which split a
-    /// proxy/group/connection name into extra route segments. `%?#` are also
-    /// removed so names containing URL syntax survive a round-trip.
+    /// Single path-segment encoder. `urlPathAllowed` keeps `/`, which would split a name into
+    /// extra route segments; `%?#` are removed so names containing URL syntax survive.
     private static func pathSegment(_ raw: String) -> String {
         let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/%?#"))
         return raw.addingPercentEncoding(withAllowedCharacters: allowed) ?? raw
@@ -61,10 +55,8 @@ import SwiftUI
 
     // MARK: Controller discovery (B1)
 
-    /// Discover the controller endpoint/secret from the kernel's config file, so the
-    /// client always talks to whatever the *running* config actually exposes instead
-    /// of stale hardcoded defaults. A bind address of 0.0.0.0/:: is normalized to the
-    /// loopback (you cannot connect to 0.0.0.0).
+    /// Discover the controller endpoint/secret from the kernel's config file. A bind address of
+    /// 0.0.0.0/:: is normalized to loopback (you cannot connect to 0.0.0.0).
     func applyController(fromConfigAt path: String) {
         guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return }
         if let ec = Self.yamlScalar("external-controller", in: text),
@@ -74,15 +66,12 @@ import SwiftUI
             host = h
             if let p = Int(ec[ec.index(after: colon)...].trimmingCharacters(in: .whitespaces)) { port = p }
         }
-        // secret may be absent (no auth) → reflect that faithfully
         secret = Self.yamlScalar("secret", in: text) ?? ""
     }
 
-    /// Minimal reader for a top-level `key: value` YAML scalar. Ignores indented
-    /// (nested) keys; comment stripping and unquoting go through `YamlScalar`
-    /// (C2/CFG-15：`#` 前须空白才是注释，引号内的 `#` 是数据——旧「第一个 # 截断」
-    /// 口径会把含 # 的自定义 secret 截短，401 且无法自愈). Sufficient for the
-    /// flat controller/secret fields; not a general YAML parser.
+    /// Minimal reader for a top-level `key: value` YAML scalar. Ignores nested keys; comment
+    /// stripping and unquoting go through `YamlScalar`（`#` 前须有空白才是注释，否则含 # 的
+    /// secret 会被截短）.
     private static func yamlScalar(_ key: String, in text: String) -> String? {
         for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
             let line = String(raw)
@@ -120,9 +109,8 @@ import SwiftUI
         let (data, resp) = try await session.data(for: req)
         try ensure2xx(resp, data: data)
         return try autoreleasepool {
-            // Per-call JSONDecoder: JSONDecoder is NOT thread-safe. Never cache one
-            // in a global static — HTTP responses and nonisolated WebSocket receive
-            // callbacks decode concurrently on different threads.
+            // JSONDecoder is NOT thread-safe: HTTP responses and WebSocket callbacks decode
+            // concurrently, so never cache one in a global static.
             try JSONDecoder().decode(T.self, from: data)
         }
     }
@@ -133,19 +121,16 @@ import SwiftUI
     func fetchProviders() async throws -> ProvidersPayload { try await get("/providers/proxies") }
     func fetchRuleProviders() async throws -> RuleProvidersPayload { try await get("/providers/rules") }
 
-    /// Force-update a subscription (proxy provider).
-    ///
-    /// 必须检查状态码：mihomo 在上游订阅拉取失败时回的**不是**连接错误，而是一个
-    /// 5xx 响应体。旧实现 `_ = try await session.data(for: req)` 把响应丢掉，于是
-    /// “上游拉不到订阅”走成成功路径 —— 界面弹绿条、节点一个没变（P0-6 的另一半）。
+    /// Force-update a subscription (proxy provider). 必须检查状态码：mihomo 在上游订阅拉取
+    /// 失败时回的是 5xx 响应体，不是连接错误。
     func updateProvider(_ name: String) async throws {
         guard var req = request("/providers/proxies/\(Self.pathSegment(name))", method: "PUT") else { throw MihomoError.badURL }
         // 更新会等待远端订阅下载，不能沿用本地状态轮询的 6 秒超时。
         req.timeoutInterval = 60
         let (respData, resp) = try await session.data(for: req)
         if let h = resp as? HTTPURLResponse, !(200..<300).contains(h.statusCode) {
-            // 订阅内容坏了时 mihomo 回 503 + `{"message": "yaml: line 3: …"}`；
-            // 这行正文是唯一能告诉用户「哪里错」的信息，必须带出来。
+            // 订阅内容坏了时 mihomo 回 503 + `{"message": "yaml: line 3: …"}`，
+            // 只有这行正文能告诉用户哪里错。
             let message = ((try? JSONSerialization.jsonObject(with: respData)) as? [String: Any])?["message"] as? String
             if let message, !message.isEmpty {
                 throw MihomoError.provider(message)
@@ -154,17 +139,15 @@ import SwiftUI
         }
     }
 
-    /// Health-check a subscription (triggers delay test for all its nodes).
     func healthCheckProvider(_ name: String) async throws {
         guard var req = request("/providers/proxies/\(Self.pathSegment(name))/healthcheck") else { throw MihomoError.badURL }
         // 内核测完整组才应答；30 个不通的节点实测要 15 秒，默认的 6 秒必然误判。
         req.timeoutInterval = 60
         let (data, resp) = try await session.data(for: req)
-        // C3：401/404 等失败必须可分辨，不能把错误响应当「已触发」。
+        // 401/404 等失败必须可分辨，不能把错误响应当「已触发」。
         try ensure2xx(resp, data: data)
     }
 
-    /// Force-update one rule-provider (downloads its source).
     func updateRuleProvider(_ name: String) async throws {
         guard var req = request("/providers/rules/\(Self.pathSegment(name))", method: "PUT") else { throw MihomoError.badURL }
         req.timeoutInterval = 60
@@ -215,9 +198,7 @@ import SwiftUI
     func fetchConfigs() async throws -> [String: Any] {
         guard let req = request("/configs") else { throw MihomoError.badURL }
         let (data, resp) = try await session.data(for: req)
-        // 非 200（典型：secret 不匹配的 401）的 body 是错误 JSON，旧实现会把它
-        // 当成“一份没有 tun/dns 键的配置”返回 —— 于是 refreshConfigs 看起来
-        // “成功但什么都没发生”，P0-3 的失败分支永远进不去。这里如实判错。
+        // 非 200（例如 401）的 body 是错误 JSON，不能当成一份没有 tun/dns 键的配置返回。
         if let h = resp as? HTTPURLResponse, h.statusCode != 200 {
             throw MihomoError.http(h.statusCode)
         }
@@ -226,16 +207,14 @@ import SwiftUI
         }
     }
 
-    /// Switch a Selector group's active proxy.
     func selectProxy(group: String, name: String) async throws {
         let body = try JSONEncoder().encode(["name": name])
         guard let req = request("/proxies/\(Self.pathSegment(group))", method: "PUT", body: body) else { throw MihomoError.badURL }
         let (data, resp) = try await session.data(for: req)
-        // C3：mihomo 成功回 204；401/400（节点不存在）必须抛错而不是假成功。
+        // mihomo 成功回 204；401/400（节点不存在）必须抛错。
         try ensure2xx(resp, data: data)
     }
 
-    /// Latency test for a single proxy/node.
     func testDelay(name: String) async throws -> Int {
         let query = "timeout=8000&url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204"
         let path = "/proxies/\(Self.pathSegment(name))/delay?\(query)"
@@ -252,10 +231,9 @@ import SwiftUI
         } catch let error as MihomoError {
             guard Self.isNotFound(error) else { throw error }
         }
-        // Nodes defined only inside `proxy-providers` (via `use:` on a group)
-        // are NOT registered in mihomo's `/proxies` table, so `/proxies/{name}/delay`
-        // returns 404 even though the node is live. Look up the owning provider
-        // and measure through `/providers/proxies/{provider}/{node}/healthcheck`.
+        // Nodes defined only inside `proxy-providers` are NOT in mihomo's `/proxies` table,
+        // so `/proxies/{name}/delay` returns 404 even though the node is live. Measure
+        // through `/providers/proxies/{provider}/{node}/healthcheck` instead.
         guard let provider = try await providerName(containingNode: name) else {
             throw MihomoError.httpMessage(404, "节点或策略组不存在：\(name)")
         }
@@ -286,16 +264,12 @@ import SwiftUI
         return nil
     }
 
-    /// Patch running config (e.g. change mode).
     func patchConfig(_ patch: [String: Any]) async throws {
         let data = try JSONSerialization.data(withJSONObject: patch)
         guard let req = request("/configs", method: "PATCH", body: data) else { throw MihomoError.badURL }
         let (respData, resp) = try await session.data(for: req)
         guard let h = resp as? HTTPURLResponse, h.statusCode >= 400 else { return }
-        // 现场报告：`PATCH /configs {"tun":{"enable":true}}` 回 204（或 4xx）却不
-        // 生效，而日志里只有"拒绝"两个字 —— 用户与支持都无从判断是字段名错、
-        // 是内核拒绝了这块配置，还是根本没实现。mihomo 的 4xx 正文里有原因，
-        // 这里把它带出来（顺带说明"204 ≠ 生效"：状态码只表示请求被接受）。
+        // mihomo 的 4xx 正文里有拒绝原因，必须带出来。204 只表示请求被接受，不代表已生效。
         let body = (try? JSONSerialization.jsonObject(with: respData)) as? [String: Any]
         let message = body?["message"] as? String
         throw MihomoError.reload("PATCH /configs 被拒（HTTP \(h.statusCode)）"
@@ -308,15 +282,14 @@ import SwiftUI
         let data = try JSONSerialization.data(withJSONObject: ["path": path])
         let (respData, status) = try await performReloadRequest(data: data, authSecret: secret)
         if status == 401 || status == 403 {
-            // Live kernel never rotates secret on hot reload, but a profile edit may
-            // have written a new `secret:` into config.yaml. Retry with the live
-            // kernel's known secret and pin disk back to it so later calls succeed.
+            // The live kernel never rotates its secret on hot reload, but a profile edit may
+            // have written a new `secret:` into config.yaml. Retry with the known live secret.
             if let liveAuthSecret = confirmedSecret, liveAuthSecret != secret {
                 let (retryData, retryStatus) = try await performReloadRequest(data: data, authSecret: liveAuthSecret)
                 if retryStatus < 400 {
                     secret = liveAuthSecret
-                    // Keep disk config in sync with the live kernel secret so subsequent
-                    // applyController calls never revert to a rewritten profile secret.
+                    // Keep the disk secret in sync with the live kernel, so later
+                    // applyController calls do not revert to the rewritten one.
                     if let text = try? String(contentsOfFile: path, encoding: .utf8) {
                         let pinned = YamlScalar.applyingScalars(["secret": liveAuthSecret], to: text)
                         if pinned != text {
@@ -344,81 +317,65 @@ import SwiftUI
         if !authSecret.isEmpty {
             req.setValue("Bearer \(authSecret)", forHTTPHeaderField: "Authorization")
         }
-        // Force-reload may synchronously download geodata / rule-providers referenced by
-        // the new profile — match the 60s budget of updateProvider(_:).
+        // Force-reload may synchronously download geodata / rule-providers.
         req.timeoutInterval = 60
         let (respData, resp) = try await session.data(for: req)
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
         return (respData, status)
     }
 
-    /// Close all active connections.
     func closeAllConnections() async throws {
         guard let req = request("/connections", method: "DELETE") else { throw MihomoError.badURL }
         let (data, resp) = try await session.data(for: req)
-        // C3：401 也回错误 JSON 而不是连接错误——旧实现照弹「已断开所有连接」。
-        // 抛错后调用方（AppModel.closeAllConnections）走 catch 弹失败 toast。
+        // 401 回的是错误 JSON 而不是连接错误，不检查会误报「已断开所有连接」。
         try ensure2xx(resp, data: data)
     }
 
-    /// Close a single connection by ID.
     func closeConnection(id: String) async throws {
         guard let req = request("/connections/\(Self.pathSegment(id))", method: "DELETE") else { throw MihomoError.badURL }
         let (data, resp) = try await session.data(for: req)
         try ensure2xx(resp, data: data)
     }
 
-    /// Fetch a single snapshot of active connections via HTTP GET.
     func fetchConnectionsSnapshot() async throws -> ConnectionsSnapshot {
         guard let req = request("/connections", method: "GET") else { throw MihomoError.badURL }
         let (data, resp) = try await session.data(for: req)
-        // C3：非 200（典型 401）的 body 是错误 JSON，解码它只会得到一条含糊的
-        // DecodingError；先判状态码，让调用方能分辨「密钥不匹配」与「数据坏了」。
+        // 先判状态码：401 的 body 是错误 JSON，解码它只会得到含糊的 DecodingError。
         try ensure2xx(resp, data: data)
-        // Largest and most frequent decode in the app (every 1.5 s, one object
-        // per live connection). Pool it like the generic `get` path already does
-        // so JSONDecoder's temporaries drain here instead of piling up in the
-        // caller's run-loop pool. Local decoder only (thread-safe).
+        // Largest and most frequent decode in the app; the pool drains JSONDecoder's
+        // temporaries here instead of letting them pile up in the caller's run-loop pool.
         return try autoreleasepool {
             try JSONDecoder().decode(ConnectionsSnapshot.self, from: data)
         }
     }
 
-    /// Flush the kernel's DNS resolver cache.
     func flushDnsCache() async throws {
         guard let req = request("/cache/dns/flush", method: "POST") else { throw MihomoError.badURL }
         let (data, resp) = try await session.data(for: req)
         try ensure2xx(resp, data: data)
     }
 
-    /// Flush the Fake-IP allocation cache.
     func flushFakeIpCache() async throws {
         guard let req = request("/cache/fakeip/flush", method: "POST") else { throw MihomoError.badURL }
         let (data, resp) = try await session.data(for: req)
         try ensure2xx(resp, data: data)
     }
 
-    /// 最近一次探测失败的原因（超时 / 401 未授权 / 连接被拒…）。
-    ///
-    /// 普通属性而不是 `@Published`：探测在重连与巡检里是高频路径，而“为什么不可达”
-    /// 只需要进日志。`secret` 不匹配（HTTP 401）是最常见的“内核活着但 App 说不可达”，
-    /// 它和“内核没起来（连接被拒）”的处置完全不同，日志里必须能分辨。
+    /// 最近一次探测失败的原因。`secret` 不匹配（401）与内核没起来（连接被拒）的处置完全
+    /// 不同，日志里必须能分辨。不用 `@Published`：探测是高频路径，原因只需要进日志。
     private(set) var lastProbeError: String?
     var lastProbeErrorOverride: String? {
         get { lastProbeError }
         set { lastProbeError = newValue }
     }
-    /// Ground-truth endpoint and secret that the currently running kernel actually
-    /// accepted with HTTP 200. Disk `config.yaml` may have been rewritten (e.g. a
-    /// profile carrying its own `external-controller: 9090` or empty `secret:`) while
-    /// `PUT /configs?force=true` does NOT rebind the REST listener or rotate the
-    /// running secret. Hot reloads must pin these values, not blindly re-read disk.
+    /// Endpoint and secret that the running kernel actually accepted with HTTP 200.
+    /// `config.yaml` may have been rewritten, but `PUT /configs?force=true` does NOT rebind the
+    /// REST listener or rotate the running secret, so hot reloads must pin these values.
     private(set) var confirmedEndpoint: String?
     private(set) var confirmedSecret: String?
 
-    /// Drop the remembered live endpoint whenever the kernel process is stopped or
-    /// about to be replaced, so `confirmedEndpoint` only ever describes the current
-    /// process — never a previous process's port after an intentional port change.
+    /// Call whenever the kernel process is stopped or about to be replaced, so
+    /// `confirmedEndpoint` never describes a previous process.
     func resetConfirmedController() {
         confirmedEndpoint = nil
         confirmedSecret = nil
@@ -439,16 +396,15 @@ import SwiftUI
 
         do {
             let (data, resp) = try await session.data(for: r)
-            // 旧实现直接解码 body：401 的 body 是错误 JSON，解码失败只会得到一句
-            // “不可达”，把“密钥不匹配”这个最需要动作的原因丢掉了。
-            // 只在**确实是 HTTP 响应**且非 200 时判错（不该把“没有响应头”当 HTTP 0）。
+            // 401 的 body 是错误 JSON，直接解码会丢掉“密钥不匹配”这个原因。
+            // 只在确实是 HTTP 响应且非 200 时判错。
             if let h = resp as? HTTPURLResponse, h.statusCode != 200 {
                 throw MihomoError.http(h.statusCode)
             }
             let v = try autoreleasepool {
                 try JSONDecoder().decode(MihomoVersion.self, from: data)
             }
-            // 只有端口与密钥在请求期间没变过时，才登记为已确认的控制面真值。
+            // 只有端口与密钥在请求期间没变过时，才登记为已确认的控制面。
             if port == probedPort, host == probedHost, secret == probedSecret {
                 confirmedEndpoint = "\(probedHost):\(probedPort)"
                 confirmedSecret = probedSecret
@@ -459,13 +415,12 @@ import SwiftUI
         } catch {
             reachable = false
             lastProbeError = Self.probeFailureReason(error)
-            // 内核退出后不能继续挂上一次的版本号 —— 那是“它还在跑”的假象。
+            // 内核退出后不能保留上一次的版本号。
             // 等值短路：version 已经是 "?" 时不触发 @Published 重绘。
             if version != "?" { version = "?" }
         }
     }
 
-    /// 把探测失败压成一句可分辨的中文原因。
     private static func probeFailureReason(_ error: Error) -> String {
         if let m = error as? MihomoError {
             if case .http(let code) = m {
@@ -503,9 +458,8 @@ import SwiftUI
     private func wsURL(_ path: String) -> URL? {
         var s = wsBase + path
         if !secret.isEmpty {
-            // C2：token 必须百分号编码——裸 `#` 会被当成 URL fragment 截断，
-            // WS 静默鉴权失败、连接页断流。在 urlQueryAllowed 基础上再排除
-            // `&=+`：前两者会拆分查询参数，Go 的 query 解析把 `+` 读成空格。
+            // token 必须百分号编码：裸 `#` 会被当成 URL fragment 截断，`&=` 会拆分查询参数，
+            // Go 的 query 解析把 `+` 读成空格。
             let allowed = CharacterSet.urlQueryAllowed.subtracting(CharacterSet(charactersIn: "&=+"))
             let enc = secret.addingPercentEncoding(withAllowedCharacters: allowed) ?? secret
             s += (path.contains("?") ? "&" : "?") + "token=\(enc)"
@@ -513,17 +467,14 @@ import SwiftUI
         return URL(string: s)
     }
 
-    /// Generic line-delimited JSON WebSocket stream. Reconnects on drop.
     func stream<T: Decodable>(_ path: String, type: T.Type, onValue: @escaping @Sendable (T) -> Void) -> WSHandle {
         let handle = WSHandle()
         connectStream(path, type: type, handle: handle, onValue: onValue)
         return handle
     }
 
-    /// Raw-Data WebSocket stream — lets the caller fingerprint the payload before
-    /// decoding, so an unchanged snapshot (mihomo pushes the full list on every
-    /// WS message, not just on change) can be skipped without paying for JSON
-    /// decode of thousands of connection objects.
+    /// Raw-Data WebSocket stream: the caller can fingerprint the payload and skip decoding an
+    /// unchanged snapshot (mihomo pushes the full list on every message, not just on change).
     func streamRaw(_ path: String, onValue: @escaping @Sendable (Data) -> Void) -> WSHandle {
         let handle = WSHandle()
         connectStreamRaw(path, handle: handle, onValue: onValue)
@@ -539,8 +490,7 @@ import SwiftUI
         receiveLoop(task: task, path: path, type: T.self, handle: handle, onValue: onValue)
     }
 
-    /// nonisolated receive loop so the WebSocket completion handler (which runs
-    /// off the main actor) can recurse without main-actor isolation warnings.
+    /// nonisolated because the WebSocket completion handler runs off the main actor.
     private nonisolated func receiveLoop<T: Decodable>(task: URLSessionWebSocketTask, path: String, type: T.Type, handle: WSHandle, onValue: @escaping @Sendable (T) -> Void) {
         task.receive { [weak self] result in
             guard let self, !handle.cancelled else { return }
@@ -549,18 +499,14 @@ import SwiftUI
                 autoreleasepool {
                     if case .string(let s) = msg, let data = s.data(using: .utf8),
                        let v = try? JSONDecoder().decode(T.self, from: data) {
-                        onValue(v)   // onValue hops to @MainActor itself
+                        onValue(v)
                     }
                 }
                 self.receiveLoop(task: task, path: path, type: T.self, handle: handle, onValue: onValue)
             case .failure:
-                // Reconnect after a short delay — but only if the API is
-                // reachable. After sleep/wake all 4 streams fail at once;
-                // blindly reconnecting creates a storm of parallel WebSocket
-                // connections. The main `reconnect()` flow re-establishes
-                // reachability and rebuilds its own streams; a stream whose
-                // API is down now waits with backoff instead of dying forever
-                // (C8：页面仍活跃时内核恢复后自动重建，不必切走再切回).
+                // Reconnect only if the API is reachable: after sleep/wake all streams fail
+                // at once, and reconnecting blindly creates a storm of WebSocket connections.
+                // Otherwise wait with backoff.
                 Task { @MainActor in
                     try? await Task.sleep(nanoseconds: 2_000_000_000)
                     guard !handle.cancelled else { return }
@@ -576,9 +522,8 @@ import SwiftUI
         }
     }
 
-    /// C8：指数退避等待内核恢复（5s 起步、翻倍、60s 封顶），恢复即重建流。
-    /// 只在 handle 未取消时循环；`reconnect()` / 页面 `stop()` 重建或回收流时
-    /// 会 cancel 旧 handle，本循环下一次醒来即退出，不会与新流叠加。
+    /// 指数退避等待内核恢复（5s 起步、翻倍、60s 封顶），恢复即重建流。重建或回收流的一方
+    /// 会 cancel 旧 handle，本循环醒来后即退出，不会与新流叠加。
     private func retryWhenReachable(handle: WSHandle, delay: TimeInterval,
                                     reconnect: @escaping @MainActor () -> Void) {
         Task { @MainActor [weak self] in
@@ -619,8 +564,7 @@ import SwiftUI
                 }
                 self.receiveLoopRaw(task: task, path: path, handle: handle, onValue: onValue)
             case .failure:
-                // C8：与 receiveLoop 同一形状——可达即重建，不可达退避等待，
-                // 不再永久放弃（连接页的 raw 流正是「降级后无重建」的受害者）。
+                // 与 receiveLoop 相同：可达即重建，不可达退避等待。
                 Task { @MainActor in
                     try? await Task.sleep(nanoseconds: 2_000_000_000)
                     guard !handle.cancelled else { return }
@@ -642,12 +586,9 @@ final class WSHandle: @unchecked Sendable {
     var cancelled = false {
         didSet { if cancelled { pingTimer?.invalidate(); pingTimer = nil } }
     }
-    /// Heartbeat (D3): `URLSessionWebSocketTask.receive` has no timeout, so a
-    /// half-open connection after sleep/wake neither delivers messages nor
-    /// fails — the stream goes silently stale with no reconnect. A periodic
-    /// ping turns "connection dead" into a send failure → task cancel → the
-    /// normal failure/reconnect path. Created on the main runloop (stream()
-    /// is only called from MainActor); drained by cancel().
+    /// Heartbeat: `URLSessionWebSocketTask.receive` has no timeout, so a half-open connection
+    /// after sleep/wake neither delivers messages nor fails. A periodic ping turns it into a
+    /// send failure, which takes the normal reconnect path.
     var pingTimer: Timer?
     private let pingInterval: TimeInterval = 20
 
@@ -658,8 +599,6 @@ final class WSHandle: @unchecked Sendable {
             task.sendPing { [weak self] error in
                 guard let self, !self.cancelled else { return }
                 if error != nil {
-                    // Dead connection: cancel so the pending receive fails and
-                    // the standard reconnect logic takes over.
                     self.pingTimer?.invalidate()
                     task.cancel(with: .goingAway, reason: nil)
                 }

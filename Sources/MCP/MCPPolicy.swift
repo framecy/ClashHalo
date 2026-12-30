@@ -4,13 +4,12 @@ import CryptoKit
 // MARK: - Scopes
 
 public enum MCPScope: String, CaseIterable, Codable, Sendable, Comparable {
-    /// Read-only state inspection.
     case observe
-    /// Active simulations / probes that do not mutate configuration.
+    /// Active probes that do not mutate configuration.
     case simulate
-    /// Configuration-changing operations (P1; not exposed by any P0 tool).
+    /// Configuration-changing operations.
     case operate
-    /// System-level operations: TUN, gateway, system proxy, kernel restart (P2).
+    /// System-level operations: TUN, gateway, system proxy, kernel restart.
     case privileged
 
     public var rank: Int {
@@ -39,8 +38,7 @@ public enum MCPScope: String, CaseIterable, Codable, Sendable, Comparable {
 public struct MCPTokenRecord: Codable, Equatable, Sendable {
     public let id: String
     public let name: String
-    /// SHA-256 hex of the plaintext token. The plaintext is shown once at
-    /// creation and never stored.
+    /// SHA-256 hex. The plaintext token is shown once at creation and never stored.
     public let hash: String
     public let scopes: [String]
     public let createdAt: Double
@@ -141,7 +139,6 @@ public final class MCPTokenDirectory: @unchecked Sendable {
 // MARK: - Write policy / self-lockout
 
 public enum MCPWritePolicy: String, Codable, Sendable, Hashable {
-    /// Every write asks for confirmation in the app (default).
     case confirm
     /// Writes from a trusted (local, non-remote) session proceed without a
     /// per-call prompt. Remote sessions still get self-lockout protection.
@@ -194,9 +191,6 @@ public enum MCPPolicy {
         "set_tun", "set_system_proxy", "set_gateway", "restart_kernel", "stop_kernel", "revert_operation"
     ]
 
-    /// True when the call would turn off TUN / gateway / system proxy, or
-    /// restart/stop the kernel — i.e. it could sever a remote MCP session's
-    /// own network path.
     public static func isSelfLockoutRisk(toolName: String, arguments: JSONValue) -> Bool {
         switch toolName {
         case "set_tun", "set_gateway", "set_system_proxy":
@@ -210,8 +204,7 @@ public enum MCPPolicy {
         }
     }
 
-    /// P0 has no write tools; the decision logic is still exercised by tests
-    /// and will gate P1/P2 tools without another rewrite.
+    /// Decides whether a tool call is allowed and whether it needs in-app approval.
     public static func evaluate(toolName: String,
                                 scope: MCPScope,
                                 isWrite: Bool,
@@ -359,7 +352,6 @@ public enum MCPApprovalStatus: String, Codable, Sendable {
     case expired
 }
 
-/// User-facing view of a pending write operation awaiting in-app approval.
 /// `args` is already redacted; raw arguments stay inside `MCPServerCore`.
 public struct MCPApprovalView: Codable, Equatable, Sendable {
     public let id: String
@@ -425,8 +417,7 @@ public protocol MCPApprovalSink: AnyObject, Sendable {
     func requestApproval(_ approval: MCPApprovalView)
 }
 
-/// Receipt for a write tool call. Kept in memory (newest last); the audit
-/// log persists the same calls on disk.
+/// Receipt for a write tool call.
 public struct MCPOperationRecord: Codable, Equatable, Sendable {
     public let id: String
     public let ts: String

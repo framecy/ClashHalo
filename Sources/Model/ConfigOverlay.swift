@@ -1,9 +1,8 @@
 import Foundation
 
-/// A small, explicit overlay layer applied after a profile is running. It is
-/// deliberately limited to top-level scalars and one-level nested mappings /
-/// flow arrays so the existing line-aware YAML writer (and its comment-preserving
-/// round-trip) remains the single write path.
+/// Applied after a profile is running. Deliberately limited to top-level scalars and
+/// one-level nested mappings / flow arrays, so the line-aware YAML writer that preserves
+/// comments stays the single write path.
 public enum ConfigOverlay {
     public static func parse(_ yaml: String) -> [String: Any] {
         var result: [String: Any] = [:]
@@ -42,8 +41,8 @@ public enum ConfigOverlay {
     public static func isEmpty(_ parsed: [String: Any]) -> Bool { parsed.isEmpty }
 }
 
-/// File-backed overlay with a one-step history copy. Applying is still done by
-/// the caller through the existing backup → validate → reload transaction.
+/// File-backed overlay with a one-step history copy. The caller applies it through the
+/// backup → validate → reload transaction.
 public enum ConfigOverlayStore {
     public static var fileURL: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first

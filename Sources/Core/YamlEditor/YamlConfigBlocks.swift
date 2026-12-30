@@ -235,7 +235,7 @@ public enum YamlConfigBlocks {
         }
         guard index(of: "dns", in: lines) != nil else { return next }
         if !hasChild("cache-max-size", of: "dns", in: next) {
-            // 旧版本写的是内核不识别的 `dns.size`，就地换成真正生效的键。
+            // `dns.size` 是内核不识别的键，就地换成真正生效的键。
             next = removingChild("size", of: "dns", from: next)
             next = YamlScalar.applyingScalars(["dns": ["cache-max-size": 1500]], to: next)
         }

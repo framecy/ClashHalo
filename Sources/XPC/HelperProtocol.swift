@@ -2,63 +2,10 @@ import Foundation
 import Darwin
 import CryptoKit
 
-/// Single source of truth for the privileged helper version.
-/// Shared by both the Helper binary (compiled via make.sh) and the main app
-/// (Xcode target) since both include this file — prevents the two-location
-/// version drift that caused infinite upgrade loops.
-///
-/// 1.0.32: fixes a helper-side auth regression introduced in 1.0.31 that made
-/// every legitimate client unreachable on current macOS. The identifier check
-/// passed `kSecCSDoNotValidateExecutable | kSecCSDoNotValidateResources` to
-/// `SecCodeCheckValidity` — illegal for a *running* SecCode, which returns
-/// -67070 errSecCSInvalidFlags regardless of the requirement. 1.0.30 and older
-/// hid this because the identifier failure fell through to the path fallback;
-/// 1.0.31's AND-gate turned it into a dead end (454 REJECTED / 0 accepted in
-/// helper.log on 2026-11-16, TUN + system proxy + gateway all dead).
-/// Now does a full validity check (empty flags) and logs the OSStatus.
-/// 1.0.31: audit fix batch (2026-11-15): client auth now requires identifier
-/// match AND install-root path anchoring for every client — the old Layer-1
-/// short-circuit let any local process ad-hoc-sign the identifier and reach
-/// root (XPC-1); kernel paths resolve symlinks and anchor to the console user's
-/// home; the bundle-parent allowlist is tightened (/Volumes exactly one level,
-/// Build/Products depth >= 5); client-death cleanup disables IPv6 forwarding
-/// too, and setGatewayMode rolls back a half-applied enable instead of recording
-/// success (XPC-5); helper.log gains a 5MB size gate keeping the ~1MB tail (F10);
-/// RouteTable.current() gets a 5s netstat timeout, and failed exclude-route
-/// withdrawals keep their bookkeeping for the next round (F13).
-/// 1.0.30: audit fix batch (2026-10-14): DNS restore commands get a 5s timeout
-/// and lose the 223.5.5.5 fallback — failed restores keep the old value for the
-/// GUI sweep instead of clobbering user DNS; the loopback resolver liveness
-/// probe adds UDP (TCP-only misjudged mihomo's UDP-first listener as dead);
-/// cleanupTUNResidual replaces the whole-table `route -n flush` with targeted
-/// deletes and covers the global default route via an ownership pre-check;
-/// client-auth path matching is normalized (`..` folding + symlink resolution)
-/// and anchored to an install-root allowlist; restoreDNSIfTunnelPinned returns
-/// a per-service report so partial failures are visible in helper.log.
-/// 1.0.29: before every root mihomo spawn, repair the data-directory owner to
-/// the console user — anchored to the passwd-derived canonical path (the
-/// client's path string must match it exactly; `..`, symlink anchors and
-/// fast-user-switch cross-owner requests are skipped) so this root chown
-/// primitive cannot be pointed at other users' data. A root session's
-/// cache.db / providers / ruleset used to poison the next user-mode start —
-/// "one guaranteed failure per boot". Plus a 50 MB cap-at-spawn truncation
-/// on the root kernel log (an in-kernel error loop wrote 63 GB in an hour on
-/// 2026-09-12; in-session storms are the app watchdog's stop-loss).
-/// 1.0.28: client-death cleanup also recognizes a dead redir-host DNS
-/// redirect — system DNS set to `127.0.0.1` with nothing listening on port 53
-/// — instead of leaving every domain lookup black-holed until the app relaunches.
-/// 1.0.27: client-death cleanup scopes its loopback-proxy reality check to the
-/// 1.0.35: Helper 侧 RouteTable.current() 从 fork netstat 换成 sysctl
-/// (NET_RT_DUMP) 直读。旧实现在 TUN 刚开启、路由表剧烈变动时两次超时
-/// 5s×2（2026-11-20 15:33 实机：setupExcludeRoutes 耗时 11s 耗尽 XPC
-/// 10s 超时），排除路由注入迟到 11 秒——窗口内 Tailscale 对端网段被
-/// TUN 吞掉形成黑洞，异地组网断网。1.5.2 已把 GUI 侧换成 sysctl 但
-/// 未 bump Helper 版本，已装 1.0.34 被语义化比较短路，修复从未上机。
-/// 1.0.34: 见 CHANGELOG（控制端口统一、鉴权收紧）。
-/// 1.0.26: cleanup re-checks
-/// session takeover before its destructive steps (quit/relaunch race).
-/// 1.0.25: system-proxy rework (shared ProxyServicePlan, branch-order fix, no
-/// 2-service cap, full-success-only Bool).
+/// Single source of truth for the privileged helper version, compiled into
+/// both the Helper binary and the main app so the two cannot drift.
+/// An installed Helper is only replaced when the version compares higher, so a
+/// Helper-side fix that ships without a bump never reaches existing installs.
 public let kSharedHelperVersion = "1.0.36"
 
 // MARK: - Helper client trust requirement
@@ -80,60 +27,46 @@ public func helperClientRequirement(teamID: String?) -> String {
     return "anchor apple generic and \(identifier) and certificate leaf[subject.OU] = \"\(raw)\""
 }
 
-/// True when the requirement pins Apple's anchor and a Team ID. Used to decide
-/// whether the Helper should refuse legacy install roots such as /Volumes.
+/// True when the requirement pins Apple's anchor and a Team ID. Decides whether
+/// the Helper refuses legacy install roots such as /Volumes.
 public func helperRequirementIsHardened(_ requirement: String) -> Bool {
     requirement.contains("anchor apple generic")
         && requirement.contains("certificate leaf[subject.OU]")
 }
 
-/// The utun name mihomo is asked to take, instead of accepting whatever index
-/// the kernel hands out. Shared with the Helper so it can tell a route our own
-/// TUN grabbed (ours to correct) from one another tunnel owns (never ours to
-/// touch). See the fuller rationale at the app-side usage.
+/// The utun name mihomo is asked to take. Shared with the Helper so it can tell
+/// a route our own TUN grabbed (ours to correct) from one another tunnel owns
+/// (never ours to touch).
 public let kPinnedTunDevice = "utun100"
 
-/// Reading the kernel routing table precisely enough to tell "this prefix is
+/// Reads the kernel routing table precisely enough to tell "this prefix is
 /// routed" from "something answers for an address inside it".
 ///
-/// `route -n get <addr>` always answers as long as *any* route matches, and for
-/// an unrouted address that answer is the default route. Treating a reply as
-/// proof that the prefix exists is what let the helper believe a peer subnet was
-/// installed when the traffic was really going out the physical NIC — and,
-/// worse, treat a route it never created as its own to delete. Every check here
-/// therefore compares the matched route's destination *and* mask against what
-/// was asked for.
+/// `route -n get <addr>` answers as long as *any* route matches, including the
+/// default route, so a reply is not proof that the prefix is installed. Every
+/// check here compares the matched route's destination *and* mask.
 public enum RouteTable {
 
     public struct Entry: Equatable {
-        /// Canonical `a.b.c.d/len`.
         public let cidr: String
         public let interface: String
         public let flags: String
-        /// The Gateway column verbatim.
         public let gateway: String
         /// Scoped routes (`RTF_IFSCOPE`) only apply to traffic already bound to
-        /// the interface, so they are not an answer to "what carries this
-        /// prefix".
+        /// the interface, so they do not answer "what carries this prefix".
         public var isScoped: Bool { flags.contains("I") }
-        /// Shape of a route installed as `route add -net X -interface utunN`:
-        /// the Gateway column repeats the interface name. A tunnel's *own*
-        /// routes name their link instead (`link#32`), so this distinguishes
-        /// what this app added from what the peer added — the distinction that
-        /// decides whether a route is ours to withdraw.
+        /// Shape of a route installed as `route add -net X -interface utunN`: the
+        /// Gateway column repeats the interface name. A tunnel's *own* routes name
+        /// their link instead (`link#32`), so this decides whether a route was
+        /// added by this app and is ours to withdraw.
         public var isInterfaceRoute: Bool { gateway == interface }
     }
 
     /// Parse `netstat -rn -f inet` into entries with canonical CIDRs.
     ///
-    /// The route table is read rather than `route -n get`, because route-get
-    /// does not report an interface route's own prefix: for an entry whose
-    /// gateway is a link — `2/7 link#42 utun8`, the shape every tunnel's
-    /// auto-route aggregates take — `route -n get 2.0.0.0` answers
-    /// `destination: default, mask: default, interface: utun8`. Read as an
-    /// existence check, an installed prefix looks absent, and the helper would
-    /// reinstall a route that is already there. 17 such aggregates were live on
-    /// the machine this was verified against.
+    /// `route -n get` cannot replace this: for a route whose gateway is a link
+    /// (`2/7 link#42 utun8`, the shape of a tunnel's auto-route aggregates) it
+    /// answers `destination: default`, so an installed prefix looks absent.
     public static func parse(netstat output: String) -> [Entry] {
         output.split(separator: "\n").compactMap { line in
             let cols = line.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
@@ -144,14 +77,11 @@ public enum RouteTable {
         }
     }
 
-    /// Read and parse the live IPv4 route table directly from the kernel via
-    /// `sysctl(NET_RT_DUMP)`.
-    ///
-    /// Zero-fork and sub-millisecond: avoids spawning `/usr/sbin/netstat`, which
-    /// can stall or time out (5 s) when forked from the GUI process and cause
-    /// `auditRoutes` to misread an empty table as "all peer routes missing".
-    /// Returns `nil` if the kernel query fails so callers can skip auditing
-    /// instead of treating a read failure as an empty routing table.
+    /// Read the live IPv4 route table directly from the kernel via
+    /// `sysctl(NET_RT_DUMP)`. Forking `netstat` instead can stall for 5 s while
+    /// the route table is changing.
+    /// Returns `nil` if the kernel query fails so callers skip auditing instead
+    /// of treating a read failure as an empty routing table.
     public static func currentOrNil() -> [Entry]? {
         var mib: [Int32] = [CTL_NET, PF_ROUTE, 0, AF_INET, NET_RT_DUMP, 0]
         var needed = 0
@@ -268,16 +198,11 @@ public enum RouteTable {
         currentOrNil() ?? []
     }
 
-    /// The `Netif` column. Not simply the last one: rows carry a trailing
-    /// `Expire` column that renders as `!` for link-local ARP entries
-    /// (`169.254 link#7 UCS en0 !`), so reading the last token yields `!` as the
-    /// interface name — which then matches nothing and silently drops those
-    /// routes out of every comparison built on top of this.
-    ///
-    /// Columns are `Destination Gateway Flags Netif [Expire]`, so the interface
-    /// is the last token after the flags that looks like a name: it must contain
-    /// a letter (rules out numeric expiry and IP gateways) and must not contain
-    /// `:` or `#` (rules out MAC and `link#N` gateways).
+    /// The `Netif` column. Not simply the last one: rows can carry a trailing
+    /// `Expire` column that renders as `!` (`169.254 link#7 UCS en0 !`).
+    /// The interface is the last token after the flags that contains a letter
+    /// (rules out numeric expiry and IP gateways) and no `:` or `#` (rules out
+    /// MAC and `link#N` gateways).
     private static func interfaceColumn(_ cols: [String]) -> String? {
         cols.dropFirst(3).last { token in
             token.rangeOfCharacter(from: .letters) != nil
@@ -299,10 +224,9 @@ public enum RouteTable {
     /// `netstat` destination → canonical `a.b.c.d/len`.
     ///
     /// The destination is abbreviated to the octets its mask covers, and `/len`
-    /// appears only when that mask is *not* the natural one for that many
+    /// appears only when the mask is *not* the natural one for that many
     /// octets: `192.168.30` is `192.168.30.0/24`, `126` is `126.0.0.0/8`, while
-    /// `100.64/10` states its own length. A four-octet destination without a
-    /// length really is a host route.
+    /// `100.64/10` states its own length. Four octets without a length are a host route.
     public static func normalizedCIDR(_ dest: String) -> String? {
         guard let (base, len) = parseCIDR(dest) else { return nil }
         let o = [(base >> 24) & 0xFF, (base >> 16) & 0xFF, (base >> 8) & 0xFF, base & 0xFF]
@@ -333,18 +257,15 @@ public enum RouteTable {
 
     /// A prefix of either family, as network bytes plus a length.
     ///
-    /// The IPv4 path keeps its own `parseCIDR`/`UInt32` implementation because it
-    /// also has to undo netstat's destination abbreviation (`100.64/10`, `126`),
-    /// which is a v4-only notation. This type is what lets the *rules* built on
-    /// top — overlap, the link-only list, attached subnets — stop being v4-only.
+    /// The IPv4 path keeps its own `parseCIDR` because it also has to undo
+    /// netstat's destination abbreviation (`100.64/10`, `126`), a v4-only notation.
     public struct IPPrefix: Equatable {
         public let bytes: [UInt8]      // 4 for v4, 16 for v6
         public let length: Int
         public var isV6: Bool { bytes.count == 16 }
 
         /// Parse a CIDR of either family. IPv6 goes through `inet_pton`, so `::`
-        /// compression and every other textual form the RFC allows are handled by
-        /// the system rather than by a hand-rolled parser.
+        /// compression and other textual forms are handled by the system.
         public init?(_ cidr: String) {
             if cidr.contains(":") {
                 let parts = cidr.split(separator: "/", maxSplits: 1)
@@ -387,21 +308,16 @@ public enum RouteTable {
         }
     }
 
-    /// True when `a` and `b` overlap — either contains the other.
-    ///
     /// A prefix whose actual carrier disagrees with what the coexistence plan
     /// says should carry it.
     public struct Drift: Equatable {
         public enum Kind: Equatable {
             /// Our own TUN has taken a prefix that belongs to a peer.
             case hijackedByOurTun
-            /// Nothing carries the prefix at all.
             case missing
         }
         public let cidr: String
-        /// Interface that should carry it, e.g. `utun8`.
         public let expected: String
-        /// Interface that does, or nil when nothing does.
         public let actual: String?
         public let kind: Kind
 
@@ -413,27 +329,10 @@ public enum RouteTable {
 
     /// Compare a plan's route ownership against a route table.
     ///
-    /// Pure, so the caller supplies the table — the app passes `current()` on a
-    /// timer, and the tests pass a real failing machine's table verbatim. Lives
-    /// here beside `PeerRouteGuard` for the same reason that does: this decides
-    /// what gets *asked for*, `setupExcludeRoutes` decides what gets *installed*,
-    /// and the two disagreeing is how a prefix slips through.
-    ///
-    /// Two verdicts, and the narrowness is deliberate. A prefix carried by some
-    /// *third* interface is left alone: overriding another owner's routing
-    /// decision is exactly what tore down peer tunnels before. Scoped routes are
-    /// filtered out first — they only apply to traffic already bound to their
-    /// interface, so they are never an answer to "what carries this prefix".
-    ///
-    /// Known limitation (2026-10-14 审查低级项, deliberately not closed here):
-    /// the third-interface exemption also swallows a *stale* carrier — the same
-    /// peer's previous utun still UP after a renumber (utun8 lingering while the
-    /// plan expects utun9), black-holing the prefix into a dead tunnel. Telling
-    /// "another owner's decision" from "this owner's dead predecessor" needs
-    /// per-interface vendor identity, which this pure table comparison does not
-    /// have; lingering utuns are the GUI-side zombie sweep's and
-    /// `cleanupTUNResidual`'s job instead. If a prefix black-holes behind a
-    /// live-but-wrong third carrier, this exemption is why.
+    /// A prefix carried by some *third* interface is deliberately left alone:
+    /// overriding another owner's routing decision tears down peer tunnels.
+    /// Known limitation: this also exempts a *stale* carrier, e.g. the peer's
+    /// previous utun still UP after a renumber, which black-holes the prefix.
     public static func drift(expected: [String: String],
                              in table: [Entry],
                              pinned: String = kPinnedTunDevice) -> [Drift] {
@@ -464,28 +363,16 @@ public enum RouteTable {
 
 /// The single rule deciding whether a prefix may be routed into a peer tunnel.
 ///
-/// It lives here, in the file both the GUI and the privileged helper compile,
-/// because the two enforce it at different distances from the damage: the GUI
-/// decides what to *ask* for, the helper decides what to *install*. A prefix
-/// getting past one of them and not the other is how the machine this was
-/// diagnosed on ended up with its own LAN (`10.10.0.0/24`), all IPv4 multicast
-/// and the broadcast address pointed at a Tailscale utun — with the record of
-/// having done so lost in a helper restart, so nothing ever took them back.
+/// Compiled into both the GUI (decides what to *ask* for) and the privileged
+/// helper (decides what to *install*). A prefix that gets past them can point
+/// the local LAN, multicast or broadcast at a peer's utun.
 public enum PeerRouteGuard {
 
-    /// Prefixes that are link-scoped by definition and can never be carried by a
-    /// tunnel: this-network, loopback, link-local, multicast, broadcast.
-    /// Routing them into a utun does not exclude them from anything — it removes
-    /// them from the local segment, taking mDNS/Bonjour, DHCP and SSDP with them.
-    ///
-    /// The IPv6 entries have the same standing as their v4 counterparts, and are
-    /// listed even though route *harvesting* is still IPv4-only. The rules and the
-    /// harvester fail differently: a missing rule is a hole that opens silently the
-    /// day the harvester widens, whereas a rule with nothing to match is inert.
-    /// `fe80::/10` and `ff00::/8` are also exactly what users hand-write into
-    /// `route-exclude-address`, and `isProtectiveExclusion` must recognise them or
-    /// a withdrawal pass can delete the user's own entries — the v4 form of that
-    /// bug is what took multicast down earlier in this work.
+    /// Link-scoped prefixes that can never be carried by a tunnel. Routing them
+    /// into a utun takes mDNS/Bonjour, DHCP and SSDP off the local segment.
+    /// The IPv6 entries matter even though route harvesting is IPv4-only: users
+    /// hand-write `fe80::/10` and `ff00::/8` into `route-exclude-address`, and
+    /// `isProtectiveExclusion` must recognise them or a withdrawal deletes them.
     public static let linkOnlyPrefixes = [
         "0.0.0.0/8",
         "127.0.0.0/8",
@@ -493,15 +380,14 @@ public enum PeerRouteGuard {
         "224.0.0.0/4",
         "255.255.255.255/32",
         "::/128",             // unspecified
-        "::1/128",            // loopback
+        "::1/128",
         "fe80::/10",          // link-local (AWDL / Handoff live here)
         "ff00::/8"            // multicast
     ]
 
     /// True when `cidr` must never point at a peer tunnel: it is link-only, or it
-    /// overlaps a subnet this machine is directly attached to. Directly attached
-    /// always wins — a peer advertising the local LAN (a subnet router on the same
-    /// segment) has nothing to offer that the physical NIC does not already reach.
+    /// overlaps a directly attached subnet. Directly attached always wins, even
+    /// when a peer (a subnet router on the same segment) advertises the local LAN.
     public static func isForbidden(_ cidr: String, localSubnets: [String]) -> Bool {
         if linkOnlyPrefixes.contains(where: { RouteTable.overlaps(cidr, $0) }) { return true }
         return localSubnets.contains(where: { RouteTable.overlaps(cidr, $0) })
@@ -518,10 +404,9 @@ public enum PeerRouteGuard {
         return out
     }
 
-    /// Subnets this host is directly attached to, in `a.b.c.d/len` form, read
-    /// straight from `getifaddrs`. Point-to-point and host masks yield nothing —
-    /// only real subnets are of interest — and tunnels are skipped so a peer
-    /// cannot make its own prefixes look locally attached.
+    /// Subnets this host is directly attached to, in `a.b.c.d/len` form, from
+    /// `getifaddrs`. Tunnels are skipped so a peer cannot make its own prefixes
+    /// look locally attached.
     public static func localAttachedSubnets() -> [String] {
         var out = Set<String>()
         forEachAttachedSubnet { cidr, _ in out.insert(cidr) }
@@ -553,7 +438,6 @@ public enum PeerRouteGuard {
                     UInt32(bigEndian: $0.pointee.sin_addr.s_addr)
                 }
                 let len = mask.nonzeroBitCount
-                // Contiguous, non-host masks only.
                 guard len > 0, len < 32, mask == (UInt32.max << (32 - len)) else { continue }
                 let base = addr & mask
                 body("\((base >> 24) & 255).\((base >> 16) & 255).\((base >> 8) & 255).\(base & 255)/\(len)",
@@ -568,7 +452,7 @@ public enum PeerRouteGuard {
                 }
                 guard addr.count == 16, mask.count == 16 else { continue }
                 let len = mask.reduce(0) { $0 + $1.nonzeroBitCount }
-                // Contiguous, non-host masks only — same rule as v4.
+                // Contiguous, non-host masks only.
                 guard len > 0, len < 128 else { continue }
                 let whole = len / 8, rest = len % 8
                 var expected = [UInt8](repeating: 0, count: 16)
@@ -595,76 +479,48 @@ public enum PeerRouteGuard {
 /// System-proxy bypass domains — single source of truth shared by the Helper
 /// binary, the local shell fallback, and the GUI-side self-healing reconcile.
 ///
-/// Includes localhost + loopback + mDNS + RFC1918 private ranges + link-local +
-/// CGNAT, so LAN/intranet hosts and SD-WAN peers are never tunneled through the
-/// proxy (which would fail or be rejected by the kernel, surfacing as HTTP 502
-/// to LAN devices such as a NAS at 10.10.0.1). macOS bypass matching uses
-/// shell-style wildcards per host/IP, so each private octet-prefix gets an
-/// explicit entry. The CGNAT block (100.64.0.0/10) spans 64 octets (64..127).
+/// macOS bypass matching uses shell-style wildcards per host/IP, so each private
+/// octet-prefix needs an explicit entry. The CGNAT block (100.64.0.0/10) spans
+/// 64 octets (64..127).
 public let kProxyBypassDomains: [String] = {
     var list = ["localhost", "127.0.0.1", "*.local", "10.*", "192.168.*", "169.254.*"]
     list += (16...31).map { "172.\($0).*" }
     list += (64...127).map { "100.\($0).*" }
-    // Tailscale control plane + DERP relays + MagicDNS address.
+    // Tailscale control plane, DERP relays and MagicDNS. Sending them through
+    // mihomo routinely times out the QUIC probe and tailscaled flaps, so the
+    // bypass is unconditional.
     //
-    // Scope: **system proxy only**. `kProxyBypassDomains` is consumed by
-    // ProxyManager / the local shell fallback / `reconcileProxyBypassIfNeeded`.
-    // It does NOT affect pure TUN traffic — that path is carved out by
-    // `tun.route-exclude-address` (`100.64.0.0/10`, `100.100.100.100/32`) and
-    // the DNS half reported via `CoexistencePlan.dnsAdvice` (`+.ts.net`). Do
-    // not read a bypass entry here as a TUN fix.
-    //
-    // When the system proxy is ON, sending `login.tailscale.com` and
-    // `*.derp.tailscale.com` through mihomo routinely times out the QUIC
-    // probe (`Connection exceeded max PTO count`) and tailscaled flaps.
-    // Bypass is unconditional: a host running Tailscale needs these even
-    // before any keys are entered in Settings, and these are stable public
-    // domains (not user secrets), so the single-source const is the right
-    // home — Helper, fallback and reconcile all inherit them with no second
-    // list to drift.
-    //
-    // `100.100.100.100` is already covered by the CGNAT `100.100.*` wildcard
-    // above; the explicit entry is kept as a readable anchor for MagicDNS
-    // (and is harmless to duplicate in the macOS bypass list).
+    // This covers the **system proxy only**. TUN traffic is carved out by
+    // `tun.route-exclude-address`, so an entry here is not a TUN fix.
     list += ["*.tailscale.com", "100.100.100.100"]
     return list
 }()
 
 // MARK: - System-proxy service plan (shared by Helper, GUI fallback, tests)
 
-/// Three-way result of applying system-proxy settings. The legacy single-Bool
-/// contract (`anyOK == true`) let one successful service mask silent failure on
-/// every other active service, so the toggle reported "on" while half the
-/// uplinks stayed direct. Both the Helper (XPC path) and the GUI fallback now
-/// classify into full / partial / failed; only `.full` may be surfaced as
-/// success — partial coverage must reach the user as a warning.
+/// Three-way result of applying system-proxy settings. Only `.full` may be
+/// surfaced as success; partial coverage must reach the user as a warning,
+/// because some uplinks stay direct.
 public enum SystemProxyApplyOutcome: Equatable {
-    /// Every targeted service was configured successfully.
     case full
-    /// Some services landed, others did not (ok / failed service names).
     case partial(ok: [String], failed: [String])
-    /// Nothing was configured (or no target services were found).
     case failed
 
-    /// Legacy Bool mapping: full only. This is what crosses the XPC wire and
-    /// what callers may treat as "the system proxy is on".
+    /// Full only. This Bool crosses the XPC wire, and callers may treat it as
+    /// "the system proxy is on".
     public var isSuccess: Bool {
         if case .full = self { return true }
         return false
     }
 }
 
-/// Single source of truth for *which* network services the system proxy should
-/// be written to, and how `-get*proxy` readback parses. Compiled into the
-/// Helper (ProxyManager), the GUI (EngineControl fallback + verification) and
-/// the regression tests, so the three can never drift back into the
-/// helper-vs-fallback inconsistency where the Helper configured the active
-/// service set while the fallback wrote every enabled service.
+/// Single source of truth for *which* network services the system proxy is
+/// written to, and how `-get*proxy` readback parses. Shared by the Helper and
+/// the GUI fallback so both configure the same services.
 public enum ProxyServicePlan {
 
-    /// VPN / virtual client services we never touch: configuring them inflates
-    /// the networksetup loop, often fails, and a proxy pointing into another
-    /// tunnel's userspace helper is wrong anyway.
+    /// VPN / virtual client services we never touch: configuring them often
+    /// fails, and a proxy pointing into another tunnel's userspace helper is wrong.
     public static let skipSubstrings = [
         "shadowrocket", "wireguard", "tailscale", "zerotier", "oray",
         "utun", "vpn", "ipsec", "l2tp", "pptp", "cisco", "openvpn",
@@ -679,20 +535,9 @@ public enum ProxyServicePlan {
     /// Parse `networksetup -listnetworkserviceorder` output into
     /// (service, device) pairs.
     ///
-    /// Output shape:
-    /// ```
-    /// (1) Wi-Fi
-    /// (Hardware Port: Wi-Fi, Device: en0)
-    ///
-    /// (*) Bluetooth PAN          ← disabled services show (*) — no name
-    /// (Hardware Port: Bluetooth PAN, Device: en3)
-    /// ```
-    /// The hardware-port line is itself "("-prefixed, so it must be matched
-    /// BEFORE the generic "(N) name" service line. The reverse order made the
-    /// hardware branch unreachable (the service branch consumed every line),
-    /// `currentService` never paired with a device, and service selection
-    /// silently degraded to the full enabled list — the root cause behind
-    /// "proxy toggle says on, browser still direct".
+    /// The hardware-port line `(Hardware Port: Wi-Fi, Device: en0)` also starts
+    /// with "(", so it must be matched BEFORE the generic `(1) Wi-Fi` service
+    /// line. Otherwise no service ever pairs with a device.
     public static func serviceDevicePairs(orderOutput: String) -> [(service: String, device: String)] {
         var pairs: [(service: String, device: String)] = []
         var currentService: String? = nil
@@ -712,9 +557,7 @@ public enum ProxyServicePlan {
             }
             if s.hasPrefix("(") {
                 if let closeIdx = s.firstIndex(of: ")") {
-                    // "(*) Name" is a *disabled* service — the ordinal slot
-                    // holds the asterisk instead of an index. It can never be
-                    // a proxy target, so drop it before the name is captured.
+                    // "(*) Name" is a *disabled* service and can never be a proxy target.
                     let ordinal = s[s.index(after: s.startIndex)..<closeIdx]
                         .trimmingCharacters(in: .whitespaces)
                     if ordinal == "*" { currentService = nil }
@@ -742,8 +585,6 @@ public enum ProxyServicePlan {
     }
 
     /// Parse `networksetup -getwebproxy`-style readback into its three fields.
-    /// Shared by the GUI coverage verification so "did it really land" reads
-    /// the same bytes the Helper wrote.
     public static func parseGetProxyOutput(_ output: String) -> (enabled: Bool, host: String?, port: Int?) {
         var enabled = false, host: String? = nil, port: Int? = nil
         for line in output.split(separator: "\n") {
@@ -759,11 +600,9 @@ public enum ProxyServicePlan {
         return (enabled, host, port)
     }
 
-    /// The unified target list: non-virtual *active* services (device has a
-    /// live IPv4), falling back to non-virtual enabled services when activity
-    /// probing yields nothing, Wi-Fi/Ethernet ordered first. No count cap —
-    /// capping at 2 is what left Ethernet / USB-LAN uplinks uncovered while
-    /// the GUI fallback wrote all services (the two paths diverged).
+    /// Non-virtual *active* services (active link or an IPv4 address), falling back
+    /// to non-virtual enabled services when activity probing yields nothing.
+    /// Deliberately no count cap: a cap leaves Ethernet / USB-LAN uplinks uncovered.
     public static func targetServices(orderOutput: String?,
                                       listOutput: String?,
                                       deviceActive: (String) -> Bool) -> [String] {
@@ -779,7 +618,7 @@ public enum ProxyServicePlan {
                 .filter { !isSkippableService($0) }
                 .filter { seen.insert($0).inserted }
         }
-        // Prefer Wi-Fi / Ethernet first — that's what users mean by "system proxy".
+        // Users mean Wi-Fi / Ethernet by "system proxy".
         let preferred = services.filter {
             let l = $0.lowercased()
             return l.contains("wi-fi") || l.contains("wifi") || l.contains("ethernet") || l.contains("以太网")
@@ -787,7 +626,6 @@ public enum ProxyServicePlan {
         return preferred.isEmpty ? services : preferred + services.filter { !preferred.contains($0) }
     }
 
-    /// Fold per-service results into the shared three-way outcome.
     public static func classify(succeeded: [String], failed: [String]) -> SystemProxyApplyOutcome {
         if !succeeded.isEmpty && failed.isEmpty { return .full }
         if succeeded.isEmpty { return .failed }
@@ -821,21 +659,15 @@ public enum ProxyServicePlan {
         }
     }
 
-    /// True when `ifconfig <dev>` reports an active link or an IPv4 address.
     public static func deviceIsActive(_ device: String) -> Bool {
         guard !device.isEmpty else { return false }
         guard let out = runProbe("/sbin/ifconfig", [device]) else { return false }
         return out.contains("status: active") || out.contains("inet ")
     }
 
-    /// Target services for *this* machine right now (same list the Helper and
-    /// the GUI fallback configure; the GUI coverage check reuses it too).
-    /// Cached ~15 s: enumeration forks networksetup twice plus ifconfig per
-    /// service (~0.3–0.7 s real-world), and a single toggle off→on needs it
-    /// from both the Helper write and the GUI acceptance path — service
-    /// topology does not change on that timescale. `forceFresh` bypasses the
-    /// cache for diagnostic reads (coverage verification after a suspicious
-    /// write wants the live list, not a possibly-stale one).
+    /// Cached because enumeration forks networksetup twice plus ifconfig per
+    /// service (~0.3–0.7 s) and a single toggle needs it more than once.
+    /// `forceFresh` bypasses the cache for diagnostic reads.
     private static let targetCacheTTL: TimeInterval = 15
     private static var cacheLock = NSLock()
     private static var cachedTargets: (at: Date, services: [String]) = (.distantPast, [])
@@ -867,8 +699,8 @@ public enum ProxyServicePlan {
 // MARK: - Helper input validation
 
 /// Strict shapes for values crossing the XPC boundary into `route`/`ifconfig`.
-/// The Helper still owns the privileged call; this is the last cheap gate that
-/// keeps a malformed request from becoming a surprising shell argument.
+/// This is the last gate that keeps a malformed request from becoming a
+/// surprising shell argument.
 public enum RouteInputValidator {
     public static func isValidIPv4CIDR(_ raw: String) -> Bool {
         let parts = raw.split(separator: "/", omittingEmptySubsequences: false)
@@ -988,11 +820,9 @@ public enum KernelTrust {
         return entries.contains { normalizeSHA256($0.sha256) == normalized }
     }
 
-    /// Merge incoming official entries into existing ones without dropping
-    /// previously registered kernel hashes. `installDaemon` used to overwrite
-    /// the whole root-owned official manifest with only the bundled hash,
-    /// wiping every kernel version the user had downloaded and trusted — the
-    /// next boot after a Helper install/upgrade then rejected root start.
+    /// Merge incoming official entries into existing ones. Overwriting the
+    /// manifest with only the bundled hash would drop every kernel version the
+    /// user downloaded and trusted, and root start would then be rejected.
     public static func mergedEntries(existing: [Entry], incoming: [Entry]) -> [Entry] {
         var byHash: [String: Entry] = [:]
         for entry in existing {
@@ -1059,8 +889,7 @@ public protocol HelperProtocol {
     func setupExcludeRoutes(_ routes: [String: String], withReply reply: @escaping (Bool) -> Void)
     func cleanupAllExcludeRoutes(withReply reply: @escaping (Bool) -> Void)
     /// Physically neutralize lingering mihomo utun residue (down + delete IP +
-    /// route flush) after a TUN teardown the kernel did not reclaim. Brought
-    /// online as the privilege-side fallback for the GUI's zombie-utun probe.
+    /// route cleanup) after a TUN teardown the kernel did not reclaim.
     func cleanupTUNResidual(withReply reply: @escaping (Bool) -> Void)
     /// Register a verified kernel hash with the root-owned trust store. Official
     /// entries are recorded only after the GUI verified a release digest;

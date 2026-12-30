@@ -1,8 +1,8 @@
 import Foundation
 
-/// 订阅清单的只读解析：块映射、flow 映射、anchor/alias/merge 共用一套口径。
-/// 不重排/重写原 YAML；仅取 provider 的直接子字段，绝不把 health-check.url 当源。
-/// 这是配置读取子集，不代替 mihomo 的完整 YAML 校验；不支持的值保持不可用。
+/// 订阅清单的只读解析，块映射、flow 映射和 anchor/alias/merge 共用一套口径。
+/// 仅取 provider 的直接子字段，绝不把 health-check.url 当源。
+/// 只是读取子集，不代替 mihomo 的 YAML 校验；不支持的值保持不可用。
 public enum ProviderConfiguration {
     public struct Entry: Equatable {
         public let name: String
@@ -28,9 +28,8 @@ public enum ProviderConfiguration {
         return parser.exhausted ? [] : result
     }
 
-    /// 旧的订阅编辑器只会保真处理标准 2/4 空格块。扩大读取能力不能让
-    /// flow / 模板 / 深缩进 file provider 随添加另一条订阅被重建成空 HTTP。
-    /// 这些配置仍可刷新；结构编辑暂时拒绝，直到写入器支持保真改写。
+    /// 订阅编辑器只能保真处理标准 2/4 空格块。flow、模板、深缩进的配置必须拒绝结构编辑，
+    /// 否则添加另一条订阅时会被重建成空的 HTTP provider。这些配置仍可刷新。
     static func supportsLegacyRewrite(in yaml: String) -> Bool {
         let lines = yaml.components(separatedBy: "\n")
         guard let start = lines.firstIndex(where: { field($0)?.key == "proxy-providers" && !$0.hasPrefix(" ") }) else {
@@ -41,7 +40,7 @@ public enum ProviderConfiguration {
         for line in lines.dropFirst(start + 1) {
             let text = clean(line)
             if text.isEmpty {
-                // 旧写入器把零缩进注释误作块结束；保守拒绝跨过它写盘。
+                // 写入器会把零缩进注释误当成块结束，所以拒绝跨过它写盘。
                 if line.hasPrefix("#") { return false }
                 continue
             }
@@ -60,7 +59,7 @@ public enum ProviderConfiguration {
         return names == entries(in: yaml).map(\.name)
     }
 
-    /// 同时用于保守的块状改写定位；冒号必须在引号外，键名只去外围引号。
+    /// 冒号必须在引号外；键名只去外围引号。
     static func field(_ raw: String) -> (key: String, value: String)? {
         let text = clean(raw)
         var delimiter: String.Index?
@@ -82,8 +81,7 @@ public enum ProviderConfiguration {
 
     static func indent(_ line: String) -> Int { line.prefix(while: { $0 == " " }).count }
 
-    /// 标记 | / > 的内容行，供引用检查、字段定位和保真裁剪共用。
-    /// 只识别范围，不解码折叠/换行值；内容中的 #、*、&、冒号都是原始文本。
+    /// 标记 | / > 的内容行。其中的 #、*、&、冒号都是原始文本。
     /// 显式缩进相对块字段（序列内紧凑映射则相对 key），空行属于标量尾部。
     static func blockScalarContentLines(in lines: [String]) -> Set<Int> {
         var content = Set<Int>()
@@ -95,8 +93,7 @@ public enum ProviderConfiguration {
             let level = indent(raw)
             if var block = active {
                 if blank {
-                    // components(separatedBy:) 的 EOF 空串只是最后一个换行的哨兵，
-                    // 不是额外空行；同步到文档中段时不得凭空增加 |+ 的末尾换行。
+                    // EOF 的空串只是最后一个换行的哨兵，不是额外空行；计入会凭空增加 |+ 的末尾换行。
                     if i != lines.count - 1 || !raw.isEmpty { content.insert(i) }
                     continue
                 }
@@ -486,7 +483,7 @@ public enum ProviderConfiguration {
         return result
     }
 
-    /// 引号只在标量起点有词法意义；O'Brien、组"名中的引号只是 plain 数据。
+    /// 引号只在标量起点有词法意义，O'Brien 里的引号只是数据。
     /// flowItems 用于已经剥去外围 []/{} 的列表，逗号仍是成员边界。
     private static func scan(_ text: String, flowItems: Bool = false,
                              visit: (String.Index, Character, Int) -> Void) {

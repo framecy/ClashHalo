@@ -3,10 +3,8 @@ import AppKit
 
 // MARK: - YAML syntax-highlighting editor with line numbers
 
-/// 可复用的 YAML 编辑器（SwiftUI 布局行号列 + NSTextView 正文，不依赖 NSRulerView 槽位）：
-/// - 等宽字体 + 语法高亮（键 / 注释 / 数字 / 布尔字面量 / 字符串，全部走 DS.Palette 令牌）
-/// - 左侧行号列与正文滚动同步；Tab 键插入 2 空格，回车自动继承当前行缩进
-/// - 关闭智能引号 / 智能破折号 / 自动文本替换，保证粘贴 YAML 不被 macOS 改坏
+/// 行号列自绘，不依赖 NSRulerView。
+/// 必须关闭智能引号 / 智能破折号 / 自动文本替换，否则粘贴的 YAML 会被 macOS 改坏。
 struct YAMLEditor: NSViewRepresentable {
     @Binding var text: String
     var placeholder: String = ""
@@ -287,7 +285,6 @@ final class YAMLLineGutterView: NSView {
             let lr = ns.lineRange(for: NSRange(location: idx, length: 0))
             let gr = lm.glyphRange(forCharacterRange: NSRange(location: lr.location, length: min(1, lr.length)), actualCharacterRange: nil)
             let rect = lm.lineFragmentRect(forGlyphAt: gr.location, effectiveRange: nil)
-            // rect.origin.y in lineFragment is relative to textContainer origin (0) for non-flipped layout manager
             let yFromContainerTop = rect.origin.y + tv.textContainerInset.height
             let yFromVisibleTop = yFromContainerTop - originInTV
             let yBottomUp = bounds.height - yFromVisibleTop - lineHeight + 1

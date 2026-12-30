@@ -32,7 +32,7 @@ public enum ProxyChainError: LocalizedError, Equatable {
     }
 }
 
-/// Line-aware editor for mihomo `proxies[].dialer-proxy`. It only rewrites the
+/// Line-aware editor for mihomo `proxies[].dialer-proxy`. Only rewrites the
 /// target proxy block and never reserializes the rest of the config.
 public enum ProxyChainConfig {
     private static func indent(_ line: String) -> Int {
@@ -124,7 +124,6 @@ public enum ProxyChainConfig {
             if resolvedFront == target {
                 throw ProxyChainError.cycle("\(target) → \(resolvedFront)")
             }
-            // Reject A→B→…→A cycles using the current graph plus the new edge.
             var graph = Dictionary(uniqueKeysWithValues: entries.map { ($0.name, $0.dialerProxy) })
             graph[target] = resolvedFront
             var seen = Set<String>()

@@ -7,7 +7,6 @@ final class KernelManager: ObservableObject {
     static let shared = KernelManager()
     @AppStorage("kernel.channel") var channel = "stable"   // stable | alpha
     /// 自定义下载源（镜像 / 直链）。留空则使用 GitHub 官方 release 资源。
-    /// 网络下载失败时可改用「从文件导入」，完全绕开网络。
     @AppStorage("kernel.customDownloadURL") var customDownloadURL = ""
     @Published var latestTag = ""
     @Published var assetURL = ""
@@ -16,16 +15,13 @@ final class KernelManager: ObservableObject {
     @Published var progress = 0.0
     @Published var installedTags: [String] = []
     @Published var note = ""
-    @Published var builtinVersion = ""   // version of the bundled kernel, if any
-    /// A custom/imported kernel waiting for explicit user confirmation before
-    /// it may be enabled. Official kernels never enter this state.
+    @Published var builtinVersion = ""
+    /// A custom/imported kernel waiting for explicit user confirmation before it may be enabled.
     @Published var pendingCustomTrust: CustomKernelTrust?
-    /// Last integrity outcome shown in the kernel management card.
     @Published var lastIntegrityStatus = ""
     @Published var lastKernelSource = ""
-    /// Re-entrancy guard for kernel binary swap (activateBuiltin / activate).
-    /// Protected by @MainActor; prevents two concurrent swapAndLaunch runs from
-    /// stopping the kernel and replacing bin/mihomo underneath each other.
+    /// Re-entrancy guard: two concurrent swapAndLaunch runs would stop the kernel and replace
+    /// bin/mihomo underneath each other.
     private(set) var switching = false
 
     struct CustomKernelTrust: Identifiable, Equatable {
@@ -47,15 +43,12 @@ final class KernelManager: ObservableObject {
     private let dir = NSHomeDirectory() + "/Library/Application Support/ClashHalo/kernels"
     nonisolated private var binPath: String { NSHomeDirectory() + "/Library/Application Support/ClashHalo/bin/mihomo" }
     @AppStorage("kernel.active") var activeTag = "内置"
-    /// Version string of the currently running `bin/mihomo` (e.g. "1.19.28"),
-    /// refreshed on scan / after activate. UI uses this to decide "使用中" vs "启用".
+    /// Version of the current `bin/mihomo` (e.g. "1.19.28").
     @Published var runningVersion = ""
 
-    /// URLSession for GitHub check/download.
-    /// CRITICAL: do NOT use `.default` (inherits system HTTP proxy). When ClashHalo
-    /// system proxy is ON, that would send GitHub traffic to 127.0.0.1:mixed-port
-    /// through the same mihomo we may be about to replace — hangs, "网络错误", or
-    /// multi‑minute stalls that look like the App froze. Force direct egress.
+    /// URLSession for GitHub check/download. Do NOT use `.default`: it inherits the system HTTP
+    /// proxy, which would send this traffic through the same mihomo that may be about to be
+    /// replaced. An empty proxy dictionary forces direct egress.
     private let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 30
@@ -65,12 +58,10 @@ final class KernelManager: ObservableObject {
             "User-Agent": "ClashHalo",
             "Accept": "application/vnd.github+json"
         ]
-        // Empty proxy dictionary = ignore system proxy / PAC for this session.
         config.connectionProxyDictionary = [:]
         return URLSession(configuration: config)
     }()
 
-    /// Whether a kernel is bundled inside the app.
     var hasBuiltin: Bool {
         Bundle.main.url(forResource: "mihomo", withExtension: nil) != nil
             || FileManager.default.fileExists(atPath: Bundle.main.bundlePath + "/Contents/MacOS/mihomo")
@@ -89,9 +80,8 @@ final class KernelManager: ObservableObject {
            !entries.isEmpty {
             return entries
         }
-        // Plain Xcode Debug builds do not run build-debug.sh. The bundled
-        // binary is sealed by the app signature, so its own hash is a safe
-        // fallback for the built-in slot.
+        // Plain Xcode Debug builds do not run build-debug.sh. The bundled binary is sealed by the
+        // app signature, so its own hash is a safe fallback for the built-in slot.
         guard let bundled = bundledMihomoURL,
               let hash = KernelTrust.sha256(ofFileAt: bundled.path) else { return [] }
         let version = Self.readVersion(at: bundled.path) ?? ""
@@ -122,10 +112,9 @@ final class KernelManager: ObservableObject {
         KernelTrust.readEntries(at: KernelTrust.customTrustPath)
     }
 
-    /// Verify that a staged binary is allowed to run. Official hashes must be
-    /// present in the bundled manifest or the root-owned official manifest;
-    /// custom hashes need an explicit confirmation (and, when the Helper is
-    /// installed, a root-owned custom trust record).
+    /// Verify that a staged binary is allowed to run. Official hashes must be in the bundled or
+    /// the root-owned official manifest; custom hashes need an explicit confirmation and, when
+    /// the Helper is installed, a root-owned custom trust record.
     private func ensureKernelTrustedForActivation(stagedPath: String, displayTag: String,
                                                   slot: String, source: String) async -> Bool {
         let computedHash = await Task.detached(priority: .userInitiated) {
@@ -190,7 +179,6 @@ final class KernelManager: ObservableObject {
         return false
     }
 
-    /// Read the bundled kernel version (mihomo -v) for display, off the main thread.
     func detectBuiltin() {
         guard let bundled = bundledMihomoURL else {
             DispatchQueue.main.async { self.builtinVersion = "" }; return
@@ -201,7 +189,6 @@ final class KernelManager: ObservableObject {
         }
     }
 
-    /// Parse `mihomo -v` output → "1.19.28" (no leading v). nil if unreadable.
     nonisolated private static func readVersion(at path: String) -> String? {
         guard FileManager.default.isExecutableFile(atPath: path) else { return nil }
         let p = Process()
@@ -219,7 +206,6 @@ final class KernelManager: ObservableObject {
         return v
     }
 
-    /// Version of the kernel currently in `bin/mihomo` (what the app actually runs).
     private func activeBinaryVersion() async -> String? {
         let path = binPath
         return await Task.detached(priority: .utility) {
@@ -238,9 +224,8 @@ final class KernelManager: ObservableObject {
         return s
     }
 
-    /// Explicit user confirmation for a custom/imported kernel. Records the
-    /// hash locally and, when the Helper is installed, in its root-owned trust
-    /// store so the Helper can allow a root start later.
+    /// Explicit user confirmation for a custom/imported kernel. When the Helper is installed the
+    /// hash is also recorded in its root-owned trust store, which a root start requires.
     @discardableResult
     func confirmPendingCustomKernelTrust() async -> Bool {
         guard let pending = pendingCustomTrust else { return true }
@@ -268,8 +253,6 @@ final class KernelManager: ObservableObject {
         return true
     }
 
-    /// Switch the active kernel to the bundled one (copy from app → bin) + restart.
-    /// Returns true if the new kernel is reachable after the swap.
     @discardableResult
     func activateBuiltin() async -> Bool {
         guard !switching else {
@@ -326,8 +309,6 @@ final class KernelManager: ObservableObject {
         return ok
     }
 
-    /// Switch to a downloaded kernel: copy binary to unified bin path + restart.
-    /// Returns true if the new kernel is reachable after the swap.
     @discardableResult
     func activate(_ tag: String) async -> Bool {
         if tag == "内置" { return await activateBuiltin() }
@@ -386,31 +367,22 @@ final class KernelManager: ObservableObject {
         return ok
     }
 
-    /// Atomic-ish kernel swap:
-    /// 1. Stage already prepared at `stagedPath` (download/copy done BEFORE stop)
-    /// 2. Temporarily clear system proxy so a dead 127.0.0.1 proxy can't black-hole the Mac
-    /// 3. Stop kernel (bounded XPC + killall)
-    /// 4. Replace bin/mihomo
-    /// 5. Launch + wait for readiness
-    /// 6. Restore system proxy if it was on
-    ///
-    /// This ordering is the fix for "更新内核版本时卡住 / 全局断网": the old path
-    /// stopped the kernel first, then did long work, while system proxy still
-    /// pointed at 127.0.0.1:7890.
+    /// Swap the kernel. The order matters: the binary is staged BEFORE the stop, and the system
+    /// proxy is cleared before the kernel stops, because a proxy pointing at a dead 127.0.0.1
+    /// port black-holes the Mac. The proxy is restored only once a kernel is ready again.
     private func swapAndLaunch(stagedPath: String, displayTag: String) async -> Bool {
         let fm = FileManager.default
         let port = await MainActor.run { AppModel.shared.proxyPort }
         let wasProxyOn = await MainActor.run { AppModel.shared.systemProxyOn }
-        // CONN-5：进入前快照 TUN 意图与 DNS 账本。失败路径不会走 UI 的 reapplyTUN，
-        // 而内核启动强制 tun off——账本里的 fake-ip DNS 重定向若不还原就是无主黑洞
-        // （198.18.x 只在隧道活着时可达）。成功路径不动，reapplyTUN 由 UI 流程负责。
+        // 快照 TUN 意图与 DNS 账本。失败路径不会走 UI 的 reapplyTUN，而内核启动强制 tun off，
+        // 未还原的 fake-ip DNS 重定向会成为黑洞（198.18.x 只在隧道活着时可达）。
         let wasTunOn = await MainActor.run { AppModel.shared.tunOn }
         let hadTunDNSLedger = TunnelDNSLedger.record(for: .tun) != nil
-        // 回滚锚点：activeTag 只在切换成功后才提交给新版本，失败时恢复旧标签。
+        // 回滚用：activeTag 只在切换成功后才提交。
         let previousActiveTag = await MainActor.run { self.activeTag }
 
-        // CONN-5：失败路径共用的 DNS 还原（幂等：无账即 no-op）。只在停核之后调用；
-        // CONN-6 的「中止切换」路径内核未停、TUN 仍活，绝不能还原。
+        // 失败路径共用的 DNS 还原（幂等）。只能在停核之后调用：「中止切换」路径内核未停、
+        // TUN 仍活，绝不能还原。
         func restoreTunDNSOnFailure(_ reason: String) async {
             guard wasTunOn || hadTunDNSLedger else { return }
             await MainActor.run {
@@ -426,12 +398,10 @@ final class KernelManager: ObservableObject {
             }
         }
 
-        // Drop system proxy BEFORE killing the kernel so traffic can fall back
-        // to direct while the swap is in flight.
+        // Drop the system proxy BEFORE killing the kernel so traffic can fall back to direct.
         if wasProxyOn {
             await MainActor.run { AppModel.shared.logKernel("内核切换：临时关闭系统代理以防断网") }
-            // CONN-6：检查写入结果，失败重试一次；仍失败则中止切换（不停核）。
-            // 系统代理仍指着 127.0.0.1 时停核 = 全机断网，宁可本次不切换。
+            // 系统代理仍指着 127.0.0.1 时停核会全机断网，所以关闭失败就中止切换。
             var proxyOff = await EngineControl.shared.setSystemProxy(enabled: false, port: port)
             if !proxyOff {
                 await MainActor.run { AppModel.shared.logKernel("内核切换：关闭系统代理失败，重试一次") }
@@ -450,8 +420,7 @@ final class KernelManager: ObservableObject {
 
         await EngineControl.shared.stopKernel()
 
-        // 回滚备份：先 move 旧 bin 到临时路径（而非直接 remove），
-        // 这样替换失败或新内核起不来时都能把原二进制放回去。
+        // 先 move 旧 bin 到临时路径而非直接 remove，替换失败或新内核起不来时才能回滚。
         let backupPath = NSTemporaryDirectory() + "mihomo.rollback.\(UUID().uuidString)"
         var hasBackup = false
         if fm.fileExists(atPath: self.binPath) {
@@ -459,8 +428,8 @@ final class KernelManager: ObservableObject {
                 try fm.moveItem(atPath: self.binPath, toPath: backupPath)
                 hasBackup = true
             } catch {
-                // 备份失败 = 无法安全回滚。此时内核已停、代理已关，
-                // 旧 bin 仍在原位 —— 立即重启它并恢复代理，放弃本次切换。
+                // 备份失败就无法安全回滚。此时内核已停、代理已关，旧 bin 仍在原位：
+                // 立即重启它并恢复代理，放弃本次切换。
                 await MainActor.run {
                     AppModel.shared.logKernel("内核切换中止：无法备份当前二进制（\(error.localizedDescription)）")
                 }
@@ -523,11 +492,10 @@ final class KernelManager: ObservableObject {
 
         await EngineControl.shared.launch()
 
-        // Wait for the new kernel instead of a fixed multi-second sleep.
         let ready = await AppModel.shared.waitForKernelReady(maxAttempts: 10)
         await refreshRunningVersion()
 
-        // 最终是否有可用内核（切换成功 or 回滚后旧内核就绪）——只有它才能决定系统代理是否恢复。
+        // 只有存在可用内核（切换成功或回滚后就绪）时，才能恢复系统代理。
         var finalReady = false
         if ready {
             finalReady = true
@@ -569,15 +537,12 @@ final class KernelManager: ObservableObject {
                 }
                 AppModel.shared.logKernel("内核切换回滚完成：原内核\(oldReady ? "已就绪" : "未就绪")")
             }
-            // CONN-5：启动超时不会走 UI 的 reapplyTUN，还原 DNS 重定向。
+            // 启动超时不会走 UI 的 reapplyTUN，必须在这里还原 DNS 重定向。
             await restoreTunDNSOnFailure("启动超时")
         }
 
-        // Restore system proxy only if some kernel is actually listening again.
         if wasProxyOn {
             if finalReady {
-                // Unified restore: mixed-port liveness gate + write +
-                // SCDynamicStore verification in one place.
                 _ = await AppModel.shared.restoreSystemProxy(reason: "内核切换", port: port)
             } else {
                 await MainActor.run {
@@ -600,11 +565,9 @@ final class KernelManager: ObservableObject {
             tags.append("Alpha")
         }
         installedTags = tags
-        // Keep runningVersion in sync so "使用中" reflects bin reality, not stale activeTag.
         Task { await refreshRunningVersion() }
     }
 
-    /// Refresh `runningVersion` from bin/mihomo -v (off main thread).
     func refreshRunningVersion() async {
         let v = await activeBinaryVersion() ?? ""
         await MainActor.run {
@@ -612,37 +575,29 @@ final class KernelManager: ObservableObject {
         }
     }
 
-    /// Whether the given list row is the kernel actually in use.
-    /// `activeTag` alone is not enough: a failed activate can leave activeTag=正式版
-    /// while bin/mihomo is still an older build — UI then hides the 启用 button.
+    /// Whether the given list row is the kernel actually in use. `activeTag` alone is not enough:
+    /// a failed activate can leave it out of step with bin/mihomo.
     func isSlotInUse(_ tag: String) -> Bool {
-        // Must match the remembered slot first.
         guard activeTag == tag else { return false }
         if tag == "内置" {
-            // Builtin: running version should match bundled if we know it.
             if builtinVersion.isEmpty || runningVersion.isEmpty { return true }
             return Self.normalizeVersion(builtinVersion) == Self.normalizeVersion(runningVersion)
         }
-        // Downloaded slot: compare bin version to the recorded download tag
-        // (stable) or accept activeTag when we can't read versions.
         if tag == "正式版" {
             let recorded = Self.normalizeVersion(installedStableTag)
             let run = Self.normalizeVersion(runningVersion)
             if !recorded.isEmpty && !run.isEmpty {
                 return recorded == run
             }
-            // No recorded tag — trust activeTag only if slot binary version matches bin.
+            // No readable versions to compare: trust activeTag.
             return true
         }
         if tag == "Alpha" {
-            // Alpha tracked by publish date, not semver — if activeTag says Alpha
-            // and bin exists, treat as in-use unless we later add alpha version stamps.
             return !runningVersion.isEmpty
         }
         return activeTag == tag
     }
 
-    /// True when the stable slot has a newer binary than the running bin.
     var stableNeedsActivate: Bool {
         guard installedTags.contains("正式版") else { return false }
         let recorded = Self.normalizeVersion(installedStableTag)
@@ -716,16 +671,13 @@ final class KernelManager: ObservableObject {
             self.tempPublishDate = r.published_at
             self.tempTagName = Self.normalizeVersion(r.tag_name)
             self.tempAssetDigest = arm64Asset?.digest ?? ""
-            // 不再因为「已是最新」或「slot 已有新版本」而清空 assetURL ——
-            // 那会让「下载内核」按钮直接消失，看起来就像下载失败。
+            // 已是最新时也不能清空 assetURL，否则「下载内核」按钮会消失。
             self.assetURL = customSource.isEmpty ? (arm64Asset?.browser_download_url ?? "") : customSource
         }
 
         let remoteVersion = Self.normalizeVersion(r.tag_name)
-        // Source of truth: bin/mihomo (what the app actually runs), NOT
-        // kernel.stable.tag (last successful download record). A download that
-        // never activated left stable.tag=1.19.29 while bin stayed 1.19.28 —
-        // check then falsely reported "已是最新".
+        // Source of truth is bin/mihomo, NOT kernel.stable.tag: that only records the last
+        // download, which may never have been activated.
         let runningVersion = await activeBinaryVersion()
         let slotPath = dir + "/\(channel == "alpha" ? "alpha" : "stable")/mihomo"
         let slotHasBinary = FileManager.default.fileExists(atPath: slotPath)
@@ -783,12 +735,8 @@ final class KernelManager: ObservableObject {
         }
     }
 
-    /// 下载 + 校验 + 解压暂存到通道 slot。
-    /// C9 契约：**只下载+校验+暂存，不切换运行中的内核**——切换是独立的用户动作
-    /// （`activate(_:)`），由 UI 流程拿到暂存 tag 后自行发起并负责 reapplyTUN。
-    /// 下载期间当前内核仍在服务流量，本函数不碰 stopKernel / 系统代理。
-    /// 兜底：网络失败自动重试 1 次；支持自定义下载源；彻底失败可改用 importLocalKernel。
-    ///
+    /// 下载 + 校验 + 解压暂存到通道 slot。**不切换运行中的内核**，也不碰 stopKernel / 系统代理；
+    /// 切换由 UI 流程调用 `activate(_:)` 发起，并负责 reapplyTUN。
     /// Returns the staged display tag ("正式版" / "Alpha") on success, nil on failure.
     @discardableResult
     func download() async -> String? {
@@ -828,7 +776,7 @@ final class KernelManager: ObservableObject {
         }
         defer { try? FileManager.default.removeItem(at: tmp) }
 
-        // 先落到临时输出，校验通过后再写入 slot —— 失败不破坏已有暂存版本。
+        // 先落到临时输出，校验通过后再写入 slot，失败不破坏已有暂存版本。
         let fm = FileManager.default
         let staged = NSTemporaryDirectory() + "mihomo.stage.\(UUID().uuidString)"
         defer { try? fm.removeItem(atPath: staged) }
@@ -969,7 +917,6 @@ final class KernelManager: ObservableObject {
     }
 
     /// 网络下载失败时的兜底：从本地 .gz / 裸二进制导入内核。
-    /// 校验 arm64 + 版本可读后写入当前通道 slot，完全绕开网络。
     @discardableResult
     func importLocalKernel(from url: URL) async -> String? {
         let scoped = url.startAccessingSecurityScopedResource()
@@ -1113,8 +1060,7 @@ final class KernelManager: ObservableObject {
     }
 
     /// 校验暂存二进制：大小 >1MB + Mach-O arm64 + `mihomo -v` 版本可读。
-    /// GitHub release 不提供 .sha256 资产，旧校验永远降级为大小检查——
-    /// 这里用「能执行且版本符合预期」替代虚假的安全承诺。
+    /// GitHub release 不提供 .sha256 资产，无法用哈希校验下载。
     private static func validateKernelBinary(at path: String, expectedVersion: String? = nil) async -> KernelValidation {
         let fm = FileManager.default
         guard fm.fileExists(atPath: path) else { return .invalid("文件不存在") }
@@ -1131,7 +1077,6 @@ final class KernelManager: ObservableObject {
         return .valid(version: v)
     }
 
-    /// 读取 Mach-O header 判断 arm64（thin 64-bit 或 universal）。
     private static func isArm64MachO(at path: String) -> Bool {
         guard let fh = FileHandle(forReadingAtPath: path),
               let header = try? fh.read(upToCount: 8), header.count >= 8 else { return false }
@@ -1145,7 +1090,6 @@ final class KernelManager: ObservableObject {
         return magic == 0xcafebabe || magic == 0xbebafeca // universal binary
     }
 
-    /// Compact, user-facing error text (no huge URLSession dump).
     private static func shortError(_ error: Error) -> String {
         let ns = error as NSError
         if ns.domain == NSURLErrorDomain {

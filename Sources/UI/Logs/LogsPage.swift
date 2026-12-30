@@ -22,8 +22,6 @@ struct LogsPage: View {
             return levelOK && queryOK
         }
         VStack(spacing: 0) {
-            // P2-3：手搓顶栏改为共享 PageToolbar —— 左侧级别分段器 + 搜索，
-            // 右侧暂停/导出/行数，高度与分割线与其它页同一条契约。
             PageToolbar(title: "日志", leading: {
                 DSSegmentedControl(selection: $levelFilter,
                                    choices: [DSChoice("全部", "ALL")] + AppModel.logLevelOptions
@@ -72,8 +70,7 @@ struct LogsPage: View {
                     .help(paused ? "已暂停" : "当前匹配行数")
             })
 
-            // UI-6：不可达 ≠ 空态。内核没连上时给「重试」而不是让用户对着
-            // 「等待日志流…」干等；loading（已订阅、日志还没到）与真空态分开。
+            // 不可达 ≠ 空态：内核没连上时给「重试」。
             if !M.reachable {
                 ContentUnavailable("内核未连接，无法订阅日志流", "doc.text.magnifyingglass") {
                     Task { await M.reconnect(); VM.start() }
@@ -117,7 +114,6 @@ struct LogsPage: View {
                     }
                     .padding(.horizontal, DS.Layout.pageContentInset - DS.Spacing.m)
                     .onChange(of: VM.logs.count) {
-                        // Newest-first: keep the latest line pinned to the top.
                         if !paused, autoScroll, let newest = rows.last {
                             withAnimation(DS.Motion.resolve(DS.Motion.micro, reduce: reduceMotion)) {
                                 sp.scrollTo(newest.id, anchor: .top)
@@ -133,8 +129,7 @@ struct LogsPage: View {
         .onDisappear {
             VM.stop()
         }
-        // UI-1：内核未就绪时打开本页，start() 的 reachable guard 直接返回，
-        // 内核恢复后必须补一次 start，否则页面永久失联（start 内 guard 保留）。
+        // 内核未就绪时 start() 的 reachable guard 会直接返回，恢复后必须补一次 start。
         .onChange(of: M.reachable) { _, up in
             if up { VM.start() }
         }
@@ -146,7 +141,7 @@ struct LogsPage: View {
         panel.nameFieldStringValue = "clashhalo-logs.txt"
         panel.allowedContentTypes = [.plainText]
         if panel.runModal() == .OK, let url = panel.url {
-            // UI-7：写盘失败（权限/磁盘满/路径失效）不能吞掉再报成功。
+            // 写盘失败不能吞掉再报成功。
             do {
                 try text.write(to: url, atomically: true, encoding: .utf8)
                 M.showToast("已导出 \(rows.count) 行日志", kind: .ok)
@@ -180,7 +175,7 @@ struct LogsPage: View {
         return attr
     }
     private func logColor(_ l: String) -> Color {
-        // 级别文字用 *Text 令牌：图形色 warn/info 在 Light 只有 2.01 / 3.62:1。
+        // 级别文字用 *Text 令牌：图形色 warn/info 在 Light 下对比度只有 2.01 / 3.62:1。
         switch l { case "warning": return DS.Palette.warnText; case "error": return DS.Palette.errorText; case "debug": return .secondary; default: return DS.Palette.infoText }
     }
 }
@@ -199,7 +194,6 @@ struct LogsPage: View {
     /// rewriting the kernel's persisted `log-level`.
     private let streamLevel = "debug"
 
-    /// 日志级别从 M.configs["log-level"] 读取，修改时写回内核
     var logLevel: String {
         (M.configs["log-level"] as? String) ?? "warning"
     }
@@ -212,18 +206,15 @@ struct LogsPage: View {
 
     func start() {
         guard api.reachable else { return }
-        // UI-1：reachable 翻转会让 onChange 再调 start()；幂等守卫防止
-        // 重复订阅与 flush Timer 泄漏（stop() 会把两者都清掉）。
+        // reachable 翻转会再次调用 start()；防止重复订阅与 flush Timer 泄漏。
         guard logFlushTimer == nil else { return }
 
         logs.removeAll()
         logBuffer.removeAll()
         droppedCount = 0
 
-        // Subscribe to logs stream
         subscribeLogs()
 
-        // Timer for flushing logs in batches (debounce)
         logFlushTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.flushLogs()
@@ -237,7 +228,6 @@ struct LogsPage: View {
         logFlushTimer?.invalidate()
         logFlushTimer = nil
 
-        // Completely clear memory
         logs.removeAll(keepingCapacity: false)
         logBuffer.removeAll(keepingCapacity: false)
         droppedCount = 0
@@ -256,11 +246,10 @@ struct LogsPage: View {
         logBuffer.removeAll(keepingCapacity: true)
         logWS?.cancel()
 
-        // 写入内核持久化（log-level 是 load-time-only，需 patchPersistent）
+        // log-level 只在加载配置时生效，所以要用 patchPersistent。
         Task {
-            // 返回值不在这里用：失败时事务已回滚并弹了错误 toast，而 logLevel
-            // 仍读 M.configs 里的旧级别，下面照样要重订阅 —— 上面已经把列表
-            // 清空、WS 取消了，不重订阅才会让界面看起来“日志坏了”。
+            // 返回值不用：失败时事务已回滚并弹了 toast，但列表已清空、WS 已取消，
+            // 所以无论成败都要重订阅。
             await M.patchPersistent(["log-level": level])
             subscribeLogs()
         }

@@ -1,7 +1,5 @@
 import Foundation
 
-/// Portable backup for profiles, the running config and a small set of UI
-/// preferences. Versioned so a future restore can migrate old files.
 public struct BackupBundle: Codable, Equatable {
     public static let currentSchema = 1
     public let schemaVersion: Int
@@ -11,7 +9,6 @@ public struct BackupBundle: Codable, Equatable {
     public let activeProfileID: String
     public let runningConfig: String?
     public let preferences: [String: String]
-    /// Reserved for the merge/script override layer added in Phase 3.
     public let overrides: [String: String]?
 
     public init(schemaVersion: Int = BackupBundle.currentSchema,
@@ -92,8 +89,7 @@ public enum BackupError: LocalizedError, Equatable {
 public enum BackupService {
     public static let fileExtension = "clashhalo-backup.json"
 
-    /// UI preferences that are safe and useful to carry across devices. Kernel
-    /// secrets and subscription URLs are deliberately not in this list.
+    /// Kernel secrets and subscription URLs are deliberately not in this list.
     public static let preferenceKeys = [
         "trafficRefreshInterval", "menuBarGroups", "showDock",
         "proxies.displayMode", "proxies.closeOnSwitch", "rules.groupByType",
@@ -204,9 +200,8 @@ public enum BackupService {
     }
 }
 
-/// Builds a redacted text diagnostic bundle. The raw input may contain
-/// subscription URLs, API secrets, home paths or LAN addresses; `redact` is the
-/// single gate that keeps them out of the exported file.
+/// `redact` is the only gate that keeps subscription URLs, API secrets, home paths and LAN
+/// addresses out of the exported file.
 public enum DiagnosticPackage {
     public static func redact(_ text: String) -> String {
         var lines = text.components(separatedBy: "\n")

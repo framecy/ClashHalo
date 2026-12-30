@@ -9,7 +9,6 @@ enum SystemProxyOwnership {
         (kCFNetworkProxiesSOCKSEnable, kCFNetworkProxiesSOCKSProxy, kCFNetworkProxiesSOCKSPort)
     ]
 
-    /// 已启用且指向本机回环的代理端口，按 HTTP / HTTPS / SOCKS 顺序。
     static func loopbackPorts(in proxies: [String: Any]) -> [Int] {
         protocols.compactMap { p in
             guard (proxies[p.enable as String] as? Int) == 1,
@@ -44,7 +43,7 @@ enum SystemProxyOwnership {
     }
 }
 
-/// 「断网 / 内核退出时自动关掉的代理，条件恢复后要不要自动打开」。
+/// 断网或内核退出时自动关掉的代理，条件恢复后要不要自动打开。
 /// 用户一旦亲自操作过开关或停止内核，之前的自动恢复意图立即作废。
 struct ProxyAutoRestore: Equatable {
     private(set) var pending = false

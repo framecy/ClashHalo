@@ -1,8 +1,8 @@
 import Foundation
 
-/// Local provider IO only. The caller supplies the directory and serializes the whole
-/// snapshot → save → configuration/reload → restore sequence. Never discovers app data
-/// or downloads a URL. Cross-process writers are intentionally unsupported.
+/// Local provider IO only; never downloads a URL. The caller must serialize the whole
+/// snapshot → save → configuration/reload → restore sequence. Cross-process writers are
+/// intentionally unsupported.
 final class ProviderSourceStore {
     struct Record: Codable, Equatable {
         let profileID: String
@@ -54,7 +54,6 @@ final class ProviderSourceStore {
     private let owner = UUID()
     private var loaded = false
 
-    /// FileManager injection is also useful for deterministic disk-failure tests.
     init(baseDirectory: URL, fileManager: FileManager = .default) {
         base = baseDirectory.standardizedFileURL.resolvingSymlinksInPath()
         fm = fileManager
@@ -213,7 +212,7 @@ final class ProviderSourceStore {
         encoder.outputFormatting = [.sortedKeys]
         let ordered = sorted(next)
         let data = try encoder.encode(Index(version: 2, records: ordered))
-        // Node files go first; a failed index replacement restores their exact bytes.
+        // Node files go first, so a failed index replacement can restore their exact bytes.
         try transact(changes + [Change(target: indexURL, data: data)], removingDirectories: removingDirectories)
         records = ordered
     }
@@ -257,14 +256,14 @@ final class ProviderSourceStore {
         try validatePath(change.target)
         if let data = change.data {
             try ensureDirectory(change.target.deletingLastPathComponent())
-            // A private staging directory means URL/node bytes are never exposed by
-            // a permissive umask, including the brief interval before atomic install.
+            // The private staging directory keeps URL/node bytes from being exposed by a permissive umask
+            // before the atomic install.
             let stageDirectory = base.appendingPathComponent(".provider-write-" + UUID().uuidString,
                                                             isDirectory: true)
             try ensureDirectory(stageDirectory)
             let stage = stageDirectory.appendingPathComponent("data")
             defer {
-                // Staging paths are generated here; revalidate even during cleanup.
+                // Revalidate even during cleanup.
                 if (try? validatePath(stageDirectory)) != nil { try? fm.removeItem(at: stageDirectory) }
             }
             guard fm.createFile(atPath: stage.path, contents: data,
@@ -311,8 +310,8 @@ final class ProviderSourceStore {
         try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: base.path)
     }
 
-    /// Both lexical containment and canonical identity are checked. No symlink,
-    /// hardlinked file, special file, or non-directory ancestor is followed.
+    /// Checks lexical containment and canonical identity. No symlink, hardlinked file, special file
+    /// or non-directory ancestor is followed.
     private func validatePath(_ url: URL) throws {
         let target = url.standardizedFileURL
         guard target.path.hasPrefix(base.path + "/"),

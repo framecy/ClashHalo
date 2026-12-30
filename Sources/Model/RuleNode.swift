@@ -1,6 +1,5 @@
 import Foundation
 
-/// Mihomo 官方支持的 26 种核心规则类型 (严格枚举)
 public enum MihomoRuleType: String, CaseIterable, Codable, Equatable {
     case domain = "DOMAIN"
     case domainSuffix = "DOMAIN-SUFFIX"
@@ -33,7 +32,6 @@ public enum MihomoRuleType: String, CaseIterable, Codable, Equatable {
     case match = "MATCH"
 }
 
-/// 流量处理策略
 public enum RuleAction: String, CaseIterable, Codable, Equatable {
     case direct = "DIRECT"
     case reject = "REJECT"
@@ -43,7 +41,6 @@ public enum RuleAction: String, CaseIterable, Codable, Equatable {
     case proxy = "PROXY"
 }
 
-/// 单条规则的原子数据结构
 public struct RuleNode: Identifiable, Codable, Equatable {
     public let id: UUID
     public var type: MihomoRuleType
@@ -53,9 +50,8 @@ public struct RuleNode: Identifiable, Codable, Equatable {
     public var isEnabled: Bool
     public var proxyGroup: String?
     public var note: String?
-    /// Rule parameter tokens such as `no-resolve` / `src`. Kept separate from
-    /// the human-readable note so a comma-separated parameter is not mistaken
-    /// for a comment or silently dropped on save.
+    /// Parameter tokens such as `no-resolve` / `src`. Kept separate from the note so a
+    /// parameter is not mistaken for a comment or silently dropped on save.
     public var parameters: [String]
     
     public init(id: UUID = UUID(), type: MihomoRuleType, match: String, action: RuleAction, sort: Int, isEnabled: Bool = true, proxyGroup: String? = nil, note: String? = nil, parameters: [String] = []) {
@@ -72,8 +68,7 @@ public struct RuleNode: Identifiable, Codable, Equatable {
 }
 
 /// A rule-shaped line the parser cannot understand. It is never shown as an
-/// editable rule and never moves with its neighbours; save writes it back at
-/// its original anchor.
+/// editable rule; save writes it back at its original anchor.
 public struct OpaqueRuleLine: Identifiable, Equatable {
     public let id: UUID
     public let raw: String

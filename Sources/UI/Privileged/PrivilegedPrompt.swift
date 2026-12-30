@@ -1,20 +1,9 @@
-// PrivilegedPrompt — native pre-authorization dialog shown before macOS asks
-// for the administrator password.
-//
-// Replaces the previous AppleScript `display dialog`, whose generic caution-icon
-// styling was jarring next to the rest of the app. Only this explanation step is
-// ours to design: the password sheet that follows belongs to the OS and is
-// deliberately left untouched.
-//
-// Contract preserved from the old implementation (see Docs / AGENTS.md):
-// cancelling here must return false WITHOUT elevating.
+// Explanation shown before macOS asks for the administrator password.
+// Cancelling here must return false WITHOUT elevating.
 
 import SwiftUI
 import AppKit
 
-/// Structured content for the pre-auth dialog. Replaces the free-form string
-/// that used to be interpolated into an AppleScript literal — which also means
-/// no more escaping quotes/newlines into `display dialog`.
 public struct PrivilegedPromptContent {
     public enum Kind {
         case install, upgrade, uninstall
@@ -40,7 +29,7 @@ public struct PrivilegedPromptContent {
     public var kind: Kind
     public var title: String
     public var subtitle: String
-    /// Optional version transition rendered as `from → to` mono pills.
+    /// Rendered together with `versionTo` as `from → to`.
     public var versionFrom: String? = nil
     public var versionTo: String? = nil
     public var bullets: [String] = []
@@ -214,7 +203,6 @@ private struct PrivilegedPromptView: View {
 
     private var footer: some View {
         HStack(spacing: DS.Spacing.s) {
-            // Set expectations: the OS password sheet is the next thing they see.
             HStack(spacing: DS.Spacing.xs) {
                 Image(systemName: "lock.fill")
                     .font(DS.Icon.font(DS.Icon.sm))

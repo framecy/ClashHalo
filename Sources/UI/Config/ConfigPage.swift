@@ -5,27 +5,20 @@ import UniformTypeIdentifiers
 
 struct ConfigPage: View {
     @EnvironmentObject var M: AppModel
-    /// UI-3：弹窗目标直接存 box（与 NetworkPages.swift 声明的范式统一），
-    /// 不在 sheet 的 Binding get 里现算身份——那样每次 body 求值都生成新
-    /// 实例，属于反复重建弹窗的脆弱写法。
+    /// 弹窗目标直接存 box：在 sheet 的 Binding get 里现算身份会让每次 body 求值都重建弹窗。
     @State private var editingBox: IDBox? = nil
-    /// 导入弹窗唯一入口：每次展示生成新身份，避免 `ImportRemoteSheet` /
-    /// `AddLocalSheet` 的 @State（名称 / URL / stage）沿用上一次打开的残留值。
+    /// 每次展示生成新身份，避免导入弹窗的 @State（名称 / URL / stage）沿用上一次的残留值。
     @State private var importSheet: ImportSheetTarget? = nil
     @State private var showWipeConfirm = false
-    /// UI-10：删单个配置的确认目标（对齐删订阅的 confirmationDialog 范式）。
     @State private var confirmDeleteProfile: Profile? = nil
-    /// 运行配置与活动 profile 的差异快照。页面出现时算一次，不进 body；
-    /// `.task(id: M.configContentEpoch)` 挂在 Model 的配置内容代际号上
-    /// （noteConfigContentChanged 覆盖全部配置写盘点），页面在屏期间配置
-    /// 一变即重算，不再依赖页面重新出现。
+    /// 运行配置与活动 profile 的差异快照，不能放进 body 里算。
+    /// `.task(id: M.configContentEpoch)` 在每次配置写盘后重算。
     @State private var drift: [String] = []
 
     /// 运行配置已偏离 profile 的提示。
     ///
-    /// 这不是装饰：设置页/规则页/DNS 页直接改运行配置，而 profile 只有
-    /// 「保存并应用」才写。两者分叉后，用户点一次「切换配置」就会把运行配置里的
-    /// 改动（含 TUN 的 mtu 与排除网段、find-process-mode、API secret）整片覆盖。
+    /// 设置页/规则页/DNS 页直接改运行配置，而 profile 只有「保存并应用」才写。
+    /// 两者分叉后切换配置，会把运行配置里的改动整片覆盖。
     @ViewBuilder
     private var driftBanner: some View {
         Card(title: "运行配置已偏离当前配置", icon: "exclamationmark.triangle") {
@@ -42,8 +35,7 @@ struct ConfigPage: View {
                 .font(.dsCaption)
                 HStack {
                     Spacer()
-                    // 两个方向都要给：只给「以配置为准」等于默认运行配置是脏的，
-                    // 而实际上设置页的改动常常才是用户想要的那一份。
+                    // 两个方向都要给：设置页的改动常常才是用户想要的那一份。
                     Button("把运行配置存回配置") {
                         if M.saveRunningConfigIntoProfile() { drift = [] }
                     }
@@ -77,10 +69,8 @@ struct ConfigPage: View {
             }
 
             if M.store.profiles.isEmpty {
-                // 顶对齐铺满一行；放进 ScrollView 是硬要求：满高容器外再叠
-                // padding 会把整个 NavigationSplitView 顶出视口（侧栏和详情
-                // 一起上移的严重错位）。卡片已用 fillHeight:false 取内容高度，
-                // 不需要 fixedSize。
+                // 必须放进 ScrollView：满高容器外再叠 padding 会把整个
+                // NavigationSplitView 顶出视口，侧栏和详情一起上移。
                 ScrollView {
                     GettingStartedCard()
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -93,8 +83,6 @@ struct ConfigPage: View {
                     VStack(spacing: DS.Spacing.l) {
                         if !drift.isEmpty { driftBanner }
                         ConfigOverlayCard()
-                        // 接管还没开时，把三步清单压在配置列表上方：导入成功后
-                        // 「第 1 步变勾」就在原地可见，接管一开即退场。
                         if GettingStartedCard.shouldShowAboveProfileList(M) {
                             GettingStartedCard()
                         }
@@ -105,7 +93,6 @@ struct ConfigPage: View {
                             ForEach(M.store.profiles) { p in profileCard(p) }
                         }
                     }
-                    // 顶距与 pageContentInset 节奏一致，避免卡片贴死 chrome 分割线
                     .padding(.horizontal, DS.Layout.pageContentInset)
                     .padding(.top, DS.Layout.contentTopInset)
                     .padding(.bottom, DS.Layout.contentBottomInset)
@@ -122,8 +109,6 @@ struct ConfigPage: View {
                  + "并自动关闭系统代理与 TUN、停止内核。此操作不可撤销；"
                  + "重新导入配置后需手动开启系统代理 / TUN。")
         }
-        // UI-10：删单个配置也要确认（此前右键「删除」直接执行，其余破坏性
-        // 操作都有确认弹窗）。活动/草稿配置在菜单里已 disabled，这里只兜非活动。
         .confirmationDialog("删除配置「\(confirmDeleteProfile?.name ?? "")」？",
                             isPresented: Binding(get: { confirmDeleteProfile != nil },
                                                  set: { if !$0 { confirmDeleteProfile = nil } }),
@@ -152,13 +137,9 @@ struct ConfigPage: View {
     private func profileCard(_ p: Profile) -> some View {
         let active = M.store.activeID == p.id
         let pendingApply = M.pendingApplyID == p.id
-        // Drafts are visually distinct from inactive-but-already-applied
-        // profiles: amber outline + a small badge instead of the empty
-        // circle + "设为活动" CTA used by inactive applied ones.
         let draft = p.needsApply && !active
 
         return VStack(alignment: .leading, spacing: 0) {
-            // Header row — fixed height so badges don't stretch cards unevenly
             HStack(spacing: DS.Spacing.s) {
                 Image(systemName: p.source == "remote" ? "icloud.fill" : "doc.fill")
                     .font(.dsLabel)
@@ -202,7 +183,6 @@ struct ConfigPage: View {
 
             Divider().overlay(DS.Palette.separator)
 
-            // Footer row — locked to controlHeight so active checkmark / CTA share size
             HStack(spacing: DS.Spacing.s) {
                 Text(relTime(p.updatedAt))
                     .font(.dsBody)
@@ -226,8 +206,6 @@ struct ConfigPage: View {
         }
         .padding(DS.Spacing.l)
         .frame(maxWidth: .infinity, minHeight: DS.Layout.profileCardMinHeight, alignment: .topLeading)
-        // P3：页面网格上的兄弟卡一律 dsCardChrome（Light 双层阴影 / Dark 抬升色），
-        // 不再手写 background+stroke 分叉；活动/草稿的状态环叠在标准 chrome 之上。
         .dsCardChrome()
         .overlay {
             if active || draft {
@@ -255,9 +233,8 @@ struct ConfigPage: View {
                         switch await M.store.updateRemote(p.id) {
                         case .ok:
                             if active { M.selectForApply(p.id) }
-                            // P2-2（方案 B）：这里刷的是**磁盘上的配置文件**，不是
-                            // 内核里的节点缓存。文案必须说清是哪一件事，否则用户在两个
-                            // 页面都能看到“已更新”，却更新的不是一个东西。
+                            // 这里刷的是磁盘上的配置文件，不是内核里的节点缓存（那是订阅页的事），
+                            // 文案必须说清是哪一件事。
                             M.showToast("配置文件「\(p.name)」已从订阅源更新", kind: .ok)
                         case .failed(let why):
                             M.showToast("配置文件「\(p.name)」更新失败：\(why.prefix(40))，已保留原文件",
@@ -265,8 +242,6 @@ struct ConfigPage: View {
                         }
                     }
                 } label: {
-                    // 配置页的“更新”= 用订阅源重写磁盘配置文件（节点缓存不刷新，
-                    // 那是订阅页的事）。菜单项文案跟着说清。
                     Label("更新配置文件", systemImage: "arrow.clockwise")
                 }
                 .disabled(M.engine.isBusy)
@@ -346,16 +321,14 @@ struct ConfigOverlayCard: View {
 
 // MARK: - Profile YAML editor sheet (existing profile edit)
 //
-// 导入弹窗（ImportRemoteSheet / AddLocalSheet / YamlImportSheet / ImportDiagnosisSheet）
-// 与 YAML 编辑器组件（YAMLEditor）分别位于同目录 `YamlImportSheet.swift` 与
-// `YamlEditorView.swift`，避免本文件巨型表达式导致类型检查超时。
+// 导入弹窗与 YAML 编辑器放在独立文件，避免本文件巨型表达式导致类型检查超时。
 
 struct ProfileEditSheet: View {
     @EnvironmentObject var M: AppModel
     @Environment(\.dismiss) var dismiss
     let profileID: String
     @State private var text = ""
-    /// UI-14：写盘失败时保留弹窗并报错，不再拿旧内容去「保存并应用」。
+    /// 写盘失败时保留弹窗并报错，不能拿旧内容去「保存并应用」。
     @State private var saveError: String? = nil
     var body: some View {
         VStack(spacing: 0) {
@@ -376,7 +349,6 @@ struct ProfileEditSheet: View {
             }
             .padding(DS.Spacing.m)
 
-            // 错误行固定占位（§6.4）：出现/消失不挤动编辑器与按钮。
             Text(saveError ?? " ")
                 .font(.dsBody)
                 .foregroundColor(saveError == nil ? .clear : DS.Palette.errorText)
@@ -385,7 +357,6 @@ struct ProfileEditSheet: View {
                 .padding(.horizontal, DS.Spacing.m)
 
             Divider().overlay(DS.Palette.separator)
-            // 输入过程中只清除错误，不新报错（§6.4）。
             YAMLEditor(text: $text, onChange: { saveError = nil })
                 .padding(DS.Spacing.s)
                 .background(DS.Palette.controlBg)

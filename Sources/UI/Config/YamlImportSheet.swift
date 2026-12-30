@@ -4,12 +4,6 @@ import UniformTypeIdentifiers
 
 // MARK: - 导入配置（远程订阅 / 本地文件 / 直接粘贴三合一 + 内置 YAML 编辑器）
 
-/// 统一导入弹窗：
-/// - `.remote`：顶部链接输入 + 下载（直连优先、失败走系统代理并实时记日志），也可粘贴 YAML / 选文件
-/// - `.local`：从文件导入或直接粘贴 YAML 到下方编辑器
-/// - 内置 YAML 编辑器支持：语法高亮、格式化、复制、导出自动命名 `.yaml`、
-///   识别失败时在编辑器里直接修改后「重新校验」，不再被一句「无法识别」挡死。
-/// - 所有识别/下载/预检/导出结果都写入「网络 → 内核 → 启动日志」（logKernel + app.log）。
 struct YamlImportSheet: View {
     @EnvironmentObject var M: AppModel
     @Environment(\.dismiss) var dismiss
@@ -20,8 +14,8 @@ struct YamlImportSheet: View {
     @State private var name = ""
     @State private var url = ""
     @State private var stage: Stage = .pick
-    @State private var draft = ""               // 编辑器与预览共用的唯一内容
-    @State private var savedContent = ""        // 上次通过识别/预检的内容快照（检测手动改后未重校验）
+    @State private var draft = ""
+    @State private var savedContent = ""  // 上次通过识别/预检的内容，用来检测手动改后未重校验
     @State private var preview = YAMLPreview()
     @State private var headline: String? = nil
     @State private var conversionNote: String? = nil
@@ -30,9 +24,9 @@ struct YamlImportSheet: View {
     @State private var err: String? = nil
     @State private var diagnosis: ImportDiagnostics.Diagnosis? = nil
     @State private var showDiagnosis = false
-    @State private var fatalContent = false     // HTML 网页 / 空内容等非配置，拦截「导入并应用」
+    @State private var fatalContent = false  // HTML 网页 / 空内容等非配置，拦截「导入并应用」
     @State private var busy = false
-    @State private var statusMessage = ""       // 成功类状态（绿色/次级文字），与错误固定占位分离
+    @State private var statusMessage = ""
     @State private var interfaceWarning: String? = nil
 
     enum Stage { case pick, preview }
@@ -324,7 +318,6 @@ struct YamlImportSheet: View {
         Task { await validateDraft(showPreviewStage: true) }
     }
 
-    /// 识别 + 预检共用管道；无论成败都写启动日志。
     private func process(text: String, sourceURL: String?, suggestedName: String?, goPreview: Bool) async {
         let built = ImportPreviewBuilder.build(text: text, store: M.store)
         headline = built.headline
@@ -332,7 +325,7 @@ struct YamlImportSheet: View {
         fetchNote = fetchNote ?? (sourceURL != nil ? "已读取订阅内容" : nil)
 
         if let failure = built.failure {
-            // 特殊兜底：行扫描没认出来的结构化 YAML，交给内置内核 `-t` 裁决（Verge 同样以内核解析为准）。
+            // 行扫描没认出来的结构化 YAML，交给内置内核 `-t` 裁决。
             if built.canTryKernelFallback {
                 draft = SubscriptionSniff.normalize(text)
                 log("[订阅导入] 行扫描未命中白名单键（\(built.headline)），内容疑似 YAML，正在交由内置 mihomo -t 内核预检裁决…")
@@ -370,8 +363,8 @@ struct YamlImportSheet: View {
         busy = false
     }
 
-    /// 核心校验流程：不改动外部 `busy`（调用方可能已持有 busy，如下载完成后），
-    /// 也绝不覆盖用户在编辑器里手动写的内容（`preserveEditorText == true`）。
+    /// 不改动外部 `busy`（调用方可能已持有），`preserveEditorText == true` 时也
+    /// 不覆盖用户在编辑器里手动写的内容。
     private func runValidation(preserveEditorText: Bool, prebuilt: ImportPreview? = nil, allowKernelAccept: Bool = false) async {
         err = nil; diagnosis = nil
         let content = SubscriptionSniff.normalize(draft)
@@ -430,7 +423,6 @@ struct YamlImportSheet: View {
         let (formatted, note) = YamlTextTools.format(draft)
         draft = formatted
         statusMessage = note
-        // 格式化只做空格/Tab/空行归一；若内容非空则立即重新预检刷新快照。
         Task { await validateDraft(showPreviewStage: false) }
     }
 
@@ -476,7 +468,7 @@ struct YamlImportSheet: View {
     private func save(apply: Bool) async {
         guard canSaveDraft else { return }
         if apply, draft != savedContent {
-            // 安全兜底：用户改了编辑器但没点重新校验就按了快捷键
+            // 用户可能改了编辑器但没点重新校验就按了快捷键。
             await validateDraft(showPreviewStage: true)
             guard draft == savedContent, !fatalContent, diagnosis == nil else { return }
         }
@@ -511,7 +503,6 @@ struct YamlImportSheet: View {
     }
 }
 
-// 便捷入口：保持旧两个 Sheet 名称可用，内部走统一实现
 struct ImportRemoteSheet: View {
     var body: some View { YamlImportSheet(source: .remote) }
 }
@@ -554,7 +545,7 @@ enum ImportPreviewBuilder {
                     ? "已从节点链接列表转换为 mihomo 配置"
                     : "已转换；跳过 \(normalized.skipped.count) 条：\(normalized.skipped.prefix(3).joined(separator: "；"))\(normalized.skipped.count > 3 ? " 等" : "")"
             } else {
-                // 链接列表解析全军覆没时同样进编辑器可改，不要直接清空让用户丢内容
+                // 全部解析失败时也保留内容进编辑器，不让用户丢内容。
                 result.failure = ImportDiagnostics.message(for: sniff)
                 result.content = SubscriptionSniff.normalize(text)
                 result.note = normalized.skipped.isEmpty ? nil : normalized.skipped.prefix(3).joined(separator: "；")
@@ -585,7 +576,6 @@ enum ImportPreviewBuilder {
     }
 }
 
-/// 写盘/应用前的内核预检（`runValidationProcess` 自带 12s 硬超时，不会无限转圈）。
 @MainActor
 enum ImportPreflight {
     enum Verdict: Equatable {
@@ -608,7 +598,6 @@ enum ImportPreflight {
     }
 }
 
-/// 诊断详情：内核原文 + 中文结论 + 出错行 + 建议，可整段复制给支持/机场。
 struct ImportDiagnosisSheet: View {
     let diagnosis: ImportDiagnostics.Diagnosis
     @Environment(\.dismiss) var dismiss

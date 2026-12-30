@@ -3,20 +3,13 @@ import AppKit
 
 // MARK: - Design Tokens
 //
-// Single source of truth for the ClashHalo design system.
-// Spec: Docs/design.md
-// Theme: system Light / Dark via dynamic NSColor providers. No page-level scheme lock.
-// Brand: single PANTONE Medium Purple U accent (#65428A digital approx).
+// Single source of truth for the ClashHalo design system. Spec: Docs/design.md
 
 enum DS {
 
     // MARK: Colors
 
     enum Palette {
-        /// Build a Light/Dark dynamic color from two `NSColor`s. Single factory
-        /// for every themed token below — collapses the repeated
-        /// `bestMatch(from:[.darkAqua,.aqua]) == .darkAqua ? … : …` boilerplate
-        /// into one place so the dark/light branch logic can never drift per color.
         static func dyn(_ name: String, light: NSColor, dark: NSColor) -> Color {
             Color(nsColor: NSColor(name: name, dynamicProvider: { appearance in
                 appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
@@ -25,71 +18,50 @@ enum DS {
 
         // MARK: Brand
 
-        /// Brand accent — PANTONE Medium Purple U (#65428A). Primary actions, selection, TUN-on.
-        /// Light uses the uncoated digital approx; Dark lifts value for contrast on dark surfaces.
         static let accent = dyn("DS.accent", light: NSColor(srgbRed: 0x65 / 255.0, green: 0x42 / 255.0, blue: 0x8A / 255.0, alpha: 1), dark: NSColor(srgbRed: 0xB3 / 255.0, green: 0x96 / 255.0, blue: 0xE0 / 255.0, alpha: 1))
 
-        /// Selected list / chip fill over accent.
         static let accentSoft = dyn("DS.accentSoft", light: NSColor(srgbRed: 0x65 / 255.0, green: 0x42 / 255.0, blue: 0x8A / 255.0, alpha: 0.14), dark: NSColor(srgbRed: 0xB3 / 255.0, green: 0x96 / 255.0, blue: 0xE0 / 255.0, alpha: 0.20))
 
-        /// Strong accent for emphasis strokes / text on light fills.
         static let accentStrong = dyn("DS.accentStrong", light: NSColor(srgbRed: 0x4A / 255.0, green: 0x2F / 255.0, blue: 0x6B / 255.0, alpha: 1), dark: NSColor(srgbRed: 0xC9 / 255.0, green: 0xB4 / 255.0, blue: 0xEE / 255.0, alpha: 1))
 
         // MARK: Surfaces — relative roles (canvas / chrome / sidebar / surface / inset / control)
         //
-        // Invariant: sidebar and chrome are NEVER brighter than canvas; a surface
-        // is always brighter than canvas; inset and control wells are always
-        // darker than the parent surface they sit on. Docs/design.md §2.
+        // Invariant: sidebar and chrome are never brighter than canvas, and a surface
+        // is always brighter than canvas. Docs/design.md §2.
 
-        /// Canvas (`windowBg`) — main content floor. Neutral cool grey.
         static let windowBg = dyn("DS.windowBg", light: NSColor(srgbRed: 0xF4 / 255.0, green: 0xF3 / 255.0, blue: 0xF0 / 255.0, alpha: 1), dark: NSColor(srgbRed: 0x19 / 255.0, green: 0x19 / 255.0, blue: 0x19 / 255.0, alpha: 1))
 
-        /// Sidebar — always half a step darker than canvas in both Light and Dark.
         static let sidebarBg = dyn("DS.sidebarBg", light: NSColor(srgbRed: 0xEA / 255.0, green: 0xE9 / 255.0, blue: 0xE4 / 255.0, alpha: 1), dark: NSColor(srgbRed: 0x13 / 255.0, green: 0x13 / 255.0, blue: 0x13 / 255.0, alpha: 1))
 
-        /// Top toolbar / filter strip — same fill as canvas so there is no third
-        /// bright band between window title bar and content; separated by `separator`.
+        /// Same fill as canvas, so there is no third bright band above the content.
         static let chromeBg = dyn("DS.chromeBg", light: NSColor(srgbRed: 0xF4 / 255.0, green: 0xF3 / 255.0, blue: 0xF0 / 255.0, alpha: 1), dark: NSColor(srgbRed: 0x19 / 255.0, green: 0x19 / 255.0, blue: 0x19 / 255.0, alpha: 1))
 
-        /// Surface — elevated card / panel / sheet background. Only for top-level surfaces
-        /// or topology node glyphs, never for nested wells inside a card (use `insetBg`).
+        /// Only for top-level surfaces or topology node glyphs, never for nested wells
+        /// inside a card (use `insetBg`).
         static let surfaceBg = dyn("DS.surfaceBg", light: NSColor.white, dark: NSColor(srgbRed: 0x21 / 255.0, green: 0x21 / 255.0, blue: 0x21 / 255.0, alpha: 1))
-        /// Back-compat alias for `surfaceBg`. New code must use `surfaceBg` (design-audit enforces it outside DesignTokens.swift).
+        /// Back-compat alias. New code must use `surfaceBg` (design-audit enforces it outside this file).
         static let cardBg = surfaceBg
 
-        /// Inset well (`insetBg`) — grouped / nested surface INSIDE a card.
-        /// Always slightly darker than `cardBg` so nested rows never float white-on-white.
+        /// Nested surface inside a card. Slightly darker than `surfaceBg` so nested rows
+        /// never float white-on-white.
         static let insetBg = dyn("DS.insetBg", light: NSColor(srgbRed: 0xF6 / 255.0, green: 0xF5 / 255.0, blue: 0xF2 / 255.0, alpha: 1), dark: NSColor(srgbRed: 0x1B / 255.0, green: 0x1B / 255.0, blue: 0x1B / 255.0, alpha: 1))
 
-        /// Input well (`controlBg`) — text fields, menu picker wells, segmented tracks.
-        /// Light: recessed darker than both `windowBg` and `cardBg`. Dark: lifted to
-        /// `3A3A3C` (one step brighter than `cardBg`) + `controlBorder` so fields
-        /// separate from dark cards without muddy blacks. Never equals `cardBg`.
+        /// Input well: text fields, menu picker wells, segmented tracks. Recessed in Light but
+        /// lifted above `surfaceBg` in Dark, so fields separate from dark cards.
         static let controlBg = dyn("DS.controlBg", light: NSColor(srgbRed: 0xEE / 255.0, green: 0xED / 255.0, blue: 0xE8 / 255.0, alpha: 1), dark: NSColor(srgbRed: 0x2D / 255.0, green: 0x2D / 255.0, blue: 0x2B / 255.0, alpha: 1))
 
-        /// Overlay — floating popovers / tooltips / toasts (paired with material or shadow).
         static let overlayBg = dyn("DS.overlayBg", light: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.96), dark: NSColor(srgbRed: 0x2A / 255.0, green: 0x2A / 255.0, blue: 0x28 / 255.0, alpha: 0.96))
-        /// Ink — high-contrast monochrome primary CTA (Cursor-like discipline).
         static let ink = dyn("DS.ink", light: NSColor(srgbRed: 0x1F / 255.0, green: 0x1F / 255.0, blue: 0x1D / 255.0, alpha: 1), dark: NSColor(srgbRed: 0xF2 / 255.0, green: 0xF1 / 255.0, blue: 0xEC / 255.0, alpha: 1))
         static let onInk = dyn("DS.onInk", light: NSColor.white, dark: NSColor(srgbRed: 0x1F / 255.0, green: 0x1F / 255.0, blue: 0x1D / 255.0, alpha: 1))
-        /// Off-state switch track: clearly legible against both light cards and dark `surfaceBg`
-        /// (old `secondary.opacity(0.22)` washed out in Dark mode).
         static let switchOff = dyn("DS.switchOff", light: NSColor(white: 0, alpha: 0.16), dark: NSColor(white: 1, alpha: 0.22))
-        /// Disabled switch track (off): fixed mid-grey fill (never opacity-stacked)
-        /// so the opaque white thumb stays legible against it on white cards.
+        /// Fixed fill, never opacity-stacked, so the white thumb stays legible on white cards.
         static let switchOffDisabled = dyn("DS.switchOffDisabled", light: NSColor(white: 0, alpha: 0.28), dark: NSColor(white: 1, alpha: 0.28))
-        /// Neutral badge capsule fill (count / type tags). Slightly stronger than `hairline`
-        /// so a capsule reads as a chip rather than a faint smudge.
         static let neutralBadge = dyn("DS.neutralBadge", light: NSColor(white: 0, alpha: 0.09), dark: NSColor(white: 1, alpha: 0.12))
-        /// Text color on a focused system Table/List selection row (always white in both themes).
         static let selectionText = dyn("DS.selectionText", light: NSColor.white, dark: NSColor.white)
-        /// Badge capsule fill on a selection row (22% white over the blue highlight).
         static let selectionBadge = dyn("DS.selectionBadge", light: NSColor(white: 1, alpha: 0.22), dark: NSColor(white: 1, alpha: 0.22))
-        /// Secondary-toned text that stays legible ON a badge fill (plain `.secondary` on
-        /// `neutralBadge` measures ~3.8:1 — below WCAG 4.5:1). Use with `neutralBadge` or
-        /// `accentSoft` capsules.
+        /// Text on a `neutralBadge` or `accentSoft` fill. Plain `.secondary` on `neutralBadge`
+        /// measures ~3.8:1, below WCAG 4.5:1.
         static let badgeText = dyn("DS.badgeText", light: NSColor(white: 0, alpha: 0.72), dark: NSColor(white: 1, alpha: 0.78))
-        /// Selected neutral pill fill for segmented controls.
         static let segSelected = dyn("DS.segSelected", light: NSColor.white, dark: NSColor(srgbRed: 0x3A / 255.0, green: 0x39 / 255.0, blue: 0x36 / 255.0, alpha: 1))
 
         // MARK: Status
@@ -100,9 +72,8 @@ enum DS {
 
         static let error = dyn("DS.error", light: NSColor(srgbRed: 0xE0 / 255.0, green: 0x35 / 255.0, blue: 0x2B / 255.0, alpha: 1), dark: NSColor(srgbRed: 0xFF / 255.0, green: 0x45 / 255.0, blue: 0x3A / 255.0, alpha: 1))
 
-        // Text-safe semantic variants. The vivid status colors above stay for
-        // dots, chart strokes and fills; body-sized text uses these darker Light
-        // variants to clear WCAG 4.5:1 on white / card surfaces.
+        // Use these for text. The vivid status colors above are for dots, chart strokes
+        // and fills; these variants clear WCAG 4.5:1 on white / card surfaces.
         static let okText = dyn("DS.okText", light: NSColor(srgbRed: 0x1B / 255.0, green: 0x7F / 255.0, blue: 0x2A / 255.0, alpha: 1), dark: NSColor(srgbRed: 0x4A / 255.0, green: 0xDE / 255.0, blue: 0x80 / 255.0, alpha: 1))
         static let warnText = dyn("DS.warnText", light: NSColor(srgbRed: 0x8A / 255.0, green: 0x5A / 255.0, blue: 0x00 / 255.0, alpha: 1), dark: NSColor(srgbRed: 0xFF / 255.0, green: 0xD6 / 255.0, blue: 0x0A / 255.0, alpha: 1))
         static let infoText = dyn("DS.infoText", light: NSColor(srgbRed: 0x00 / 255.0, green: 0x5F / 255.0, blue: 0xCC / 255.0, alpha: 1), dark: NSColor(srgbRed: 0x64 / 255.0, green: 0xD2 / 255.0, blue: 0xFF / 255.0, alpha: 1))
@@ -112,12 +83,10 @@ enum DS {
 
         static let info = dyn("DS.info", light: NSColor(srgbRed: 0x00 / 255.0, green: 0x7A / 255.0, blue: 0xFF / 255.0, alpha: 1), dark: NSColor(srgbRed: 0x64 / 255.0, green: 0xD2 / 255.0, blue: 0xFF / 255.0, alpha: 1))
 
-        /// Upload traffic series / labels.
         static let upload = dyn("DS.upload", light: NSColor(srgbRed: 0xE0 / 255.0, green: 0x45 / 255.0, blue: 0x45 / 255.0, alpha: 1), dark: NSColor(srgbRed: 0xFF / 255.0, green: 0x6B / 255.0, blue: 0x6B / 255.0, alpha: 1))
 
-        /// Download traffic series / labels.
-        /// Data-viz color — independent of brand accent so charts stay readable
-        /// when the product theme changes (e.g. Medium Purple U).
+        /// Data-viz color, independent of the brand accent so charts stay readable
+        /// when the product theme changes.
         static let download = dyn("DS.download", light: NSColor(srgbRed: 0x16 / 255.0, green: 0xB3 / 255.0, blue: 0x72 / 255.0, alpha: 1), dark: NSColor(srgbRed: 0x30 / 255.0, green: 0xD1 / 255.0, blue: 0x98 / 255.0, alpha: 1))
 
         // MARK: Network role colors (拓扑)
@@ -132,9 +101,8 @@ enum DS {
 
         static let roleOther = dyn("DS.roleOther", light: NSColor(srgbRed: 0x8E / 255.0, green: 0x8E / 255.0, blue: 0x93 / 255.0, alpha: 1), dark: NSColor(srgbRed: 0x98 / 255.0, green: 0x98 / 255.0, blue: 0x9D / 255.0, alpha: 1))
 
-        /// Text-safe counterparts for tinted badges / labels. Role and brand graphic
-        /// colors (`accent`, `info`, `roleZerotier`, …) are tuned for strokes/dots and
-        /// fail 4.5:1 when used as text on a 14% tint of themselves.
+        /// Use these for text. The graphic colors (`accent`, `info`, `roleZerotier`, …) fail
+        /// 4.5:1 when used as text on a 14% tint of themselves.
         static let accentText = dyn("DS.accentText", light: NSColor(srgbRed: 0x5B / 255.0, green: 0x3A / 255.0, blue: 0x7D / 255.0, alpha: 1), dark: NSColor(srgbRed: 0xC9 / 255.0, green: 0xB4 / 255.0, blue: 0xEE / 255.0, alpha: 1))
         static let rolePhysicalText = infoText
         static let roleTailscaleText = infoText
@@ -147,25 +115,19 @@ enum DS {
         static let fillFaint = Color.primary.opacity(0.04)
         static let fill      = Color.primary.opacity(0.07)
         static let hairline  = Color.primary.opacity(0.08)
-        /// Card / control outline. Light keeps a soft edge (not a hard wireframe);
-        /// structure comes from shadow + surface lift as much as stroke.
+        /// Deliberately soft: structure comes from shadow and surface lift as much as stroke.
         static let border = dyn("DS.border", light: NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.06), dark: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.10))
-        /// Crisper hairline for controls (buttons, inputs, pickers) than card `border`.
         static let controlBorder = dyn("DS.controlBorder", light: NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.11), dark: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.14))
         static let separator = dyn("DS.separator", light: NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.05), dark: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.08))
 
-        /// Ambient card shadow (outer soft lift) — light only; dark relies on surface lift.
         static let cardShadow = dyn("DS.cardShadow", light: NSColor(srgbRed: 0x1F / 255.0, green: 0x1C / 255.0, blue: 0x17 / 255.0, alpha: 0.05), dark: NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0))
 
-        /// Tight contact shadow under cards — light only; pairs with `cardShadow`.
         static let cardShadowContact = dyn("DS.cardShadowContact", light: NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.04), dark: NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0))
 
-        /// Floating overlay shadow (`dsOverlayChrome`): visible in BOTH themes —
-        /// Light needs lift to separate from white `surfaceBg`; Dark needs real
-        /// drop shadow since `cardShadow` is transparent there.
+        /// Must be visible in both themes: Dark needs a real drop shadow because
+        /// `cardShadow` is transparent there.
         static let overlayShadow = dyn("DS.overlayShadow", light: NSColor(white: 0, alpha: 0.12), dark: NSColor(white: 0, alpha: 0.45))
 
-        /// Stronger stroke for floating overlays (1pt `strokeBorder`, never clipped).
         static let overlayBorder = dyn("DS.overlayBorder", light: NSColor(white: 0, alpha: 0.12), dark: NSColor(white: 1, alpha: 0.18))
     }
 
@@ -192,30 +154,21 @@ enum DS {
     }
 
     // MARK: Motion
-    // Spec: Docs/design.md §10. Deliberately no route / segmented tokens —
+    // Spec: Docs/design.md §10. Deliberately no route / segmented tokens:
     // those stay system-default with no custom spring or large transitions.
 
     enum Motion {
-        /// Button press scale settle.
         static let press = Animation.easeOut(duration: 0.12)
-        /// Toast enter / leave.
         static let toast = Animation.spring(duration: 0.3)
-        /// Small UI micro-interactions (e.g. proxy group collapse).
         static let micro = Animation.easeInOut(duration: 0.18)
-        /// List row hover / focus ring settle.
         static let hover = Animation.easeOut(duration: 0.12)
-        /// Numeric text value change (paired with `.contentTransition(.numericText())`).
         static let numeric = Animation.easeOut(duration: 0.16)
-        /// Chart data refresh interpolation.
         static let chart = Animation.easeInOut(duration: 0.24)
         /// Data-driven topology flow; disabled when there is no real traffic.
         static let flow = Animation.linear(duration: 0.8)
-        /// How long a toast stays visible before auto-dismiss.
         static let toastHold: TimeInterval = 2.4
 
-        /// Honor the system "Reduce Motion" accessibility setting: returns `nil`
-        /// (no animation — SwiftUI applies the state change instantly) when the
-        /// user has asked for reduced motion, otherwise the given animation.
+        /// Returns `nil` (no animation) when the user has asked for reduced motion.
         /// Use at call sites via `.animation(DS.Motion.resolve(.toast, reduce: x), …)`.
         static func resolve(_ animation: Animation?, reduce: Bool) -> Animation? {
             reduce ? nil : animation
@@ -223,10 +176,8 @@ enum DS {
     }
 
     // MARK: Progress
-    // Keep ProgressView sizes consistent across chrome (sidebar/menu) and forms.
 
     enum Progress {
-        /// Scale applied on top of `.controlSize(.mini)` for dense chrome rows.
         static let miniScale: CGFloat = 0.7
     }
 
@@ -239,7 +190,6 @@ enum DS {
         static let xl:   CGFloat = 28
         static let hero: CGFloat = 48
 
-        /// Prefer this over raw `.font(.system(size: DS.Icon.x))` at call sites.
         static func font(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
             .system(size: size, weight: weight)
         }
@@ -249,35 +199,23 @@ enum DS {
 
     enum Layout {
         static let fieldTrailing: CGFloat = 160
-        /// Shared height for text fields, menu pickers, tabs, and toolbar controls.
         static let controlHeight: CGFloat = 32
-        /// Top chrome band height shared by sidebar header and content toolbars.
-        /// `m + controlHeight + m` — keeps the bottom Divider aligned across columns.
+        /// Shared by sidebar header and content toolbars so the bottom Divider stays aligned
+        /// across columns.
         static let chromeHeight: CGFloat = Spacing.m + controlHeight + Spacing.m
-        /// Horizontal inset shared by toolbar strips, table/list content, and sidebar header/footer.
         static let pageContentInset: CGFloat = Spacing.xl
-        /// Unified vertical inset between top chrome bottom divider and first content row (16pt).
         static let contentTopInset: CGFloat = Spacing.l
-        /// Unified bottom padding below all page content / lists / tables (20pt).
         static let contentBottomInset: CGFloat = Spacing.xl
-        /// Fixed height of each status row in the sidebar bottom status footer (matches nav row height: 20 + 8×2 = 36pt).
         static let sidebarStatusRowHeight: CGFloat = 36
         static let statHeight:    CGFloat = 64
         static let cardRow:       CGFloat = 208
-        /// Config profile cards share a fixed min height so active/inactive CTAs don't change size.
         static let profileCardMinHeight: CGFloat = 148
-        /// Sidebar column width — roomier than 200/220 so labels and section headers breathe.
         static let sidebarMin:    CGFloat = 212
         static let sidebarIdeal:  CGFloat = 236
         static let sidebarMax:    CGFloat = 280
-        /// Sidebar nav row vertical inset (each side) — 8pt grid.
         static let sidebarRowVInset: CGFloat = Spacing.s
-        /// Shared vertical spacing between navigation rows in sidebar & settings rail.
         static let navRowSpacing: CGFloat = 2
-        /// Extra gap under app header before the first section ("监控").
         static let sidebarSectionTop: CGFloat = Spacing.m
-        /// Menu-bar panel scroll-area cap (UI-12): with 20 groups + 10 profiles
-        /// the middle scrolls while header / bottom action row stay reachable.
         static let menuBarPanelMaxHeight: CGFloat = 560
     }
 
@@ -300,15 +238,11 @@ enum DS {
 }
 
 // MARK: - Type scale
-//
-// 22 page title · 17 section · 13 label · 12 body · 11 caption · 20 stat.
 
 extension Color {
-    /// On a focused system Table/List selection row the background is the system
-    /// accent blue, which does NOT invert explicitly colored text. Wrap any custom
-    /// `foregroundColor` inside a selectable row with `.dsSelectable(selected:)` so
-    /// the text switches to `selectionText` (white) when selected. For graphic or
-    /// status text on unselected rows prefer the `*Text` variants anyway.
+    /// The system selection row background does not invert explicitly colored text. Wrap any
+    /// custom `foregroundColor` inside a selectable row with this so the text turns white
+    /// when selected.
     func dsSelectable(_ selected: Bool) -> Color {
         selected ? DS.Palette.selectionText : self
     }
@@ -332,7 +266,6 @@ extension Font {
 
 // MARK: - Controls
 
-/// One option shared by the fixed-height segmented and menu controls.
 struct DSChoice<Value: Hashable>: Identifiable {
     let value: Value
     let title: String
@@ -347,19 +280,14 @@ struct DSChoice<Value: Hashable>: Identifiable {
     var id: Value { value }
 }
 
-/// Capsule-slider segmented control (Docs/design.md §6.8).
-/// Track + inset selected capsule; equal-width segments; 32pt / radius 6.
-/// We deliberately do not use AppKit's segmented picker: its visual bezel
-/// varies between 24, 28 and 33pt across control sizes.
+/// AppKit's segmented picker is deliberately not used: its bezel varies between
+/// 24, 28 and 33pt across control sizes.
 struct DSSegmentedControl<Value: Hashable>: View {
     @Binding var selection: Value
     let choices: [DSChoice<Value>]
-    /// `.disabled()` only blocks hits — it does NOT dim custom `.plain` chrome.
-    /// Read the environment here so the five-state contract (§5.6, opacity 0.45)
-    /// also holds for segmented controls rendered outside DSButtonStyle.
+    /// `.disabled()` only blocks hits; it does not dim custom `.plain` chrome.
     @Environment(\.isEnabled) private var isEnabled
 
-    /// Inset between track edge and selected capsule (all sides).
     private let capsuleInset: CGFloat = 2
 
     var body: some View {
@@ -412,7 +340,6 @@ struct DSSegmentedControl<Value: Hashable>: View {
     }
 }
 
-/// A small inline "已修改" badge + per-row restore-default action.
 struct SettingsModifiedIndicator: View {
     var label: String = ""
     var isEnabled: Bool = true
@@ -443,24 +370,16 @@ struct SettingsModifiedIndicator: View {
     }
 }
 
-/// 紧凑开关（32×18pt）。
+/// 紧凑开关（32×18pt）。不用系统 `Toggle(.switch)`：`NSSwitch` 固有尺寸是 54×24pt，
+/// `controlSize` 对它无效，在侧栏 footer 里会高出整行文字。
 ///
-/// 为什么不用系统 `Toggle(.switch)`：当前 macOS 的 `NSSwitch` 固有尺寸是
-/// **54×24pt**（2026-10-20 用原生 NSSwitch 离屏渲染实测，`intrinsicContentSize`
-/// 也是 54×24），滑块本身是扁胶囊。放进 236pt 宽的侧栏 footer、旁边只有 12pt
-/// 文字时，它比整行文字高出一大截，视觉上压过内容——这不是尺寸设置错误，
-/// 系统开关没有可调尺寸（`controlSize` 对它无效）。
-///
-/// 语义仍是「开关」：点击切换、开态填充 `onColor`、关态灰轨、禁用降透明。
-/// 状态由调用方持有（非乐观 UI：点完等真实状态回来才动），所以这里只要一个 action。
+/// 状态由调用方持有（非乐观 UI）：点击后等真实状态回来才动。
 struct DSCompactSwitch: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let isOn: Bool
-    /// Quiet Precision: nil = generic business switch using monochrome `ink` track
-    /// paired with `onInk` thumb (Light: dark track + light thumb; Dark: light track
-    /// + dark thumb — previously hardcoded white thumb blended into the white Dark
-    /// track). Semantic switches pass `ok` (Proxy) or `accent` (TUN) and get a white
-    /// thumb on the colored track.
+    /// nil = monochrome `ink` track with an `onInk` thumb (a white thumb would blend into the
+    /// white Dark track). Semantic switches pass `ok` (Proxy) or `accent` (TUN) and get a
+    /// white thumb.
     var onColor: Color? = nil
     var isEnabled: Bool = true
     var accessibilityText: String = ""
@@ -482,9 +401,8 @@ struct DSCompactSwitch: View {
     var body: some View {
         Button(action: action) {
             ZStack(alignment: isOn ? .trailing : .leading) {
-                // Dim ONLY the track when disabled — dimming the whole ZStack made
-                // the white thumb translucent over a light track, so a disabled
-                // switch in Light mode looked like a solid grey blob (position unreadable).
+                // Dim only the track when disabled: dimming the whole ZStack makes the
+                // thumb translucent and the switch position unreadable in Light mode.
                 Capsule(style: .continuous)
                     .fill(trackColor)
                 Circle()
@@ -507,10 +425,6 @@ struct DSCompactSwitch: View {
     }
 }
 
-/// 设置页标准开关行：左侧 `dsBody` 标签（可带「已修改」徽标），右侧开关槽固定在
-/// `DS.Layout.fieldTrailing` 宽并垂直居中。外层 HStack 显式 `height: 34`（18pt 开关
-/// + 上下 8pt）并默认 `alignment: .center`，避免 `SettingsModifiedIndicator` 的
-/// borderless 按钮把行撑高后导致文字与开关中心错位。
 struct SettingsSwitchRow<LabelExtra: View>: View {
     let label: String
     let isOn: Bool
@@ -542,10 +456,6 @@ extension SettingsSwitchRow where LabelExtra == EmptyView {
     }
 }
 
-/// Fixed 32pt menu selector. A popover list is used instead of SwiftUI `Menu`,
-/// whose AppKit button cell adds variable 24–33pt native chrome.
-/// Unified 32pt search field: magnifier + plain field + optional clear button.
-/// Replaces page-local search chrome stacks.
 struct DSSearchField: View {
     let placeholder: String
     @Binding var text: String
@@ -594,13 +504,13 @@ struct DSMenuPicker<Value: Hashable>: View {
     @Binding var selection: Value
     let choices: [DSChoice<Value>]
     var accessibilityLabel: String = ""
-    /// Same as DSSegmentedControl: `.disabled()` does not dim `.plain` chrome.
+    /// `.disabled()` does not dim `.plain` chrome.
     @Environment(\.isEnabled) private var isEnabled
     @State private var isPresented = false
 
     private var current: DSChoice<Value>? {
         if let match = choices.first(where: { $0.value == selection }) { return match }
-        // Preserve an out-of-list raw value (e.g. stale target) rather than "—".
+        // Show an out-of-list raw value (e.g. stale target) rather than "—".
         if let text = selection as? String, !text.isEmpty {
             return DSChoice(text, selection)
         }
@@ -679,7 +589,6 @@ struct DSMenuPicker<Value: Hashable>: View {
     }
 }
 
-/// Visual variants for standard 32pt text actions.
 enum DSButtonVariant {
     case secondary
     case prominent
@@ -688,9 +597,8 @@ enum DSButtonVariant {
     case plain
 }
 
-/// Forces icon+title into a single centered HStack. Default `Label` layout on
-/// macOS can leave the title optically off-center inside a fixed 32pt chrome
-/// (especially with SF Symbols of uneven advance).
+/// The default `Label` layout on macOS can leave the title optically off-center
+/// inside a fixed 32pt chrome.
 private struct DSButtonLabelStyle: LabelStyle {
     func makeBody(configuration: Configuration) -> some View {
         HStack(spacing: DS.Spacing.xs) {
@@ -704,7 +612,6 @@ private struct DSButtonLabelStyle: LabelStyle {
     }
 }
 
-/// The actual button chrome, not just an outer layout frame.
 struct DSButtonStyle: ButtonStyle {
     let variant: DSButtonVariant
     @Environment(\.isEnabled) private var isEnabled
@@ -756,13 +663,10 @@ struct DSButtonStyle: ButtonStyle {
             .lineLimit(1)
             .foregroundStyle(foreground)
             .padding(.horizontal, DS.Spacing.m)
-            // Center the label group in both axes inside the 32pt chrome; hug
-            // content width so toolbar buttons don't stretch after Spacer.
             .frame(height: DS.Layout.controlHeight, alignment: .center)
             .fixedSize(horizontal: true, vertical: false)
             .background(DS.Shape.control().fill(fill))
-            // strokeBorder keeps the full 1pt inside the 32pt bounds (stroke() was
-            // half-clipped by clipShape, leaving secondary buttons at 0.5pt).
+            // strokeBorder, not stroke(): clipShape would clip half of the 1pt line.
             .overlay(DS.Shape.control().strokeBorder(strokeColor, lineWidth: 1))
             .clipShape(DS.Shape.control())
             .contentShape(DS.Shape.control())
@@ -787,8 +691,7 @@ struct DSTextFieldStyle: TextFieldStyle {
     }
 }
 
-/// `.disabled()` does not dim plain-style text fields. Applied by `inputStyle()`
-/// so every input well honors the §5.6 disabled contract (opacity 0.45) in both themes.
+/// `.disabled()` does not dim plain-style text fields.
 private struct DSInputDisabledDim: ViewModifier {
     @Environment(\.isEnabled) private var isEnabled
     func body(content: Content) -> some View {
@@ -797,14 +700,11 @@ private struct DSInputDisabledDim: ViewModifier {
 }
 
 extension View {
-    /// Apply standard input field styling (fixed height, matches menu pickers).
     func inputStyle() -> some View {
         self.textFieldStyle(DSTextFieldStyle())
             .modifier(DSInputDisabledDim())
     }
 
-    /// Dense chrome spinner (sidebar / menu-bar busy rows). Prefer this over
-    /// ad-hoc `scaleEffect(0.7)` so all busy indicators match.
     @ViewBuilder
     func dsMiniProgress() -> some View {
         ProgressView()
@@ -812,8 +712,6 @@ extension View {
             .scaleEffect(DS.Progress.miniScale)
     }
 
-    /// Toolbar / filter search field chrome (plain field + control surface).
-    /// Fixed to `DS.Layout.controlHeight` (32) to match tabs / buttons / inputs.
     func dsSearchFieldChrome(maxWidth: CGFloat? = 280) -> some View {
         self
             .padding(.horizontal, DS.Spacing.s)
@@ -823,17 +721,14 @@ extension View {
             .overlay(DS.Shape.control().stroke(DS.Palette.controlBorder, lineWidth: 1))
     }
 
-    /// Deprecated: native Picker chrome is not dimensionally stable. Use
-    /// `DSMenuPicker` or `DSSegmentedControl` instead.
+    /// Native Picker chrome is not dimensionally stable.
     @available(*, deprecated, message: "Use DSMenuPicker")
     func dsMenuControl() -> some View { self.frame(height: DS.Layout.controlHeight) }
 
-    /// Deprecated: native Picker chrome is not dimensionally stable. Use
-    /// `DSSegmentedControl` instead.
+    /// Native Picker chrome is not dimensionally stable.
     @available(*, deprecated, message: "Use DSSegmentedControl")
     func dsActionControl() -> some View { self.frame(height: DS.Layout.controlHeight) }
 
-    /// A standard text action with actual 32pt button chrome.
     func dsButton(_ variant: DSButtonVariant = .secondary) -> some View {
         self.buttonStyle(DSButtonStyle(variant))
     }
@@ -843,13 +738,6 @@ extension View {
         self.frame(height: DS.Layout.controlHeight)
     }
 
-    /// Top-level card chrome (design.md §5): fill + soft edge + dual light-only shadow.
-    /// Default radius is `DS.Radius.card` (10). Use for page-grid sibling cards
-    /// (`Card`, dashboard BarStat/MiniStat, profile cards). Nested surfaces
-    /// inside a card must step down to `control` (6) — see nested-radius cascade.
-    ///
-    /// Light: weak stroke + ambient/contact shadows → boundary without wireframe.
-    /// Dark: stroke only (shadows are transparent).
     func dsCardChrome(radius: CGFloat = DS.Radius.card) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         return self
@@ -859,10 +747,8 @@ extension View {
             .shadow(color: DS.Palette.cardShadow, radius: 16, x: 0, y: 6)
     }
 
-    /// Nested inset surface INSIDE a top-level card — uses `insetBg` (slightly
-    /// darker than `cardBg`) + `border` + `Radius.control` (6), no ambient shadow.
-    /// Do **not** fill nested wells with `cardBg` (white-on-white). For floating
-    /// popovers / hover tooltips use `overlayBg` via `dsOverlayChrome()` instead.
+    /// Nested inset surface inside a top-level card. For floating popovers / hover
+    /// tooltips use `dsOverlayChrome()` instead.
     func dsInsetChrome(radius: CGFloat = DS.Radius.control) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         return self
@@ -875,7 +761,6 @@ extension View {
         dsInsetChrome(radius: radius)
     }
 
-    /// Floating overlay / tooltip / popover card — `overlayBg` + border + soft lift.
     func dsOverlayChrome(radius: CGFloat = DS.Radius.control) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         return self
@@ -885,9 +770,7 @@ extension View {
             .shadow(color: DS.Palette.overlayShadow, radius: 16, x: 0, y: 6)
     }
 
-    /// Wrap native `List` / `Table` into a top-level `surface` container with a
-    /// single defined background instead of letting AppKit's default container
-    /// colour clash with `windowBg`.
+    /// Hides AppKit's default `List` / `Table` container colour, which clashes with `windowBg`.
     func dsTableSurface(topPadding: CGFloat = DS.Layout.contentTopInset) -> some View {
         self
             .scrollContentBackground(.hidden)
@@ -902,8 +785,6 @@ extension View {
             .padding(.bottom, DS.Layout.contentBottomInset)
     }
 
-    /// Standard outer padding for ScrollView content blocks on page grids:
-    /// horizontal `pageContentInset` (20), top `contentTopInset` (16), bottom `contentBottomInset` (20).
     func dsPageScrollInsets() -> some View {
         self
             .padding(.horizontal, DS.Layout.pageContentInset)

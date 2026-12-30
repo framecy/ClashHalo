@@ -1,20 +1,12 @@
 import Foundation
 
-/// 把「内核的英文报错 / 抓取失败 / 格式识别结果」翻译成中文诊断。
-///
-/// 旧实现的现状：内核明明返回了精确到行号的错误
-/// （`yaml: line 2: did not find expected '-' indicator`），`setConfig` 把它
-/// 塞进 toast，界面 `lineLimit(2)` 一截，用户只看到半句英文就拿到「已回滚」。
-/// 这里做三件事：拆出**行号**、给出**人能懂的病因**、给出**下一步动作**。
-///
-/// 纯逻辑：无 UI、无进程、无网络。回归 `Tests/ImportDiagnostics`。
+/// 把内核的英文报错 / 抓取失败 / 格式识别结果翻译成中文诊断：行号、病因、下一步动作。
 public enum ImportDiagnostics {
 
     public struct Diagnosis: Equatable {
         public var title: String
-        /// 一句话结论（列表/提示条里显示这一句）。
         public var summary: String
-        /// 内核报错里的行号（1-based，可空）。
+        /// 1-based，可空。
         public var lineNumber: Int?
         /// 出错那一行的内容（已脱敏 + 截断）。
         public var lineExcerpt: String?
@@ -22,7 +14,6 @@ public enum ImportDiagnostics {
         public var detail: String?
         /// 内核原文（诊断弹窗里原样展示，便于搜索/反馈）。
         public var rawMessage: String?
-        /// 下一步该做什么。
         public var suggestion: String
 
         public init(title: String,
@@ -41,7 +32,6 @@ public enum ImportDiagnostics {
             self.suggestion = suggestion
         }
 
-        /// 提示条用的单行文本（标题 + 结论，不再重复原文）。
         public var headline: String {
             summary.isEmpty ? title : "\(title)：\(summary)"
         }
@@ -78,7 +68,6 @@ public enum ImportDiagnostics {
 
         let lineLabel = line.map { "第 \($0) 行" } ?? ""
 
-        // YAML 语法类（占实际故障的绝大多数）
         if lower.contains("did not find expected '-' indicator") {
             return make(
                 "\(lineLabel.isEmpty ? "YAML 列表写法不合法" : lineLabel + "的列表写法不合法")",
@@ -129,9 +118,8 @@ public enum ImportDiagnostics {
                 "升级内核后再试；若仍失败，换一个提供兼容协议的订阅源。"
             )
         }
-        // 网络 / GeoIP / 规则集下载失败：这类错误常被内核挂在某条规则后（如 rules[99] [GEOIP,...]），
-        // 用户会被「行号 + rules[...]」误导去改规则语法。只要报文中出现明确的下载/DNS/出网失败词，
-        // 一律归为「网络或出网口问题」，绝不是 YAML 规则写法错误。
+        // 内核常把下载失败挂在某条规则后（如 rules[99] [GEOIP,...]），用户会被误导去改规则语法。
+        // 只要报文中有明确的下载/DNS/出网失败词，一律归为网络或出网口问题。
         let isMmdbFailure = lower.contains("can't download mmdb")
             || lower.contains("cannot download mmdb")
             || lower.contains("mmdb invalid")
@@ -176,7 +164,7 @@ public enum ImportDiagnostics {
             )
         }
 
-        // 兜底：原文照给，别假装知道病因。
+        // 兜底：给出原文，不猜病因。
         return make(
             "配置无法被内核接受",
             firstLine.count > 160 ? String(firstLine.prefix(160)) + "…" : firstLine,
@@ -312,7 +300,6 @@ public enum ImportDiagnostics {
 
     // MARK: - 工具
 
-    /// 从内核报错里取第一个 `line N` 的行号（1-based）。
     public static func lineNumber(in message: String) -> Int? {
         guard let regex = try? NSRegularExpression(pattern: #"line (\d+)"#) else { return nil }
         let range = NSRange(message.startIndex..., in: message)

@@ -75,7 +75,6 @@ public actor MCPServerCore {
     private var sessions: [String: SessionState] = [:]
     private var rateLimiters: [String: MCPRateLimiter] = [:]
     private var approvals: [String: ApprovalRecord] = [:]
-    /// 已有结果的审批，先完成的在前。
     private var finishedApprovals: [String] = []
     /// 已过期、但还没通知界面的审批。
     private var unreportedExpirations: Set<String> = []
@@ -184,7 +183,6 @@ public actor MCPServerCore {
                 return JSONRPC.success(id: id, result: result)
             }
 
-            // Notifications never receive a response.
             guard let id = request.id else { return nil }
 
             switch request.method {
@@ -237,7 +235,7 @@ public actor MCPServerCore {
     }
 
     private func effectiveScopes(for context: MCPSessionContext) -> Set<MCPScope> {
-        // If a token directory is attached and the token was revoked, fail closed.
+        // A revoked token must fail closed.
         guard context.transport != "uds", let tokenDirectory, let tokenID = context.tokenID else {
             return context.scopes
         }
@@ -245,9 +243,8 @@ public actor MCPServerCore {
     }
 
     private func isOwnerOrPrivileged(_ context: MCPSessionContext, ownerTokenID: String?) -> Bool {
-        // stdio (uds) is a single trusted local user; HTTP tokens are isolated by
-        // tokenID for operations created in this session, while operations
-        // persisted from older versions (ownerTokenID == nil) remain visible.
+        // stdio (uds) is a single trusted local user; HTTP tokens only see their own
+        // operations. Persisted operations without an owner (ownerTokenID == nil) stay visible.
         guard context.transport != "uds", let tokenID = context.tokenID else { return true }
         guard let ownerTokenID else { return true }
         return ownerTokenID == tokenID
@@ -350,7 +347,6 @@ public actor MCPServerCore {
         } else {
             let raw = await tool.handler(args, provider)
             if raw.isError && raw.structured == nil {
-                // Input validation error: no operation record is created.
                 result = raw
             } else {
                 let receipt = recordWrite(toolName: name, args: args, rawResult: raw, context: context)
@@ -372,8 +368,7 @@ public actor MCPServerCore {
         prefix + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased().prefix(12)
     }
 
-    /// Wraps a write tool's payload into a receipt and stores the operation.
-    /// The provider payload convention is:
+    /// Wraps a write tool's payload into a receipt and stores the operation. Payload convention:
     /// `{ state, verified, result, error?, undo? }`.
     private func recordWrite(toolName: String, args: JSONValue, rawResult: MCPToolResult,
                              context: MCPSessionContext, reversibleOverride: Bool? = nil) -> MCPToolResult {
@@ -582,8 +577,7 @@ public actor MCPServerCore {
     }
 
     /// Called by the app when the user approves or denies a pending request.
-    /// Approval executes the stored tool call exactly once and records a
-    /// normal operation receipt.
+    /// Approval executes the stored tool call exactly once.
     public func resolveApproval(id: String, approved: Bool) async -> MCPApprovalView? {
         guard !shutdownFlag.isSet else { return nil }
         pruneExpiredApprovals()
@@ -610,9 +604,8 @@ public actor MCPServerCore {
             return view
         }
 
-        // Re-verify the token's CURRENT scopes and write policy right before
-        // executing. A token revoked or narrowed while the approval was pending
-        // must never be allowed to run with its old privileges.
+        // Re-verify the token's CURRENT scopes right before executing: a token revoked or
+        // narrowed while the approval was pending must not run with its old privileges.
         let currentScopes = effectiveScopes(for: record.context)
         guard currentScopes.contains(currentTool.definition.scope) else {
             var view = record.view
@@ -625,9 +618,8 @@ public actor MCPServerCore {
             return view
         }
 
-        // Mark executing BEFORE awaiting: a concurrent resolveApproval (double
-        // click / retry) sees non-pending and returns immediately instead of
-        // running the side-effecting tool twice.
+        // Mark executing BEFORE awaiting, so a concurrent resolveApproval (double click /
+        // retry) cannot run the side-effecting tool twice.
         var executingView = record.view
         executingView.status = .executing
         updateApproval(id, view: executingView)
