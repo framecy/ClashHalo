@@ -981,7 +981,7 @@ function setDataState(s) {
 }
 function reconnectDemo() {
   setDataState('loading');
-  setTimeout(() => { setDataState('normal'); showToast('已重新连接内核 v1.19.34', 'ok'); }, 900);
+  setTimeout(() => { setDataState('normal'); showToast('已重新连接内核 v1.19.36', 'ok'); }, 900);
 }
 function toggleSidebar() {
   const sb = document.getElementById('sidebar');
@@ -2013,7 +2013,7 @@ function renderGeneral() {
     '</div>';
 
   let aboutPane =
-    '<div class="card" style="align-items:flex-start;gap:14px"><div style="display:flex;align-items:center;gap:14px"><div class="app-icon" style="width:48px;height:48px;font-size:22px;border-radius:12px">C</div><div><div style="font-size:18px;font-weight:600;letter-spacing:-0.2px">ClashHalo</div><div class="muted" style="margin-top:2px">v1.7.0 · build 169 · mihomo v1.19.34</div></div></div><div class="inset" style="width:100%;line-height:1.7">本页为 ClashHalo Quiet Precision 设计规范原型（v3）。<br>所有页面数据均为离线 Mock，不会修改本机网络、DNS、代理或 Helper。</div><button class="btn" onclick="navigate(\'design\')">查看 DS v3 变量与组件规范</button></div>';
+    '<div class="card" style="align-items:flex-start;gap:14px"><div style="display:flex;align-items:center;gap:14px"><div class="app-icon" style="width:48px;height:48px;font-size:22px;border-radius:12px">C</div><div><div style="font-size:18px;font-weight:600;letter-spacing:-0.2px">ClashHalo</div><div class="muted" style="margin-top:2px">v1.7.0 · build 169 · mihomo v1.19.36</div></div></div><div class="inset" style="width:100%;line-height:1.7">本页为 ClashHalo Quiet Precision 设计规范原型（v3）。<br>所有页面数据均为离线 Mock，不会修改本机网络、DNS、代理或 Helper。</div><button class="btn" onclick="navigate(\'design\')">查看 DS v3 变量与组件规范</button></div>';
 
   const mcpPane =
     '<div class="card mb-16">' + cardHd('layers', 'MCP 服务') +

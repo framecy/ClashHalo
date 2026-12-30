@@ -166,8 +166,8 @@ cp -R "$ROOT/Resources/Panels/zashboard/dist" "$RES/Panels/zashboard"
 #     | grep -A3 'darwin-arm64-v.*\.gz"' | grep digest
 # The checksum is verified on the download fallback path; a mismatch aborts
 # the build rather than shipping a corrupted or substituted kernel.
-MIHOMO_VERSION="v1.19.34"
-MIHOMO_SHA256="1a7a20eca63fbbaec90137717465bfde488d0db2a3a79b8fadebf9b2545b6e4c"
+MIHOMO_VERSION="v1.19.36"
+MIHOMO_SHA256="49ef7ee8877093f645c1c3b233af7846411591fca2c02c95e9626ae558536acb"
 MIHOMO_DST="$APP/Contents/MacOS/mihomo"
 MIHOMO_REPO="$ROOT/Resources/Kernel/mihomo"
 

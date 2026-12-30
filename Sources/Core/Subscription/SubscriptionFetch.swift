@@ -103,7 +103,7 @@ public struct RawPayload: Equatable {
 public enum SubscriptionFetch {
     /// 机场按 UA 判断下发格式；这个值同时兼容「clash.meta 前缀」与
     /// 「clash / mihomo 子串」两类后端分流规则。
-    public static let userAgent = "clash.meta/v1.19.34 mihomo"
+    public static let userAgent = "clash.meta/v1.19.36 mihomo"
     /// 正常机场订阅 < 1 MB；超过这个量级要么是配置带图，要么被打成了压缩包。
     public static let maxBytes = 4 * 1024 * 1024
 
