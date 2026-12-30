@@ -30,16 +30,16 @@ private var passed = 0
 private var failed = 0
 
 private func check(_ condition: @autoclosure () throws -> Bool, _ label: String) throws {
-    if try condition() { passed += 1; print("PASS \(label)") }
-    else { failed += 1; print("FAIL \(label)") }
+    if try condition() { passed += 1; print("✓ \(label)") }
+    else { failed += 1; print("✗ FAIL \(label)") }
 }
 
 private func rejects(_ label: String, _ body: () throws -> Void) {
-    do { try body(); failed += 1; print("FAIL \(label)") }
+    do { try body(); failed += 1; print("✗ FAIL \(label)") }
     catch {
         if case ProviderSourceStore.StoreError.rollbackFailed = error {
-            failed += 1; print("FAIL \(label): unexpected rollback failure")
-        } else { passed += 1; print("PASS \(label)") }
+            failed += 1; print("✗ FAIL \(label): unexpected rollback failure")
+        } else { passed += 1; print("✓ \(label)") }
     }
 }
 
