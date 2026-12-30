@@ -1692,23 +1692,7 @@ final class MCPAppFacade: MCPDataProvider, @unchecked Sendable {
     }
 
     private static func readLogTail(lines: Int) -> [String] {
-        let path = MCPTransportPaths.appLogPath
-        guard let handle = try? FileHandle(forReadingFrom: URL(fileURLWithPath: path)) else { return [] }
-        defer { try? handle.close() }
-        let size = (try? handle.seekToEnd()) ?? 0
-        let maxBytes: UInt64 = 256 * 1024
-        let start = size > maxBytes ? size - maxBytes : 0
-        try? handle.seek(toOffset: start)
-        var data = Data()
-        if let read = try? handle.readToEnd() {
-            data = read ?? Data()
-        }
-        let text = String(decoding: data, as: UTF8.self)
-        var all = text.components(separatedBy: .newlines).filter { !$0.isEmpty }
-        if start > 0, !all.isEmpty {
-            all.removeFirst() // may start mid-line
-        }
-        let tail = Array(all.suffix(max(1, min(lines, 200))))
-        return tail.map { MCPRedaction.redact($0) }
+        LogTail.lines(of: MCPTransportPaths.appLogPath, count: max(1, min(lines, 200)))
+            .map { MCPRedaction.redact($0) }
     }
 }

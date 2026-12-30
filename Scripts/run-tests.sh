@@ -536,6 +536,15 @@ add_suite tunsessionstate-tests \
   "$ROOT/Sources/Model/TUNDataPlaneProbe.swift" \
   "$ROOT/Tests/TunSessionState/main.swift"
 
+add_suite logtail-tests \
+  "$ROOT/Sources/Core/LogTail.swift" \
+  "$ROOT/Tests/LogTail/main.swift"
+
+# 唤醒恢复没做完又入睡时，睡前的开关状态不能被中间状态覆盖。
+add_suite sleepintent-tests \
+  "$ROOT/Sources/Model/SleepIntent.swift" \
+  "$ROOT/Tests/SleepIntent/main.swift"
+
 # ── 预检：界面开关必须在内核缺省表里登记 ─────────────────────────────────
 # KernelDefaults 能保证「缺省值按内核语义」的前提是：界面上的每个开关都在表里。
 # 这里直接扫 Sources/UI 的调用点（NToggle / NPicker 取 `parent.sub`，ToggleRow 取

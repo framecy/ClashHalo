@@ -1610,9 +1610,7 @@ import SystemConfiguration
     }
 
     nonisolated private static func tail(of path: String, lines: Int) -> String {
-        guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return "" }
-        return text.split(separator: "\n")
-            .suffix(lines)
+        LogTail.lines(of: path, count: lines)
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .joined(separator: " | ")
     }
@@ -2068,17 +2066,6 @@ import SystemConfiguration
     }
 
 
-    /// 直连强制（P1-6）：stopKernel 的 shutdown 请求与 MihomoClient /
-    /// KernelManager 同口径，走 `connectionProxyDictionary = [:]` 的 ephemeral
-    /// session，不用 URLSession.shared——内核切换时序里此刻系统代理可能仍指向
-    /// mihomo 自己（本函数先于「临时关系统代理」运行）：经 mixed-port 代理访问
-    /// 控制器会把管理请求当代理流量转发，内核死后还会黑洞到代理超时。
-    private static let noProxySession: URLSession = {
-        let config = URLSessionConfiguration.ephemeral
-        config.connectionProxyDictionary = [:]
-        return URLSession(configuration: config)
-    }()
-
     /// 真实公网出口验收：经 mihomo 自己的混合端口做一次 HTTPS 往返。
     ///
     /// 为什么不用 `URLSession` 直连域名：那条路依赖**系统解析器**，而系统解析器
@@ -2140,17 +2127,17 @@ import SystemConfiguration
         }.value
     }
 
-    /// Stop the running kernel: graceful REST shutdown, then helper/killall fallback.
+    /// Stop the running kernel: SIGTERM our own child, then helper/kill fallback.
+    /// The kernel has no REST shutdown endpoint (`POST /shutdown` answers 404).
     /// Exposed so callers (e.g. KernelManager.activate) can release bin/mihomo
     /// before overwriting it, avoiding "file busy" when a kernel is running.
     ///
-    /// All privilege/process work is bounded: REST shutdown uses a short
-    /// URLSession timeout, Helper stop uses `callStopMihomo` (hard XPC timeout),
+    /// All privilege/process work is bounded: Helper stop uses `callStopMihomo` (hard XPC timeout),
     /// and killall runs detached. Never block MainActor on an unbounded XPC reply
     /// — that was the kernel-switch hang that left system proxy pointing at a
     /// dead 127.0.0.1 and black-holed the whole Mac.
     ///
-    /// Fast path: REST shutdown / SIGTERM usually kills the process within a few
+    /// Fast path: SIGTERM usually kills the process within a few
     /// hundred ms. Confirm the exit via pgrep and skip the helper XPC round-trip
     /// + killall entirely — this also covers "kernel already dead" callers
     /// (restart after crash, kernel switch) that used to pay the full stop cost.
@@ -2162,24 +2149,7 @@ import SystemConfiguration
         }
         userProcess = nil
 
-        // Attempt graceful shutdown via REST API if reachable (hard 1.5s budget).
-        // CRITICAL: only POST /shutdown when the listener on api.port is one of OUR
-        // managed kernels — never shut down Clash Verge Rev's kernel just because
-        // its controller happens to be reachable on a port we also probed.
-        let controllerPort = api.port
-        let endpointOwned = await controllerBelongsToUs(host: api.host, port: controllerPort, secret: api.secret)
-        if api.reachable, endpointOwned, let url = URL(string: "http://\(api.host):\(controllerPort)/shutdown") {
-            var req = URLRequest(url: url)
-            req.httpMethod = "POST"
-            req.timeoutInterval = 1.5
-            if !api.secret.isEmpty { req.setValue("Bearer \(api.secret)", forHTTPHeaderField: "Authorization") }
-            _ = try? await Self.noProxySession.data(for: req)   // P1-6：无代理直连
-            gracefulAttempted = true
-        } else if api.reachable, !endpointOwned {
-            onLog?("跳过 REST /shutdown：端口 \(controllerPort) 不属于本应用管理的内核进程，避免误停其他客户端")
-        }
-
-        // With a graceful channel (SIGTERM / REST shutdown) the exit lands within
+        // With SIGTERM delivered to our own child the exit lands within
         // a few hundred ms — worth polling for. Without one, either nothing is
         // running (single quick pgrep confirms) or the process needs the helper
         // force-stop anyway — don't stall in front of it.

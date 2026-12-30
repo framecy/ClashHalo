@@ -12,6 +12,7 @@
 		A1B2C3D4E5F60718293A462 /* ProviderDocument.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A463 /* ProviderDocument.swift */; };
 		04E0EC007CDC978C6D8D3024 /* YamlRuleASTEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E2B17CDA9711347F1C170EB /* YamlRuleASTEngine.swift */; };
 		04E0EC017CDC978C6D8D3025 /* YamlScalar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E2B17CDA9711348F1C170EC /* YamlScalar.swift */; };
+		AE2A4C28C189E6D8BF40F670 /* LogTail.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE2A4C28C189E6D8BF40F670 /* LogTail.swift */; };
 		A02D20E4612EC07B549B7C0E /* YamlConfigBlocks.swift in Sources */ = {isa = PBXBuildFile; fileRef = B02D20E4612EC07B549B7C0E /* YamlConfigBlocks.swift */; };
 		A1B2C3D4E5F60718293A4B5C /* NodeSubscription.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B5D /* NodeSubscription.swift */; };
 		A1B2C3D4E5F60718293A4B5E /* ProviderRewrite.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B5F /* ProviderRewrite.swift */; };
@@ -73,6 +74,7 @@
 		ATDG1AAAA0000000000000001 /* TUNEnableGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = BTDG1AAAA0000000000000001 /* TUNEnableGate.swift */; };
 		AKBD1AAAA0000000000000001 /* KernelDefaults.swift in Sources */ = {isa = PBXBuildFile; fileRef = BKBD1AAAA0000000000000001 /* KernelDefaults.swift */; };
 		ACWA1 /* ConfigWriteAudit.swift in Sources */ = {isa = PBXBuildFile; fileRef = BCWA1 /* ConfigWriteAudit.swift */; };
+		A978C1F12B8857CEC76B90AC /* SleepIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = B978C1F12B8857CEC76B90AC /* SleepIntent.swift */; };
 		A271A6A097A354702CB484BF /* TunEgressRecord.swift in Sources */ = {isa = PBXBuildFile; fileRef = B271A6A097A354702CB484BF /* TunEgressRecord.swift */; };
 		A166DFAC6A47DFC631E48B16 /* RefreshCoalescer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B166DFAC6A47DFC631E48B16 /* RefreshCoalescer.swift */; };
 		AED65994F9694800A18C3532 /* GatewaySnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = BED65994F9694800A18C3532 /* GatewaySnapshot.swift */; };
@@ -133,6 +135,7 @@
 		5C1B022FFD034AE592948756 /* SdwanPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/UI/SDWAN/SdwanPage.swift; sourceTree = SOURCE_ROOT; };
 		5E2B17CDA9711347F1C170EB /* YamlRuleASTEngine.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = YamlRuleASTEngine.swift; path = Sources/Core/YamlEditor/YamlRuleASTEngine.swift; sourceTree = "<group>"; };
 		5E2B17CDA9711348F1C170EC /* YamlScalar.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = YamlScalar.swift; path = Sources/Core/YamlEditor/YamlScalar.swift; sourceTree = "<group>"; };
+		BE2A4C28C189E6D8BF40F670 /* LogTail.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = LogTail.swift; path = Sources/Core/LogTail.swift; sourceTree = SOURCE_ROOT; };
 		B02D20E4612EC07B549B7C0E /* YamlConfigBlocks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = YamlConfigBlocks.swift; path = Sources/Core/YamlEditor/YamlConfigBlocks.swift; sourceTree = SOURCE_ROOT; };
 		A1B2C3D4E5F60718293A4B5D /* NodeSubscription.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = NodeSubscription.swift; path = Sources/Core/Subscription/NodeSubscription.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F60718293A4B5F /* ProviderRewrite.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ProviderRewrite.swift; path = Sources/Core/Subscription/ProviderRewrite.swift; sourceTree = "<group>"; };
@@ -191,6 +194,7 @@
 		BTDG1AAAA0000000000000001 /* TUNEnableGate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TUNEnableGate.swift; sourceTree = "<group>"; };
 		BKBD1AAAA0000000000000001 /* KernelDefaults.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KernelDefaults.swift; sourceTree = "<group>"; };
 		BCWA1 /* ConfigWriteAudit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConfigWriteAudit.swift; sourceTree = "<group>"; };
+		B978C1F12B8857CEC76B90AC /* SleepIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SleepIntent.swift; path = Sources/Model/SleepIntent.swift; sourceTree = SOURCE_ROOT; };
 		B271A6A097A354702CB484BF /* TunEgressRecord.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = TunEgressRecord.swift; path = Sources/Model/TunEgressRecord.swift; sourceTree = SOURCE_ROOT; };
 		B166DFAC6A47DFC631E48B16 /* RefreshCoalescer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RefreshCoalescer.swift; path = Sources/Model/RefreshCoalescer.swift; sourceTree = SOURCE_ROOT; };
 		BED65994F9694800A18C3532 /* GatewaySnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = GatewaySnapshot.swift; path = Sources/Model/GatewaySnapshot.swift; sourceTree = SOURCE_ROOT; };
@@ -270,6 +274,7 @@
 				BTDG1AAAA0000000000000001 /* TUNEnableGate.swift */,
 				BKBD1AAAA0000000000000001 /* KernelDefaults.swift */,
 				BCWA1 /* ConfigWriteAudit.swift */,
+				B978C1F12B8857CEC76B90AC /* SleepIntent.swift */,
 				B271A6A097A354702CB484BF /* TunEgressRecord.swift */,
 				B166DFAC6A47DFC631E48B16 /* RefreshCoalescer.swift */,
 				BED65994F9694800A18C3532 /* GatewaySnapshot.swift */,
@@ -323,6 +328,7 @@
 				C6DEDA31B7B33D5919A12DEB /* RuleEditorModel.swift */,
 				5E2B17CDA9711347F1C170EB /* YamlRuleASTEngine.swift */,
 				5E2B17CDA9711348F1C170EC /* YamlScalar.swift */,
+				BE2A4C28C189E6D8BF40F670 /* LogTail.swift */,
 				B02D20E4612EC07B549B7C0E /* YamlConfigBlocks.swift */,
 				A1B2C3D4E5F60718293A4B5D /* NodeSubscription.swift */,
 				A1B2C3D4E5F60718293A4B5F /* ProviderRewrite.swift */,
@@ -538,6 +544,7 @@
 				YISB00010000000000000001 /* YamlImportSheet.swift in Sources */,
 				GAVF00010000000000000001 /* GeoAssetValidator.swift in Sources */,
 				ACWA1 /* ConfigWriteAudit.swift in Sources */,
+				A978C1F12B8857CEC76B90AC /* SleepIntent.swift in Sources */,
 				A271A6A097A354702CB484BF /* TunEgressRecord.swift in Sources */,
 				A166DFAC6A47DFC631E48B16 /* RefreshCoalescer.swift in Sources */,
 				AED65994F9694800A18C3532 /* GatewaySnapshot.swift in Sources */,
@@ -555,6 +562,7 @@
 				212075FD58BB63EBBCA8786A /* RuleEditorModel.swift in Sources */,
 				04E0EC007CDC978C6D8D3024 /* YamlRuleASTEngine.swift in Sources */,
 				04E0EC017CDC978C6D8D3025 /* YamlScalar.swift in Sources */,
+				AE2A4C28C189E6D8BF40F670 /* LogTail.swift in Sources */,
 				A02D20E4612EC07B549B7C0E /* YamlConfigBlocks.swift in Sources */,
 				A1B2C3D4E5F60718293A4B5C /* NodeSubscription.swift in Sources */,
 				A1B2C3D4E5F60718293A4B5E /* ProviderRewrite.swift in Sources */,

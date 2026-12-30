@@ -880,6 +880,7 @@ extension AppModel {
         }
         let on = !systemProxyOn
         proxyAutoRestore.userDecided()
+        if !on { sleepIntent.userTurnedOff(\.systemProxy) }
         var port = proxyPort
         // Hold isBusy for the full path (start kernel + set proxy) so TUN /
         // engine / rule reload cannot interleave mid-flight.
@@ -1322,6 +1323,7 @@ extension AppModel {
         // breaker so the user's request is honoured and, if it flaps again, gets
         // its own full window before the app gives up a second time.
         resetTunFlapBreaker()
+        if !want { sleepIntent.userTurnedOff(\.tun) }
         withEngineBusy(want ? "正在开启 TUN 模式…" : "正在关闭 TUN 模式…") {
             await self.applyTUNState(want, reason: "用户开关 TUN")
         }
@@ -1350,7 +1352,10 @@ extension AppModel {
         // An explicit switch-off is the user's decision and must stick: drop any
         // pending "restore Gateway with TUN" intent so a later TUN enable doesn't
         // turn it back on behind their back.
-        if !want { gatewayPendingTunRestore = false }
+        if !want {
+            gatewayPendingTunRestore = false
+            sleepIntent.userTurnedOff(\.gateway)
+        }
         // A hand-thrown switch is also the one signal that re-arms the health
         // checks (probe now, drop the failure episode and the repair backoff) —
         // cascaded changes to `gatewayModeOn` deliberately do not.

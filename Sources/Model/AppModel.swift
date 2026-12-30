@@ -840,10 +840,8 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
     /// wake-up callbacks don't race with half-restored subsystems.
     /// Internal (not `private`) so the `AppModel+Config` extension can gate on it.
     var sleeping = false
-    /// Saved state before sleep: used to restore after wake
-    private var preSleepTunOn = false
-    private var preSleepSystemProxyOn = false
-    private var preSleepGatewayOn = false
+    /// 睡前开着的功能；`AppModel+Config` 的用户开关也要更新它。
+    var sleepIntent = SleepIntent()
     /// F16：唤醒恢复任务。再次入睡时取消（prepareForSleep），流程内也查
     /// sleeping 兜底——睡-醒-睡快循环里旧恢复流程不得与新状态竞态。
     private var wakeRecoveryTask: Task<Void, Never>?
@@ -2080,10 +2078,7 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
     private func prepareForSleep() {
         sleeping = true
 
-        // Save current state
-        preSleepTunOn = tunOn
-        preSleepSystemProxyOn = systemProxyOn
-        preSleepGatewayOn = gatewayModeOn
+        sleepIntent.captureBeforeSleep(tun: tunOn, systemProxy: systemProxyOn, gateway: gatewayModeOn)
 
         stopStreams()       // cancel WS — avoids 4× reconnect race on wake
         reconnectTask?.cancel()
@@ -2121,6 +2116,7 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
         // 裸 Task，睡-醒-睡快循环里上一轮恢复会与新状态竞态。流程内也在关键
         // 节点查 sleeping/取消，兜住取消尚未送达的窗口。
         wakeRecoveryTask?.cancel()
+        sleepIntent.recoveryStarted()
         wakeRecoveryTask = Task {
             // Network interfaces need a moment to re-associate after wake (reduced from 2s to 1s)
             try? await Task.sleep(nanoseconds: 1_000_000_000)
@@ -2149,7 +2145,7 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
             // Restore TUN if it was active before sleep. applyTUNState's
             // contract is "caller owns engine.isBusy" — this path used to call
             // it bare, racing a user toggle into two concurrent enable flows.
-            if preSleepTunOn && !tunOn {
+            if sleepIntent.tun && !tunOn {
                 if engine.isBusy {
                     logKernel("唤醒恢复：TUN 开关操作进行中，跳过（30s 巡检会对账）")
                 } else {
@@ -2162,7 +2158,7 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
             // Sleep/wake can re-mount utun under mihomo the same way a topology
             // change does. Accept the restored TUN with a delayed data-plane probe
             // rather than assuming the interface table means the fd is live.
-            if preSleepTunOn || tunOn {
+            if sleepIntent.tun || tunOn {
                 scheduleTUNDataPlaneProbe(reason: "睡眠唤醒", delay: 3.0)
             }
             // 唤醒是 IPv6 断供的高发时刻（RA 重发需要时间）——立即采样一次，
@@ -2170,7 +2166,7 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
             await refreshTUNIPv6Gate()
 
             // Restore system proxy if it was active before sleep
-            if preSleepSystemProxyOn && !systemProxyOn {
+            if sleepIntent.systemProxy && !systemProxyOn {
                 logKernel("恢复系统代理...")
                 // Unified restore: verified against the mixed-port listener and
                 // SCDynamicStore — partial coverage no longer flips the toggle.
@@ -2193,7 +2189,7 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
             //   意图不可被瞬态故障改写（同 reconnect 不可达分支写下的原则），
             //   30s/60s 巡检会继续对账重试。
             guard !Task.isCancelled, !sleeping else { return }
-            if preSleepGatewayOn && reachable {
+            if sleepIntent.gateway && reachable {
                 let disk = engine.readConfigFile() ?? [:]
                 let declaresGateway = (disk["allow-lan"] as? Bool) == true
                     && (disk["dns"] as? [String: Any])?["listen"] as? String == kGatewayDNSListen
@@ -2226,6 +2222,8 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
                 }
             }
 
+            guard !Task.isCancelled, !sleeping else { return }
+            sleepIntent.recoveryFinished()
             logKernel("唤醒恢复完成")
         }
     }

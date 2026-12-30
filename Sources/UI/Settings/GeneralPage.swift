@@ -1342,8 +1342,9 @@ struct BackupCard: View {
     }
 
     private func exportDiagnostics() {
-        let appLog = (try? String(contentsOfFile: NSHomeDirectory() + "/Library/Logs/ClashHalo/app.log", encoding: .utf8)) ?? ""
-        let kernelLog = (try? String(contentsOfFile: EngineControl.rootKernelLogPath, encoding: .utf8)) ?? ""
+        let appLog = LogTail.lines(of: NSHomeDirectory() + "/Library/Logs/ClashHalo/app.log", count: 200)
+            .joined(separator: "\n")
+        let kernelLog = LogTail.lines(of: EngineControl.rootKernelLogPath, count: 120).joined(separator: "\n")
         let configText = try? String(contentsOfFile: M.engine.configFilePath, encoding: .utf8)
         let text = DiagnosticPackage.build(
             appVersion: ContentView.appVersion,
