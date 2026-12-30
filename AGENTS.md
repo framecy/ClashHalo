@@ -2,7 +2,7 @@
 
 本文件给后续 AI 编码代理使用。进入本仓库后，先读本文件，再按需读 `README.md`、`CHANGELOG.md` 和相关源码。
 
-当前主干：`main`，产品版本 **v1.8.1**（`MARKETING_VERSION`，与 `Sources/Info.plist` 的 `CFBundleShortVersionString` 同源），构建号 **174**（`CURRENT_PROJECT_VERSION`），Helper **1.0.37**（`kSharedHelperVersion`，`Helper-Info.plist` 的 `CFBundleVersion` 同值）。当前 Release tag `v1.8.1` 指向发布构建提交 `05fee8d`；`main` 上的后续 CI/扫描脚本提交不 bump 产品版本，`make.sh` 打包时才自增 `CURRENT_PROJECT_VERSION`。
+当前主干：`main`，产品版本 **v1.8.1**（`MARKETING_VERSION`，与 `Sources/Info.plist` 的 `CFBundleShortVersionString` 同源），构建号 **175**（`CURRENT_PROJECT_VERSION`），Helper **1.0.37**（`kSharedHelperVersion`，`Helper-Info.plist` 的 `CFBundleVersion` 同值）。当前 Release tag `v1.8.1` 指向发布构建提交 `05fee8d`；`main` 上的后续 CI/扫描脚本提交不 bump 产品版本，`make.sh` 打包时才自增 `CURRENT_PROJECT_VERSION`。
 
 ## 项目概览
 
