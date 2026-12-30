@@ -449,7 +449,8 @@ extension AppModel {
         // applyGatewayMode would revert its own work.
         if !gatewayModeOn && !gatewayApplyInFlight {
             let dnsListen = (c["dns"] as? [String: Any])?["listen"] as? String
-            if dnsListen == kGatewayDNSListen || GatewaySnapshot.load() != nil {
+            if dnsListen == kGatewayDNSListen || GatewaySnapshot.load() != nil
+                || (GatewaySnapshot.isClosePending() && throttleAllows("gateway.close.retry", interval: 30)) {
                 logKernel("检测到未收尾的网关配置，正在还原…")
                 await closeGatewayConfig(insideRefresh: true)
                 // A residual Gateway signature usually means IP forwarding was left on too.
@@ -1089,7 +1090,10 @@ extension AppModel {
                 await restoreConfigSnapshot(original, at: cfgPath)
                 engine.persistTunState(enabled: tunOn || oldTun, device: pinnedTunDevice)
                 do { try await reloadConfigExpectingTUNWindow(cfgPath) }
-                catch { logKernel("网关中枢：回滚后重载失败（\(error.localizedDescription)）") }
+                catch {
+                    logKernel("网关中枢：回滚后重载失败（\(error.localizedDescription)），稍后重试")
+                    GatewaySnapshot.setClosePending(true)
+                }
                 await refreshConfigs()
                 gatewayModeOn = false
                 gatewayDevices.removeAll(keepingCapacity: false)
@@ -1105,6 +1109,7 @@ extension AppModel {
 
             let applied = YamlScalar.applyingScalars(overrides, to: original)
             captureGatewaySnapshot(original: original, applied: applied)
+            GatewaySnapshot.setClosePending(false)
             guard engine.writeConfigFile(applied, writer: "applyGatewayMode") else {
                 await rollback("网关配置写入失败，未开启网关")
                 return
@@ -1181,16 +1186,20 @@ extension AppModel {
         guard let text = try? String(contentsOfFile: path, encoding: .utf8) else {
             return !FileManager.default.fileExists(atPath: path)
         }
+        let retrying = GatewaySnapshot.isClosePending()
         let restored: String
         if let snapshot = GatewaySnapshot.load() {
             restored = snapshot.restoring(text)
+        } else if retrying {
+            // 磁盘上次已还原，之后可能又有用户的修改，以磁盘为准。
+            restored = text
         } else if insideRefresh {
             // 无快照时无法区分残留与用户自己的设置，只收回 LAN DNS 监听。
             restored = YamlScalar.applyingScalars(["dns": ["listen": Self.defaultDNSListen]], to: text)
         } else {
             restored = GatewaySnapshot.closingWithoutSnapshot(text, defaultListen: Self.defaultDNSListen)
         }
-        if restored == text, insideRefresh {
+        if restored == text, insideRefresh, !retrying {
             GatewaySnapshot.clear()
             return true
         }
@@ -1204,24 +1213,38 @@ extension AppModel {
         GatewaySnapshot.clear()
         guard reachable else { return true }
 
-        let allowLan = YamlConfigBlocks.parse(restored)["allow-lan"] as? Bool ?? false
+        let wanted = YamlConfigBlocks.parse(restored)
+        let allowLan = wanted["allow-lan"] as? Bool ?? false
         persistTunStateForReload()
+        var reloaded = true
         do {
             try await reloadConfigExpectingTUNWindow(path)
         } catch {
-            logKernel("网关收回：重载失败（\(error.localizedDescription)），改为直接关闭局域网监听")
-            _ = await engine.patchConfig(["allow-lan": allowLan])
+            reloaded = false
+            logKernel("网关收回：重载失败（\(error.localizedDescription)），先单独收回局域网监听")
+            _ = await engine.patchConfig(["allow-lan": allowLan,
+                                          "bind-address": wanted["bind-address"] as? String ?? "*"])
         }
+        let confirmed = GatewaySnapshot.closeConfirmed(restored: restored, reloaded: reloaded,
+                                                       live: try? await api.fetchConfigs())
         if insideRefresh {
             configs["allow-lan"] = allowLan
-            configs["dns"] = YamlConfigBlocks.parse(restored)["dns"]
+            configs["dns"] = wanted["dns"]
         } else {
             await refreshConfigs()
         }
-        if !allowLan, let live = try? await api.fetchConfigs(), live["allow-lan"] as? Bool == true {
-            logKernel("网关收回：内核仍允许局域网连接")
-            showToast("局域网访问未能关闭，请重启内核", kind: .error, duration: 8)
+        // 放在 refreshConfigs 之后写入，否则那次刷新会立刻重复重试。
+        GatewaySnapshot.setClosePending(!confirmed)
+        guard confirmed else {
+            logKernel("网关收回：无法确认内核已关闭局域网访问或 DNS 监听，稍后重试")
+            if throttleAllows("gateway.close.fail", interval: 120) {
+                showToast("网关可能仍对局域网开放，正在自动重试；也可以重启内核", kind: .error, duration: 8)
+            }
             return false
+        }
+        if retrying {
+            logKernel("网关收回：重试成功，局域网访问与 DNS 监听已收回")
+            showToast("网关的局域网访问已收回", kind: .ok)
         }
         return true
     }
@@ -2139,6 +2162,8 @@ extension AppModel {
         // auto-route 再处理出网口绑定，这段窗口里内核自己的节点/DoH 连接会重新进入 TUN，
         // 形成自循环。落盘是为了 root 重建和 PUT /configs 也持有同一个物理口。
         var tunEgressInterface: String?
+        // 开启中途失败时，临时写入的出网口和对应记录都不得留下。
+        defer { if want && !tunOn { restoreUserEgressInterface() } }
         if want {
             guard let iface = await EngineControl.defaultInterface() else {
                 showToast("无法确认物理出网网卡，TUN 未启用", kind: .error)
@@ -2156,8 +2181,6 @@ extension AppModel {
         } else {
             overrides["interface-name"] = userEgressInterface
         }
-        // 开启中途失败时，临时写入的出网口不得留在配置里。
-        defer { if want && !tunOn { restoreUserEgressInterface() } }
 
         // TUN requires root, but the core may be up in user mode.
         if want && !engine.runningAsRoot {
@@ -2529,7 +2552,8 @@ extension AppModel {
     }
 
     func restoreUserEgressInterface() {
-        guard let value = TunEgressRecord.userValue() else { return }
+        let current = engine.readConfigFile()?["interface-name"] as? String ?? ""
+        guard let value = TunEgressRecord.valueToRestore(onDisk: current) else { return }
         if engine.setTopLevelScalars(["interface-name": value], writer: "restoreUserEgressInterface") {
             TunEgressRecord.end()
         }

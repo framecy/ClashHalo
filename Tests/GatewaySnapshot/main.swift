@@ -53,6 +53,23 @@ do {
     expect(YamlScalar.nestedScalar(in: other, block: "dns", key: "listen") == "127.0.0.1:5353", "非网关监听地址不动")
 }
 
+print("── 收回是否得到确认 ──")
+do {
+    let closedYAML = "allow-lan: false\ndns:\n  listen: 127.0.0.1:1053\n"
+    let lanYAML = "allow-lan: true\nbind-address: 192.0.2.10\ndns:\n  listen: 127.0.0.1:1053\n"
+    func ok(_ yaml: String, _ reloaded: Bool, _ live: [String: Any]?) -> Bool {
+        GatewaySnapshot.closeConfirmed(restored: yaml, reloaded: reloaded, live: live)
+    }
+    expect(ok(closedYAML, true, ["allow-lan": false, "bind-address": "*"]), "重载成功且已关闭局域网：确认")
+    expect(!ok(closedYAML, true, ["allow-lan": true]), "内核仍允许局域网：未确认")
+    expect(!ok(closedYAML, true, nil) && !ok(closedYAML, true, [:]), "读不到运行状态：未确认")
+    expect(!ok(closedYAML, false, ["allow-lan": false]), "重载失败：DNS 监听可能还在，未确认")
+    expect(!ok(lanYAML, false, ["allow-lan": true, "bind-address": "192.0.2.10"]), "原本就允许局域网时，重载失败也不能报成功")
+    expect(!ok(lanYAML, true, ["allow-lan": true, "bind-address": "*"]), "绑定地址没有还原：未确认")
+    expect(ok(lanYAML, true, ["allow-lan": true, "bind-address": "192.0.2.10"]), "原本就允许局域网且已完整还原：确认")
+    expect(ok("allow-lan: true\n", true, ["allow-lan": true, "bind-address": "*"]), "没写绑定地址等同于 *")
+}
+
 print("── 持久化 ──")
 let suite = "gateway-snapshot-tests-\(getpid())"
 let store = UserDefaults(suiteName: suite)!
@@ -63,6 +80,11 @@ snap.save(to: store)
 expect(GatewaySnapshot.load(from: store) == snap, "写入后可读回")
 GatewaySnapshot.clear(in: store)
 expect(GatewaySnapshot.load(from: store) == nil, "清除后为空")
+expect(!GatewaySnapshot.isClosePending(in: store), "默认没有待确认的收回")
+GatewaySnapshot.setClosePending(true, in: store)
+expect(GatewaySnapshot.isClosePending(in: store), "未确认的收回会保留到下次重试")
+GatewaySnapshot.setClosePending(false, in: store)
+expect(!GatewaySnapshot.isClosePending(in: store), "确认后清除")
 
 print(failures == 0 ? "全部通过" : "\(failures) 项失败")
 if failures > 0 { store.removePersistentDomain(forName: suite); exit(1) }

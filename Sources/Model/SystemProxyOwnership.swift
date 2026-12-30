@@ -3,33 +3,46 @@ import SystemConfiguration
 
 /// 系统代理的归属判定：只清理属于本实例、或已经指向死端口的回环代理。
 enum SystemProxyOwnership {
-    private static let protocols: [(enable: CFString, host: CFString, port: CFString)] = [
-        (kCFNetworkProxiesHTTPEnable, kCFNetworkProxiesHTTPProxy, kCFNetworkProxiesHTTPPort),
-        (kCFNetworkProxiesHTTPSEnable, kCFNetworkProxiesHTTPSProxy, kCFNetworkProxiesHTTPSPort),
-        (kCFNetworkProxiesSOCKSEnable, kCFNetworkProxiesSOCKSProxy, kCFNetworkProxiesSOCKSPort)
+    typealias Target = LoopbackProxyCleanup.Target
+    typealias Configuration = (service: String, proxies: [String: Any])
+
+    private static let protocols: [(kind: LoopbackProxyCleanup.ProxyKind, enable: CFString, host: CFString, port: CFString)] = [
+        (.http, kCFNetworkProxiesHTTPEnable, kCFNetworkProxiesHTTPProxy, kCFNetworkProxiesHTTPPort),
+        (.https, kCFNetworkProxiesHTTPSEnable, kCFNetworkProxiesHTTPSProxy, kCFNetworkProxiesHTTPSPort),
+        (.socks, kCFNetworkProxiesSOCKSEnable, kCFNetworkProxiesSOCKSProxy, kCFNetworkProxiesSOCKSPort)
     ]
 
-    static func loopbackPorts(in proxies: [String: Any]) -> [Int] {
+    private static func enabledProxies(in config: Configuration) -> [(target: Target, host: String)] {
         protocols.compactMap { p in
-            guard (proxies[p.enable as String] as? Int) == 1,
-                  let host = proxies[p.host as String] as? String,
-                  ["127.0.0.1", "localhost", "::1"].contains(host),
-                  let port = proxies[p.port as String] as? Int else { return nil }
-            return port
+            guard (config.proxies[p.enable as String] as? Int) == 1,
+                  let host = config.proxies[p.host as String] as? String, !host.isEmpty else { return nil }
+            let port = config.proxies[p.port as String] as? Int ?? 0
+            return (Target(service: config.service, kind: p.kind, port: port), host)
         }
     }
 
-    /// 应当关闭代理的服务。无人监听的回环端口必然不通，不论谁写的都可以清；
-    /// 有人监听且不是本实例端口的，属于其他代理应用，不得触碰。
-    static func clearableServices(_ configs: [(service: String, proxies: [String: Any])],
-                                  ourPort: Int, isListening: (Int) -> Bool) -> [String] {
-        configs.filter { config in
-            loopbackPorts(in: config.proxies).contains { $0 == ourPort || !isListening($0) }
-        }.map(\.service)
+    private static func isClearable(_ proxy: (target: Target, host: String), ourPort: Int,
+                                    isDead: (Int) -> Bool) -> Bool {
+        guard ["127.0.0.1", "localhost", "::1"].contains(proxy.host) else { return false }
+        // 探测只走 IPv4，不能证明 ::1 上无人监听。
+        return proxy.target.port == ourPort || (proxy.host == "127.0.0.1" && isDead(proxy.target.port))
+    }
+
+    /// 应当关闭的代理，精确到协议：同一网卡上可能混着其他应用的代理。
+    /// - Parameter isDead: 只有确证无人监听才返回 true；探测超时不算，否则会关掉别人正在用的代理。
+    static func clearableTargets(_ configs: [Configuration], ourPort: Int, isDead: (Int) -> Bool) -> [Target] {
+        configs.flatMap(enabledProxies).filter { isClearable($0, ourPort: ourPort, isDead: isDead) }.map(\.target)
+    }
+
+    /// `services` 里是否有不归本实例清理的代理。Helper 的关闭会作用于整张网卡，有就不能调用它。
+    static func hasForeignProxy(_ configs: [Configuration], services: [String], ourPort: Int,
+                                isDead: (Int) -> Bool) -> Bool {
+        configs.filter { services.contains($0.service) }.flatMap(enabledProxies)
+            .contains { !isClearable($0, ourPort: ourPort, isDead: isDead) }
     }
 
     /// 当前网络位置下所有已启用服务的代理设置，**包括此刻没有连接的网卡**。
-    static func currentConfigurations() -> [(service: String, proxies: [String: Any])] {
+    static func currentConfigurations() -> [Configuration] {
         guard let prefs = SCPreferencesCreate(nil, "ClashHalo.proxy" as CFString, nil),
               let set = SCNetworkSetCopyCurrent(prefs),
               let services = SCNetworkSetCopyServices(set) as? [SCNetworkService] else { return [] }

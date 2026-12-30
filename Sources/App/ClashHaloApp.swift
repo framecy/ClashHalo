@@ -108,8 +108,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSHomeDirectory() + "/Library/Application Support/ClashHalo/config.yaml", encoding: .utf8)) ?? ""
         let ourProxyPort = KernelStartupPlan.mixedPort(
             inValue: KernelStartupPlan.topLevelScalar("mixed-port", in: configText), defaultPort: 7890)
-        if !EngineControl.clearableProxyServices(ourPort: ourProxyPort).isEmpty {
-            if !EngineControl.systemProxyOwnedByOther(ourPort: ourProxyPort) {
+        if !EngineControl.clearableProxyTargets(ourPort: ourProxyPort).isEmpty {
+            if !EngineControl.helperWouldTouchForeignProxy(ourPort: ourProxyPort) {
                 _ = callHelperSync { helper, done in
                     helper.setSystemProxy(enabled: false, port: ourProxyPort, withReply: done)
                 }

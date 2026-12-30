@@ -107,8 +107,8 @@ bash Scripts/audit.sh                    # 独立审查：基线后身份/敏感
 - 任何 `engine.isBusy = true` 后的 `await` 路径都必须 `defer { engine.isBusy = false }`，防止 `CancellationError` 把锁永久卡死（见 `handleNetworkChange`）
 - `MihomoClient.applyController(fromConfigAt:)` 从当前 `config.yaml` 发现 controller；不要硬编码 `127.0.0.1:9092`
 - **改写 `dns:` / `tun:` 块的唯一入口是 `YamlConfigBlocks`**（`yamlconfigblocks-tests`，会用内置内核 `-t` 验证产物）。它支持任意缩进、单行 `{…}`、带引号的键；禁止再写假定 2 空格缩进的行替换，那会把合法配置改坏。遇到别名、标签等不能安全改写的形态时原样保留
-- **关系统代理前先过 `SystemProxyOwnership`**（`systemproxyownership-tests`）：只关指向本实例端口的服务，且要覆盖离线网卡
-- **关闭网关一律走 `closeGatewayConfig`**，按 `GatewaySnapshot`（`gatewaysnapshot-tests`，存在 UserDefaults，跨重启有效）还原开启前的原文；没有快照时也必须收回 `allow-lan` 与 `0.0.0.0` 的 DNS 监听
+- **关系统代理前先过 `SystemProxyOwnership`**（`systemproxyownership-tests`）：判断精确到「服务 + 协议」，只关本实例端口或被明确拒绝连接的端口（探测超时不算），且要覆盖离线网卡；网卡上混有别人的代理时不得调用 Helper 整张关闭；是否关成只认最终读回
+- **关闭网关一律走 `closeGatewayConfig`**，按 `GatewaySnapshot`（`gatewaysnapshot-tests`，存在 UserDefaults，跨重启有效）还原开启前的原文；没有快照时也必须收回 `allow-lan` 与 `0.0.0.0` 的 DNS 监听；整份重载成功且读回一致才算收回，否则置 `closePending` 由后续刷新重试（内核接口读不到也改不了 `dns.listen`）
 - **`refreshConfigs` 的并发合并由 `RefreshCoalescer` 负责**（`tunsessionstate-tests`）：刷新过程中再次刷新会就地执行，不得改成等待当前这一轮，否则会等自己而卡死。用户自己填的 `interface-name` 由 `TunEgressRecord` 保存，TUN 关闭后还原
 - **查找本应用内核进程的唯一入口是 `KernelProcessTable`**（`kernelprocess-tests`，GUI 与 Helper 共用）：返回 `nil` 是「查询失败」，不是「没有内核」，调用方必须分开处理；`KernelProcessProbe.lookup()` 的 `.unavailable` 同理。识别规则只写在 `isManagedKernel`：root 内核是从 `KernelTrust.rootRepoDirectory` 执行的副本，只匹配用户目录的 `bin/mihomo` 会让内存看门狗和退出检测对 root 内核完全失效（v1.7.0~v1.8.1 的实际回归）
 - **主动停止内核必须成对触发 `engine.onDeliberateStop`**：切换内核不持有 `isBusy`，不标记就会被 1 s 存亡探针当成意外退出，触发 DNS 回滚与断线处理。检测到意外退出后只还原 DNS、关闭失效代理并等待内核恢复，不自动重启内核

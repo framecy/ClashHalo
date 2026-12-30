@@ -1022,21 +1022,16 @@ import SystemConfiguration
         return rc == 0
     }
 
-    nonisolated static func currentLoopbackSystemProxyPort() -> Int? {
-        guard let dict = SCDynamicStoreCopyProxies(nil) as? [String: Any] else { return nil }
-        return SystemProxyOwnership.loopbackPorts(in: dict).first
+    nonisolated static func clearableProxyTargets(ourPort: Int) -> [SystemProxyOwnership.Target] {
+        SystemProxyOwnership.clearableTargets(SystemProxyOwnership.currentConfigurations(), ourPort: ourPort,
+                                              isDead: loopbackPortIsDead)
     }
 
-    nonisolated static func clearableProxyServices(ourPort: Int) -> [String] {
-        SystemProxyOwnership.clearableServices(SystemProxyOwnership.currentConfigurations(), ourPort: ourPort) {
-            probeLoopbackTCP(port: $0, timeoutMs: 300)
-        }
-    }
-
-    /// 系统代理正被另一个仍在运行的代理应用使用。
-    nonisolated static func systemProxyOwnedByOther(ourPort: Int) -> Bool {
-        guard let current = currentLoopbackSystemProxyPort(), current != ourPort else { return false }
-        return probeLoopbackTCP(port: current, timeoutMs: 300)
+    /// Helper 会改动的网卡里是否有其他应用或用户自己的代理。
+    nonisolated static func helperWouldTouchForeignProxy(ourPort: Int) -> Bool {
+        SystemProxyOwnership.hasForeignProxy(SystemProxyOwnership.currentConfigurations(),
+                                             services: ProxyServicePlan.liveTargetServices(),
+                                             ourPort: ourPort, isDead: loopbackPortIsDead)
     }
 
     nonisolated static func listenerLookup(onTCPPort port: Int) async -> ListenerLookup {
@@ -2075,23 +2070,27 @@ import SystemConfiguration
     /// 关闭本实例的系统代理。Helper 只覆盖当前在线的网卡，离线网卡上的残留
     /// 必须在这里补清，否则网卡重新接入时会指向无人监听的端口。
     private func disableSystemProxy(port: Int) async -> Bool {
-        func remaining() async -> [String] {
-            await Task.detached(priority: .userInitiated) { Self.clearableProxyServices(ourPort: port) }.value
+        func remaining() async -> [SystemProxyOwnership.Target] {
+            await Task.detached(priority: .userInitiated) { Self.clearableProxyTargets(ourPort: port) }.value
         }
         guard !(await remaining()).isEmpty else { return true }
-        let foreign = await Task.detached(priority: .userInitiated) { Self.systemProxyOwnedByOther(ourPort: port) }.value
-        var helperOK = false
+        let foreign = await Task.detached(priority: .userInitiated) {
+            Self.helperWouldTouchForeignProxy(ourPort: port)
+        }.value
         if foreign {
-            onLog?("系统代理正由其他代理应用使用，只清理本实例遗留的设置")
+            onLog?("检测到其他应用的系统代理，只关闭本实例的设置")
         } else {
-            helperOK = await XPCManager.shared.callSystemProxy(enabled: false, port: port) == true
+            _ = await XPCManager.shared.callSystemProxy(enabled: false, port: port)
         }
-        var left = await remaining()
-        if left.isEmpty { return true }
-        _ = await Self.applySystemProxyLocally(services: left, enabled: false, port: port)
-        left = await remaining()
-        if !left.isEmpty { onLog?("以下网络服务的代理设置未能关闭：\(left.joined(separator: "、"))") }
-        return left.isEmpty || helperOK
+        for target in await remaining() {
+            _ = await Self.runNetworkSetup([target.kind.stateCommand, target.service, "off"])
+        }
+        // 只认最终读回：Helper 报成功不代表离线网卡也清了，而调用方会据此停掉内核。
+        let left = await remaining()
+        if !left.isEmpty {
+            onLog?("以下网络服务的代理设置未能关闭：\(Set(left.map(\.service)).sorted().joined(separator: "、"))")
+        }
+        return left.isEmpty
     }
 
     // MARK: - System proxy: GUI-side application (Helper-free fallback + acceptance)
@@ -2197,12 +2196,22 @@ import SystemConfiguration
 
     /// 非阻塞 TCP 回环监听探针的唯一实现。
     nonisolated private static func probeLoopbackTCP(port: Int, timeoutMs: Int32) -> Bool {
-        guard port > 0, port <= 65535 else { return false }
+        loopbackConnectError(port: port, timeoutMs: timeoutMs) == 0
+    }
+
+    /// 只有连接被明确拒绝才算无人监听，超时和本机资源不足都不能下结论。
+    nonisolated private static func loopbackPortIsDead(_ port: Int) -> Bool {
+        loopbackConnectError(port: port, timeoutMs: 300) == ECONNREFUSED
+    }
+
+    /// 0 表示连上了；其余为 errno。
+    nonisolated private static func loopbackConnectError(port: Int, timeoutMs: Int32) -> Int32 {
+        guard port > 0, port <= 65535 else { return EINVAL }
         let fd = socket(AF_INET, SOCK_STREAM, 0)
-        guard fd >= 0 else { return false }
+        guard fd >= 0 else { return errno }
         defer { close(fd) }
         let flags = fcntl(fd, F_GETFL, 0)
-        guard flags >= 0 else { return false }
+        guard flags >= 0 else { return errno }
         _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
         var addr = sockaddr_in()
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
@@ -2214,14 +2223,14 @@ import SystemConfiguration
                 connect(fd, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
             }
         }
-        if rc == 0 { return true }
-        guard errno == EINPROGRESS else { return false }
+        if rc == 0 { return 0 }
+        guard errno == EINPROGRESS else { return errno }
         var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
-        guard poll(&pfd, 1, max(1, timeoutMs)) > 0 else { return false }
+        guard poll(&pfd, 1, max(1, timeoutMs)) > 0 else { return ETIMEDOUT }
         var soErr: Int32 = 0
         var len = socklen_t(MemoryLayout<Int32>.size)
-        getsockopt(fd, SOL_SOCKET, SO_ERROR, &soErr, &len)
-        return soErr == 0
+        guard getsockopt(fd, SOL_SOCKET, SO_ERROR, &soErr, &len) == 0 else { return errno }
+        return soErr
     }
 
     private static func loopbackListenerAlive(port: Int) -> Bool {
@@ -2275,19 +2284,16 @@ import SystemConfiguration
         let sema = DispatchSemaphore(value: 0)
         DispatchQueue.global(qos: .userInitiated).async {
             defer { sema.signal() }
-            let targetServices = clearableProxyServices(ourPort: port)
-            guard !targetServices.isEmpty else { outcome.ok = true; return }
+            let targets = clearableProxyTargets(ourPort: port)
+            guard !targets.isEmpty else { outcome.ok = true; return }
             let deadline = Date().addingTimeInterval(2.5)
             var allOK = true
-            for svc in targetServices {
-                for cmd in [["-setwebproxystate", svc, "off"],
-                            ["-setsecurewebproxystate", svc, "off"],
-                            ["-setsocksfirewallproxystate", svc, "off"]] {
-                    let remaining = deadline.timeIntervalSinceNow
-                    guard remaining > 0 else { outcome.ok = false; return }
-                    if !Self.runNetworkSetupSync(cmd, timeout: min(1.0, remaining)) {
-                        allOK = false
-                    }
+            for target in targets {
+                let remaining = deadline.timeIntervalSinceNow
+                guard remaining > 0 else { outcome.ok = false; return }
+                if !Self.runNetworkSetupSync([target.kind.stateCommand, target.service, "off"],
+                                             timeout: min(1.0, remaining)) {
+                    allOK = false
                 }
             }
             outcome.ok = allOK

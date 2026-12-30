@@ -18,5 +18,13 @@ enum TunEgressRecord {
         if store.string(forKey: key) != nil { store.set(value, forKey: key) }
     }
 
+    /// 需要写回配置的用户设置；nil 表示不用写。磁盘上本来就是用户的值（例如临时改写
+    /// 没有成功）时直接作废记录，否则之后用户改成「自动」会被残留记录拦下。
+    static func valueToRestore(onDisk current: String, store: UserDefaults = .standard) -> String? {
+        guard let value = userValue(store: store) else { return nil }
+        guard value != current else { end(store: store); return nil }
+        return value
+    }
+
     static func end(store: UserDefaults = .standard) { store.removeObject(forKey: key) }
 }

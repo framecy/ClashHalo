@@ -90,6 +90,15 @@ TunEgressRecord.update("", store: store)
 expect(TunEgressRecord.userValue(store: store) == "", "期间改成「自动」会被记住")
 TunEgressRecord.end(store: store)
 expect(TunEgressRecord.userValue(store: store) == nil, "关闭后清除记录")
+TunEgressRecord.begin(current: "en7", store: store)
+expect(TunEgressRecord.valueToRestore(onDisk: "en0", store: store) == "en7" && TunEgressRecord.userValue(store: store) == "en7",
+       "磁盘是临时值时要写回，写成功前保留记录")
+expect(TunEgressRecord.valueToRestore(onDisk: "en7", store: store) == nil && TunEgressRecord.userValue(store: store) == nil,
+       "临时出网口没写进去时直接作废记录，不拦后续改动")
+TunEgressRecord.begin(current: "", store: store)
+expect(TunEgressRecord.valueToRestore(onDisk: "", store: store) == nil && TunEgressRecord.userValue(store: store) == nil,
+       "原本是「自动」时同样作废")
+expect(TunEgressRecord.valueToRestore(onDisk: "en0", store: store) == nil, "没有记录时不改配置")
 store.removePersistentDomain(forName: suite)
 
 print(failures == 0 ? "全部通过" : "\(failures) 项失败")

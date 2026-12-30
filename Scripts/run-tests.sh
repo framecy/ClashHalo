@@ -519,6 +519,7 @@ add_suite yamlconfigblocks-tests \
 
 # 系统代理归属：不碰别家代理、离线网卡也要清、死端口残留、自动恢复意图、退出应答。
 add_suite proxyownership-tests \
+  "$ROOT/Sources/XPC/HelperProtocol.swift" \
   "$ROOT/Sources/Model/SystemProxyOwnership.swift" \
   "$ROOT/Tests/SystemProxyOwnership/main.swift"
 

@@ -45,7 +45,28 @@ struct GatewaySnapshot: Codable, Equatable {
         declaresLANDNS(text) && YamlConfigBlocks.parse(text)["allow-lan"] as? Bool == true
     }
 
+    /// 运行中的内核是否确实按还原后的配置收回了局域网访问。
+    ///
+    /// 内核接口既不返回也不能单独修改 DNS 监听地址，所以只有整份重载成功才可信；
+    /// 即使用户原本就允许局域网连接，重载失败也可能还留着网关的 DNS 监听。
+    static func closeConfirmed(restored: String, reloaded: Bool, live: [String: Any]?) -> Bool {
+        guard reloaded, let liveAllowLan = live?["allow-lan"] as? Bool else { return false }
+        let wanted = YamlConfigBlocks.parse(restored)
+        let allowLan = wanted["allow-lan"] as? Bool ?? false
+        guard liveAllowLan == allowLan else { return false }
+        return !allowLan || live?["bind-address"] as? String ?? "*" == wanted["bind-address"] as? String ?? "*"
+    }
+
     // MARK: 持久化
+
+    private static let pendingKey = "net.gateway.closePending"
+
+    /// 磁盘已还原，但内核还没确认加载；由后续刷新继续重试。
+    static func isClosePending(in store: UserDefaults = .standard) -> Bool { store.bool(forKey: pendingKey) }
+
+    static func setClosePending(_ pending: Bool, in store: UserDefaults = .standard) {
+        if pending { store.set(true, forKey: pendingKey) } else { store.removeObject(forKey: pendingKey) }
+    }
 
     private static let storeKey = "net.gateway.snapshot"
 
