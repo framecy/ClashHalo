@@ -225,6 +225,7 @@ enum ConfigWriteAudit {
             "secret",
             "tun.enable",
             "dns.size",
+            "dns.cache-max-size",
             "dns.cache-algorithm",
         ]
         let old = flattenedScalars(in: before)

@@ -62,11 +62,13 @@ add_suite mihomoclient-tests \
   "$ROOT/Sources/XPC/MihomoClient.swift" \
   "$ROOT/Sources/XPC/MihomoModels.swift" \
   "$ROOT/Sources/Core/YamlEditor/YamlScalar.swift" \
+  "$ROOT/Sources/Core/YamlEditor/YamlConfigBlocks.swift" \
   "$ROOT/Tests/MihomoClient/main.swift"
 
 # YAML 边界：数组元素转义、Double 保真、父块缩进精确匹配、旧 block 序列替换、锚点/flow 保留。
 add_suite yamlboundaries-tests \
   "$ROOT/Sources/Core/YamlEditor/YamlScalar.swift" \
+  "$ROOT/Sources/Core/YamlEditor/YamlConfigBlocks.swift" \
   "$ROOT/Tests/YamlBoundaries/main.swift"
 
 # 备份/恢复：schema 往返、预览、0600 权限、WebDAV 仅 HTTPS + Basic 认证。
@@ -78,12 +80,14 @@ add_suite backupservice-tests \
 add_suite configoverlay-tests \
   "$ROOT/Sources/Model/ConfigOverlay.swift" \
   "$ROOT/Sources/Core/YamlEditor/YamlScalar.swift" \
+  "$ROOT/Sources/Core/YamlEditor/YamlConfigBlocks.swift" \
   "$ROOT/Tests/ConfigOverlay/main.swift"
 
 # 链式代理：块状 proxies 解析、dialer-proxy 增删改、循环拒绝、flow 拒绝。
 add_suite proxychain-tests \
   "$ROOT/Sources/Model/ProxyChainConfig.swift" \
   "$ROOT/Sources/Core/YamlEditor/YamlScalar.swift" \
+  "$ROOT/Sources/Core/YamlEditor/YamlConfigBlocks.swift" \
   "$ROOT/Tests/ProxyChain/main.swift"
 
 # 设置搜索与默认值：行/卡片/键匹配，布尔/字符串/数字默认值登记。
@@ -116,6 +120,7 @@ add_suite loop-sentinel-tests \
 # 外部进程占用首选端口时挑选空闲端口；另静态校验 make.sh / package.sh 先签内核再写 manifest。
 add_suite kernelstartupplan-tests \
   "$ROOT/Sources/Core/YamlEditor/YamlScalar.swift" \
+  "$ROOT/Sources/Core/YamlEditor/YamlConfigBlocks.swift" \
   "$ROOT/Sources/Model/KernelStartupPlan.swift" \
   "$ROOT/Tests/KernelStartupPlan/main.swift"
 
@@ -127,6 +132,7 @@ add_suite geoassetvalidator-tests \
 
 add_suite yamltexttools-tests \
   "$ROOT/Sources/Core/YamlEditor/YamlScalar.swift" \
+  "$ROOT/Sources/Core/YamlEditor/YamlConfigBlocks.swift" \
   "$ROOT/Sources/Core/YamlEditor/YamlTextTools.swift" \
   "$ROOT/Sources/Core/Subscription/NodeSubscription.swift" \
   "$ROOT/Sources/Core/Subscription/SubscriptionSniff.swift" \
@@ -134,6 +140,7 @@ add_suite yamltexttools-tests \
 
 add_suite yamlscalar-tests \
   "$ROOT/Sources/Core/YamlEditor/YamlScalar.swift" \
+  "$ROOT/Sources/Core/YamlEditor/YamlConfigBlocks.swift" \
   "$ROOT/Tests/YamlScalar/main.swift"
 
 # TUN device pin：setConfig 覆盖 config.yaml 前先抓 `tun.device`，写盘后靠它
@@ -142,6 +149,7 @@ add_suite yamlscalar-tests \
 # 定位、引号/行尾注释、块外同名键不串味，以及无空白 `#` 是数据。
 add_suite tundevicepin-tests \
   "$ROOT/Sources/Core/YamlEditor/YamlScalar.swift" \
+  "$ROOT/Sources/Core/YamlEditor/YamlConfigBlocks.swift" \
   "$ROOT/Tests/TunDevicePin/main.swift"
 
 # TUN 丢失判定窗：一次快照不够。现场事故（1.6.0）：整份重载让 utun 消失 1–3 秒，
@@ -196,6 +204,7 @@ add_suite dnsledger-tests \
 add_suite configwriteaudit-tests \
   "$ROOT/Sources/Model/ConfigWriteAudit.swift" \
   "$ROOT/Sources/Core/YamlEditor/YamlScalar.swift" \
+  "$ROOT/Sources/Core/YamlEditor/YamlConfigBlocks.swift" \
   "$ROOT/Tests/ConfigWriteAudit/main.swift"
 
 # 重新激活 profile 的短路判定：appliedHash 哈希的是 profile 自身，而设置页把
@@ -205,6 +214,7 @@ add_suite configwriteaudit-tests \
 add_suite applydrift-tests \
   "$ROOT/Sources/Model/ConfigWriteAudit.swift" \
   "$ROOT/Sources/Core/YamlEditor/YamlScalar.swift" \
+  "$ROOT/Sources/Core/YamlEditor/YamlConfigBlocks.swift" \
   "$ROOT/Tests/ApplyDrift/main.swift"
 
 # 共存 DNS 预设写入器：`dns.fake-ip-filter`（序列）与 `dns.nameserver-policy`
@@ -215,12 +225,14 @@ add_suite applydrift-tests \
 add_suite yamldnsblock-tests \
   "$ROOT/Sources/Core/YamlEditor/YamlDNSBlock.swift" \
   "$ROOT/Sources/Core/YamlEditor/YamlScalar.swift" \
+  "$ROOT/Sources/Core/YamlEditor/YamlConfigBlocks.swift" \
   "$ROOT/Tests/YamlDNSBlock/main.swift"
 
 # 规则编辑器引擎：值内 `#` 是数据而非注释（旧版截断导致保存即删规则）。
 add_suite yamlruleengine-tests \
   "$ROOT/Sources/Model/RuleNode.swift" \
   "$ROOT/Sources/Core/YamlEditor/YamlScalar.swift" \
+  "$ROOT/Sources/Core/YamlEditor/YamlConfigBlocks.swift" \
   "$ROOT/Sources/Core/Hash.swift" \
   "$ROOT/Sources/Core/YamlEditor/YamlRuleASTEngine.swift" \
   "$ROOT/Tests/YamlRuleEngine/main.swift"
@@ -229,6 +241,7 @@ add_suite yamlruleengine-tests \
 add_suite rulefidelity-tests \
   "$ROOT/Sources/Model/RuleNode.swift" \
   "$ROOT/Sources/Core/YamlEditor/YamlScalar.swift" \
+  "$ROOT/Sources/Core/YamlEditor/YamlConfigBlocks.swift" \
   "$ROOT/Sources/Core/Hash.swift" \
   "$ROOT/Sources/Core/YamlEditor/YamlRuleASTEngine.swift" \
   "$ROOT/Tests/RuleFidelity/main.swift"
@@ -334,6 +347,7 @@ add_suite providerusage-tests \
   "$ROOT/Sources/Model/ProviderUsage.swift" \
   "$ROOT/Sources/Core/Subscription/ProviderConfiguration.swift" \
   "$ROOT/Sources/Core/YamlEditor/YamlScalar.swift" \
+  "$ROOT/Sources/Core/YamlEditor/YamlConfigBlocks.swift" \
   "$ROOT/Tests/ProviderUsage/main.swift"
 
 # 订阅 → 策略组归属：旧实现把第一个组的 use: 整块重写成「全部 provider」，
@@ -345,6 +359,7 @@ add_suite providergroupbind-tests \
   "$ROOT/Sources/Model/ProviderUsage.swift" \
   "$ROOT/Sources/Core/Subscription/ProviderConfiguration.swift" \
   "$ROOT/Sources/Core/YamlEditor/YamlScalar.swift" \
+  "$ROOT/Sources/Core/YamlEditor/YamlConfigBlocks.swift" \
   "$ROOT/Tests/ProviderGroupBinding/main.swift"
 
 # 空组预检：删除订阅后只靠它供血的策略组会变成空 select，mihomo -t 的英文
@@ -354,6 +369,7 @@ add_suite emptygroup-tests \
   "$ROOT/Sources/Model/ProviderUsage.swift" \
   "$ROOT/Sources/Core/Subscription/ProviderConfiguration.swift" \
   "$ROOT/Sources/Core/YamlEditor/YamlScalar.swift" \
+  "$ROOT/Sources/Core/YamlEditor/YamlConfigBlocks.swift" \
   "$ROOT/Tests/ProviderEmptyGroup/main.swift"
 
 # 规则表单保存前的存在性校验：规则指向已被删除的策略组/节点时，内核 reload 会拒绝
@@ -380,6 +396,7 @@ add_suite gatewaydns-tests \
 # 不含冒号——这类订阅因此「始终无法使用」。钉住各协议的字段映射与组装结果。
 add_suite nodesubscription-tests \
   "$ROOT/Sources/Core/YamlEditor/YamlScalar.swift" \
+  "$ROOT/Sources/Core/YamlEditor/YamlConfigBlocks.swift" \
   "$ROOT/Sources/Core/Subscription/NodeSubscription.swift" \
   "$ROOT/Sources/Core/Subscription/SubscriptionSniff.swift" \
   "$ROOT/Tests/NodeSubscription/main.swift"
@@ -389,6 +406,7 @@ add_suite nodesubscription-tests \
 # 合法订阅会在某一条入口被判死。现在全部收敛到 SubscriptionSniff.detect。
 add_suite subscriptionsniff-tests \
   "$ROOT/Sources/Core/YamlEditor/YamlScalar.swift" \
+  "$ROOT/Sources/Core/YamlEditor/YamlConfigBlocks.swift" \
   "$ROOT/Sources/Core/Subscription/NodeSubscription.swift" \
   "$ROOT/Sources/Core/Subscription/SubscriptionSniff.swift" \
   "$ROOT/Tests/SubscriptionSniff/main.swift"
@@ -397,6 +415,7 @@ add_suite subscriptionsniff-tests \
 # 塞进 lineLimit(2) 的 toast，用户只看到半句英文 + 「已回滚」。
 add_suite importdiagnostics-tests \
   "$ROOT/Sources/Core/YamlEditor/YamlScalar.swift" \
+  "$ROOT/Sources/Core/YamlEditor/YamlConfigBlocks.swift" \
   "$ROOT/Sources/Core/Subscription/NodeSubscription.swift" \
   "$ROOT/Sources/Core/Subscription/SubscriptionSniff.swift" \
   "$ROOT/Sources/Core/Subscription/SubscriptionFetch.swift" \
@@ -407,6 +426,7 @@ add_suite importdiagnostics-tests \
 # 字段是 health-check 里的 url：不分缩进地删「url:」会把健康检查一起删掉。
 add_suite providerrewrite-tests \
   "$ROOT/Sources/Core/YamlEditor/YamlScalar.swift" \
+  "$ROOT/Sources/Core/YamlEditor/YamlConfigBlocks.swift" \
   "$ROOT/Sources/Core/Subscription/ProviderConfiguration.swift" \
   "$ROOT/Sources/Core/Subscription/ProviderRewrite.swift" \
   "$ROOT/Tests/ProviderRewrite/main.swift"
@@ -419,6 +439,7 @@ add_suite providerconfiguration-tests \
 # 刷新请求：真实 URLSession + URLProtocol 隔离控制器，校验名称编码、超时和错误码。
 add_suite providerrefresh-tests \
   "$ROOT/Sources/Core/YamlEditor/YamlScalar.swift" \
+  "$ROOT/Sources/Core/YamlEditor/YamlConfigBlocks.swift" \
   "$ROOT/Sources/XPC/MihomoModels.swift" \
   "$ROOT/Sources/XPC/MihomoClient.swift" \
   "$ROOT/Tests/ProviderRefresh/main.swift"
@@ -430,6 +451,7 @@ add_suite providerdocument-tests \
   "$ROOT/Sources/Model/ProviderUsage.swift" \
   "$ROOT/Sources/Model/ProviderGroupBinding.swift" \
   "$ROOT/Sources/Core/YamlEditor/YamlScalar.swift" \
+  "$ROOT/Sources/Core/YamlEditor/YamlConfigBlocks.swift" \
   "$ROOT/Tests/ProviderDocument/main.swift"
 
 # 本地源隔离及真实文件失败回滚（只用临时目录）。
@@ -488,6 +510,12 @@ add_suite mcptransport-tests \
   "$ROOT/Sources/MCP/MCPServer.swift" \
   "$ROOT/Sources/MCP/MCPTransports.swift" \
   "$ROOT/Tests/MCPTransport/main.swift"
+
+# 配置块读写：4 空格 / {…} / 同缩进列表 / `---` 开头改写后仍须被内置内核接受。
+add_suite yamlconfigblocks-tests \
+  "$ROOT/Sources/Core/YamlEditor/YamlScalar.swift" \
+  "$ROOT/Sources/Core/YamlEditor/YamlConfigBlocks.swift" \
+  "$ROOT/Tests/YamlConfigBlocks/main.swift"
 
 # ── 预检：界面开关必须在内核缺省表里登记 ─────────────────────────────────
 # KernelDefaults 能保证「缺省值按内核语义」的前提是：界面上的每个开关都在表里。

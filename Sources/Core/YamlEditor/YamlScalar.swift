@@ -131,29 +131,17 @@ public enum YamlScalar {
     /// ends the block. Inline comments and surrounding quotes follow
     /// `stripInlineComment`, so a `#` inside the value stays data.
     public static func nestedScalar(in text: String, block: String, key: String) -> String? {
-        let topKey = block + ":"
-        let nestedKey = key + ":"
-        var inBlock = false
-        for line in text.components(separatedBy: "\n") {
-            if !line.hasPrefix(" ") && !line.hasPrefix("\t") {
-                inBlock = line.hasPrefix(topKey)
-                continue
-            }
-            guard inBlock else { continue }
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            guard trimmed.hasPrefix(nestedKey) else { continue }
-            let stripped = stripInlineComment(
-                String(trimmed.dropFirst(nestedKey.count)).trimmingCharacters(in: .whitespaces)
-            )
-            var value = stripped
-            if value.count >= 2,
-               ((value.hasPrefix("\"") && value.hasSuffix("\"")) ||
-                (value.hasPrefix("'") && value.hasSuffix("'"))) {
-                value = String(value.dropFirst().dropLast())
-            }
-            return value.isEmpty ? nil : value
+        var lines = text.components(separatedBy: "\n")
+        guard YamlConfigBlocks.normalizeToBlock(block, in: &lines),
+              let parent = YamlConfigBlocks.index(of: block, in: lines),
+              let range = YamlConfigBlocks.childRange(parent: parent, key: key, in: lines),
+              let entry = YamlConfigBlocks.topLevelEntry(lines[range.lowerBound].trimmingCharacters(in: .whitespaces)),
+              !entry.rest.hasPrefix("#") else { return nil }
+        var value = stripInlineComment(entry.rest)
+        if value.count >= 2, let q = value.first, q == "\"" || q == "'", value.last == q {
+            value = String(value.dropFirst().dropLast())
         }
-        return nil
+        return value.isEmpty ? nil : value
     }
 
     /// Quote a string scalar when the raw text would not survive a round-trip
@@ -218,8 +206,7 @@ public enum YamlScalar {
     }
 
     private static func isTopLevelKey(_ line: String, _ key: String) -> Bool {
-        guard !line.hasPrefix(" "), !line.hasPrefix("\t") else { return false }
-        return line == "\(key):" || line.hasPrefix("\(key): ") || line.hasPrefix("\(key):\t")
+        YamlConfigBlocks.topLevelEntry(line)?.key == key
     }
 
     /// Apply top-level scalars / one-level nested mappings to YAML text. All
@@ -234,11 +221,12 @@ public enum YamlScalar {
             let val = renderValue(value)
             var found = false
             for i in lines.indices where isTopLevelKey(lines[i], key) {
-                lines[i] = "\(key): \(val)"
+                let end = YamlConfigBlocks.nodeEnd(at: i, indent: 0, in: lines)
+                lines.replaceSubrange(i..<end, with: ["\(key): \(val)"])
                 found = true
                 break
             }
-            if !found { lines.insert("\(key): \(val)", at: 0) }
+            if !found { lines.insert("\(key): \(val)", at: YamlConfigBlocks.topInsertIndex(lines)) }
         }
         return lines.joined(separator: "\n")
     }
@@ -256,9 +244,11 @@ public enum YamlScalar {
         if parentIdx == -1 {
             var block = ["\(parent):"]
             for (k, v) in kv { block.append("  \(k): \(renderValue(v))") }
-            lines.insert(contentsOf: block, at: 0)
+            lines.insert(contentsOf: block, at: YamlConfigBlocks.topInsertIndex(lines))
             return
         }
+        // 别名等无法安全编辑的写法保持原文。
+        guard YamlConfigBlocks.normalizeToBlock(parent, in: &lines) else { return }
 
         let parentIndent = leadingIndent(lines[parentIdx])
         var childIndent: Int? = nil
@@ -277,43 +267,10 @@ public enum YamlScalar {
 
         for (k, v) in kv {
             let val = renderValue(v)
-            var foundIdx: Int? = nil
-            var idx = parentIdx + 1
-            while idx < lines.count {
-                let line = lines[idx]
-                let trimmed = line.trimmingCharacters(in: .whitespaces)
-                if trimmed.isEmpty || trimmed.hasPrefix("#") { idx += 1; continue }
-                if leadingIndent(line) <= parentIndent { break }
-                if leadingIndent(line) == indent {
-                    if trimmed == "\(k):" || trimmed.hasPrefix("\(k): ") || trimmed.hasPrefix("\(k):\t") {
-                        foundIdx = idx
-                        break
-                    }
-                }
-                idx += 1
-            }
-            if let foundIdx {
-                // Replace the whole value node, including a block sequence or
-                // nested mapping under the old key. Leaving those children in
-                // place after writing a flow array produces invalid YAML.
-                var childEnd = foundIdx + 1
-                while childEnd < lines.count {
-                    let line = lines[childEnd]
-                    let trimmed = line.trimmingCharacters(in: .whitespaces)
-                    if trimmed.isEmpty || trimmed.hasPrefix("#") { childEnd += 1; continue }
-                    if leadingIndent(line) <= indent { break }
-                    childEnd += 1
-                }
-                lines.replaceSubrange(foundIdx..<childEnd, with: ["\(prefix)\(k): \(val)"])
+            if let range = YamlConfigBlocks.childRange(parent: parentIdx, key: k, in: lines) {
+                lines.replaceSubrange(range, with: ["\(prefix)\(k): \(val)"])
             } else {
-                var insertAt = parentIdx + 1
-                while insertAt < lines.count {
-                    let line = lines[insertAt]
-                    let trimmed = line.trimmingCharacters(in: .whitespaces)
-                    if trimmed.isEmpty || trimmed.hasPrefix("#") { insertAt += 1; continue }
-                    if leadingIndent(line) <= parentIndent { break }
-                    insertAt += 1
-                }
+                let insertAt = YamlConfigBlocks.nodeEnd(at: parentIdx, indent: parentIndent, in: lines)
                 lines.insert("\(prefix)\(k): \(val)", at: insertAt)
             }
         }

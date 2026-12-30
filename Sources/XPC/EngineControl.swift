@@ -244,36 +244,13 @@ import SystemConfiguration
         // country.mmdb，每次 `-t` 都要下载、每次失败都让整份写入被回滚。
         // 修的病与检查的病必须是同一个，否则"已经修好了"永远不成立。
         if text.contains(Self.brokenGeoxMMDB) { return true }
-        if !text.contains("geodata-mode") { return true }
-        if !text.contains("geodata-loader") { return true }
+        if YamlConfigBlocks.memoryOptimized(text) != text { return true }
+        if YamlConfigBlocks.settingTunEnabled(false, in: text) != text { return true }
 
-        var hasController = false, hasOwnSecret = false, tunDisabled = false
-        var inTun = false, dnsHasSize = false, dnsHasCacheAlg = false, inDns = false
-        for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
-            let line = String(raw)
-            if !line.hasPrefix(" ") && !line.hasPrefix("\t") {
-                inTun = line.hasPrefix("tun:")
-                inDns = line.hasPrefix("dns:")
-                if line.hasPrefix("external-controller:") {
-                    hasController = line.contains("127.0.0.1:")
-                }
-                if line.hasPrefix("secret:") {
-                    let v = line.dropFirst("secret:".count)
-                        .trimmingCharacters(in: .whitespaces)
-                        .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
-                    // Must mirror hardenControllerConfig's replace condition, or a
-                    // secret it would leave alone still reports "needs normalizing"
-                    // and re-runs the whole read/rewrite pass on every launch.
-                    hasOwnSecret = !Self.isReplaceableSecret(v)
-                }
-                continue
-            }
-            let t = line.trimmingCharacters(in: .whitespaces)
-            if inTun, t.hasPrefix("enable:") { tunDisabled = t.contains("false") }
-            if inDns, t.hasPrefix("size:") { dnsHasSize = true }
-            if inDns, t.hasPrefix("cache-algorithm:") { dnsHasCacheAlg = true }
-        }
-        return !(hasController && hasOwnSecret && tunDisabled && dnsHasSize && dnsHasCacheAlg)
+        guard let controller = KernelStartupPlan.topLevelScalar("external-controller", in: text),
+              controller.hasPrefix("127.0.0.1:"),
+              let secret = KernelStartupPlan.topLevelScalar("secret", in: text) else { return true }
+        return Self.isReplaceableSecret(secret)
     }
 
     private func migrateLegacyAppSupportIfNeeded() {
@@ -314,24 +291,7 @@ import SystemConfiguration
     /// 抽出来的唯一理由，是让持久化事务能**先校验候选内容、再落盘**。事务若另
     /// 写一套编辑器，校验的是一份内容、写下去的是另一份 —— 那等于没校验。
     static func applyingTunEnabled(_ on: Bool, to text: String) -> String {
-        var lines = text.components(separatedBy: "\n")
-        var inTun = false
-        for i in lines.indices {
-            let line = lines[i]
-            // Top-level key (no leading whitespace) ends the previous block.
-            if !line.hasPrefix(" ") && !line.hasPrefix("\t") {
-                inTun = line.hasPrefix("tun:")
-                continue
-            }
-            guard inTun else { continue }
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("enable:") {
-                let indent = String(line.prefix(while: { $0 == " " || $0 == "\t" }))
-                lines[i] = "\(indent)enable: \(on)"
-                inTun = false   // only the first enable: under tun:
-            }
-        }
-        return lines.joined(separator: "\n")
+        YamlConfigBlocks.settingTunEnabled(on, in: text)
     }
 
     /// Read the `tun.device` pin currently on disk, if any (line scan, same
@@ -416,38 +376,7 @@ import SystemConfiguration
     /// 纯文本版 `setTunDevice`：`nil` 删掉 `device:` 键，非 nil 改写或补插。
     /// 与 `applyingTunEnabled` 同一口径，供事务在内存里合成候选内容。
     static func applyingTunDevice(_ name: String?, to text: String) -> String {
-        var lines = text.components(separatedBy: "\n")
-        var inTun = false, changed = false, tunIdx = -1
-        var i = 0
-        while i < lines.count {
-            let line = lines[i]
-            if !line.hasPrefix(" ") && !line.hasPrefix("\t") {
-                inTun = line.hasPrefix("tun:")
-                if inTun { tunIdx = i }
-                i += 1
-                continue
-            }
-            guard inTun, line.trimmingCharacters(in: .whitespaces).hasPrefix("device:") else {
-                i += 1
-                continue
-            }
-            if let name {
-                let indent = String(line.prefix(while: { $0 == " " || $0 == "\t" }))
-                let want = "\(indent)device: \(name)"
-                if line != want { lines[i] = want; changed = true }
-                i += 1
-            } else {
-                lines.remove(at: i); changed = true
-            }
-            inTun = false   // only the first device: under tun:
-        }
-        // No `device:` under `tun:` yet — insert one when a name is wanted.
-        if let name, !changed, tunIdx >= 0,
-           !lines.contains(where: { $0.trimmingCharacters(in: .whitespaces) == "device: \(name)" }) {
-            lines.insert("  device: \(name)", at: tunIdx + 1)
-            changed = true
-        }
-        return lines.joined(separator: "\n")
+        YamlConfigBlocks.settingTunDevice(name, in: text)
     }
 
     // MARK: - DNS resolver interface pins (config.yaml editing)
@@ -891,10 +820,8 @@ import SystemConfiguration
         var replacedSecret: String?
 
         func scalar(_ line: String, _ key: String) -> String? {
-            guard !line.hasPrefix(" "), !line.hasPrefix("\t"), line.hasPrefix(key) else { return nil }
-            let after = line.dropFirst(key.count)
-            guard after.first == ":" else { return nil }
-            let v = after.dropFirst().trimmingCharacters(in: .whitespaces)
+            guard let entry = YamlConfigBlocks.topLevelEntry(line), entry.key == key else { return nil }
+            let v = entry.rest
             // CFG-15：与 YamlScalar 同口径——# 前须空白才是注释（含 # 的自定义
             // secret 不再被读短），引号内的 # 是数据。整段值都是注释时按空值
             // 处理（YAML 语义，与 readConfigFile 的整行注释判定一致）。
@@ -925,8 +852,8 @@ import SystemConfiguration
         // 缺键兜底统一 9092（P1-9）：此前与初始模板的 9092 不一致——配置丢键
         // 后修复会突然换端口；9090 是 Clash 生态通用端口，插入时撞端口风险高。
         // 旧配置若真写着 9090 会走 hasController 分支原样保留，无迁移问题。
-        if !hasController { lines.insert("external-controller: 127.0.0.1:9092", at: 0); changed = true }
-        if !hasSecret { lines.insert("secret: \(Self.randomSecret())", at: 0); changed = true }
+        if !hasController { lines.insert("external-controller: 127.0.0.1:9092", at: YamlConfigBlocks.topInsertIndex(lines)); changed = true }
+        if !hasSecret { lines.insert("secret: \(Self.randomSecret())", at: YamlConfigBlocks.topInsertIndex(lines)); changed = true }
 
         if changed {
             writeConfig(lines.joined(separator: "\n"), to: path)
@@ -938,78 +865,8 @@ import SystemConfiguration
     func injectMemoryOptimization() {
         let path = configFilePath
         guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return }
-        var lines = text.components(separatedBy: "\n")
-        var hasGeodataMode = false
-        var hasGeodataLoader = false
-        var inDns = false
-        var hasDnsCacheAlg = false
-        var hasDnsSize = false
-        var dnsIndex = -1
-        var changed = false
-        
-        func scalar(_ line: String, _ key: String) -> String? {
-            guard !line.hasPrefix(" "), !line.hasPrefix("\t"), line.hasPrefix(key) else { return nil }
-            let after = line.dropFirst(key.count)
-            guard after.first == ":" else { return nil }
-            return after.dropFirst().trimmingCharacters(in: .whitespaces)
-        }
-        
-        for i in lines.indices {
-            let line = lines[i]
-            if scalar(line, "geodata-mode") != nil {
-                hasGeodataMode = true
-            }
-            if scalar(line, "geodata-loader") != nil {
-                hasGeodataLoader = true
-            }
-            if !line.hasPrefix(" ") && !line.hasPrefix("\t") {
-                inDns = line.hasPrefix("dns:")
-                if inDns { dnsIndex = i }
-                continue
-            }
-            if inDns {
-                let trimmed = line.trimmingCharacters(in: .whitespaces)
-                if trimmed.hasPrefix("cache-algorithm:") {
-                    hasDnsCacheAlg = true
-                }
-                if trimmed.hasPrefix("size:") {
-                    hasDnsSize = true
-                }
-            }
-        }
-        
-        if !hasGeodataMode {
-            lines.insert("geodata-mode: true", at: 0)
-            changed = true
-            if dnsIndex != -1 { dnsIndex += 1 }
-        }
-        // `geodata-mode: true` selects the V2Ray `.dat` databases, and mihomo's
-        // default loader ("standard") unmarshals the whole GeoSite/GeoIP file
-        // into the heap and keeps it there — tens of MB of resident memory for
-        // data that is only consulted on a rule miss. `memconservative` is
-        // mihomo's own low-memory loader for exactly this file format: same
-        // matching results, a fraction of the retained heap. Purely a loader
-        // choice, so it cannot change which rules match.
-        if !hasGeodataLoader {
-            lines.insert("geodata-loader: memconservative", at: 0)
-            changed = true
-            if dnsIndex != -1 { dnsIndex += 1 }
-        }
-        if dnsIndex != -1 {
-            var insertPos = dnsIndex + 1
-            if !hasDnsSize {
-                lines.insert("  size: 1500", at: insertPos)
-                insertPos += 1
-                changed = true
-            }
-            if !hasDnsCacheAlg {
-                lines.insert("  cache-algorithm: lru", at: insertPos)
-                changed = true
-            }
-        }
-        if changed {
-            writeConfig(lines.joined(separator: "\n"), to: path)
-        }
+        let next = YamlConfigBlocks.memoryOptimized(text)
+        if next != text { writeConfig(next, to: path) }
     }
 
     /// Whether a control-plane secret is one *we* put there and may therefore
@@ -3258,86 +3115,10 @@ import SystemConfiguration
         }
 
         guard let text = try? String(contentsOfFile: configFilePath, encoding: .utf8) else { return nil }
-        var result: [String: Any] = [:]
-        var currentSection: String? = nil
-        var currentDict: [String: Any] = [:]
-        var lastKey: String? = nil
-
-        for line in text.components(separatedBy: "\n") {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
-
-            // Top-level key
-            if !line.hasPrefix(" ") && !line.hasPrefix("\t") && line.contains(":") {
-                if let section = currentSection, !currentDict.isEmpty {
-                    result[section] = currentDict
-                    currentDict = [:]
-                }
-                lastKey = nil
-
-                let parts = line.split(separator: ":", maxSplits: 1)
-                let key = String(parts[0]).trimmingCharacters(in: .whitespaces)
-                if parts.count > 1 {
-                    let raw = String(parts[1]).trimmingCharacters(in: .whitespaces)
-                    // CFG-7：`dns: # 注释` 是块键不是标量。先按 YamlScalar 口径
-                    // 剥行尾注释（# 前须空白、引号内 # 是数据）；整段值都是注释
-                    // 时同样视为空。否则 currentSection 不更新，dns 的子键会整段
-                    // 误归属进上一个 section（如 tun），喂坏 TUN 自愈判定。
-                    let value = raw.hasPrefix("#") ? "" : YamlScalar.stripInlineComment(raw)
-                    if value.isEmpty {
-                        currentSection = key
-                    } else {
-                        result[key] = parseValue(value)
-                    }
-                } else {
-                    currentSection = key
-                }
-            }
-            // Nested key (2-space indent)
-            else if (line.hasPrefix("  ") && !line.hasPrefix("    ")) && line.contains(":") {
-                let parts = line.trimmingCharacters(in: .whitespaces).split(separator: ":", maxSplits: 1)
-                let key = String(parts[0]).trimmingCharacters(in: .whitespaces)
-                lastKey = key
-                if parts.count > 1 {
-                    let value = String(parts[1]).trimmingCharacters(in: .whitespaces)
-                    if value.isEmpty {
-                        currentDict[key] = [] as [String]
-                    } else {
-                        currentDict[key] = parseValue(value)
-                    }
-                } else {
-                    currentDict[key] = [] as [String]
-                }
-            }
-            // Array items (4-space indent or - prefix)
-            else if (line.hasPrefix("    ") || line.hasPrefix("  -") || line.hasPrefix("\t\t")) && trimmed.hasPrefix("-") {
-                if let key = lastKey {
-                    let value = trimmed.dropFirst().trimmingCharacters(in: .whitespaces)
-                    var arr = currentDict[key] as? [String] ?? []
-                    if let parsedStr = parseValue(value) as? String {
-                        arr.append(parsedStr)
-                    } else {
-                        // Non-string (a bare number / bool in a list). The raw
-                        // text still has to lose its comment — this branch
-                        // bypasses `parseValue`'s return value, not its cleanup.
-                        arr.append(YamlScalar.stripInlineComment(value))
-                    }
-                    currentDict[key] = arr
-                }
-            }
-        }
-
-        if let section = currentSection, !currentDict.isEmpty {
-            result[section] = currentDict
-        }
-
+        let result = YamlConfigBlocks.parse(text)
         rcfCache = result
         return result
     }
-
-    /// Scalar interpretation lives in `YamlScalar` so the regression suite can
-    /// compile the real rules instead of re-implementing them.
-    private func parseValue(_ raw: String) -> Any { YamlScalar.parse(raw) }
 }
 
 // MARK: - TunnelDNSLedger 生产适配器
