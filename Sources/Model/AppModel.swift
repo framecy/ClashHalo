@@ -639,6 +639,9 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
             self.logKernel(text)
             self.scheduleKernelExitRecovery()
         }
+        engine.onDeliberateStop = { [weak self] began in
+            if began { self?.kernelLiveness.deliberateStopBegan() } else { self?.kernelLiveness.deliberateStopEnded() }
+        }
         // 整份 reload 会拆 utun；在这里统一声明重建窗口，不靠每个调用点记得。
         engine.onWillReload = { [weak self] in
             self?.tunLossWindow.expectDisruption(for: 30, at: Date())

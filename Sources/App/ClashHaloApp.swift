@@ -152,7 +152,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private static func terminateUserManagedKernels() {
         guard let table = KernelProcessTable.snapshot() else {
             // `ps` 起不来时改用不需要新建进程的查询，否则内核会在退出后继续运行。
-            if let pid = KernelProcessProbe.pid() { kill(pid, SIGTERM) }
+            let userKernel = KernelProcessProbe.pid { $0.hasSuffix(KernelProcessTable.userKernelSuffix) }
+            if let userKernel { kill(userKernel, SIGTERM) }
             return
         }
         for entry in table where !entry.isRoot && entry.path.hasSuffix(KernelProcessTable.userKernelSuffix) {

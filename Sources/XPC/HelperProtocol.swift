@@ -892,25 +892,37 @@ public enum KernelProcessTable {
         public let pid: Int32
         public let uid: UInt32
         public let path: String
+        public let residentBytes: Int64
         public var isRoot: Bool { uid == 0 }
 
-        public init(pid: Int32, uid: UInt32, path: String) {
+        public init(pid: Int32, uid: UInt32, path: String, residentBytes: Int64 = 0) {
             self.pid = pid
             self.uid = uid
             self.path = path
+            self.residentBytes = residentBytes
         }
     }
 
     public static let userKernelSuffix = "/Library/Application Support/ClashHalo/bin/mihomo"
 
-    /// Parses `ps -o pid=,uid=,comm=`. The path is the whole remainder of the row,
+    /// A user-mode kernel, or a root kernel. The Helper never executes the user's
+    /// binary as root: it runs a verified copy from its own repository, so matching
+    /// only the user path misses every root kernel. Suffix, because the home path can
+    /// be reported in its firmlinked `/System/Volumes/Data/Users/...` form.
+    public static func isManagedKernel(_ path: String) -> Bool {
+        path.hasSuffix(userKernelSuffix) || path.hasPrefix(KernelTrust.rootRepoDirectory + "/")
+    }
+
+    /// Parses `ps -o pid=,uid=,rss=,comm=`; `ps` reports rss in KB. The path is the whole remainder of the row,
     /// because it can contain spaces. No row at all means the output is unusable:
     /// a real table always has at least launchd.
     public static func parse(_ output: String) -> [Entry]? {
         let entries = output.split(separator: "\n").compactMap { row -> Entry? in
-            let fields = row.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
-            guard fields.count == 3, let pid = Int32(fields[0]), let uid = UInt32(fields[1]) else { return nil }
-            return Entry(pid: pid, uid: uid, path: String(fields[2].drop { $0 == " " }))
+            let fields = row.split(separator: " ", maxSplits: 3, omittingEmptySubsequences: true)
+            guard fields.count == 4, let pid = Int32(fields[0]), let uid = UInt32(fields[1]),
+                  let kilobytes = Int64(fields[2]) else { return nil }
+            return Entry(pid: pid, uid: uid, path: String(fields[3].drop { $0 == " " }),
+                         residentBytes: kilobytes * 1024)
         }
         return entries.isEmpty ? nil : entries
     }
@@ -918,7 +930,7 @@ public enum KernelProcessTable {
     public static func snapshot(ps: String = "/bin/ps") -> [Entry]? {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: ps)
-        p.arguments = ["-axww", "-o", "pid=,uid=,comm="]
+        p.arguments = ["-axww", "-o", "pid=,uid=,rss=,comm="]
         let out = Pipe()
         p.standardOutput = out
         p.standardError = FileHandle.nullDevice
@@ -929,14 +941,8 @@ public enum KernelProcessTable {
         return parse(String(decoding: data, as: UTF8.self))
     }
 
-    /// User-mode kernels plus root kernels from the Helper's repository. Suffix as
-    /// well as equality: `ps` can report a home path in its firmlinked
-    /// `/System/Volumes/Data/Users/...` form.
-    public static func managed(in table: [Entry], kernelPath: String) -> [Entry] {
-        table.filter {
-            $0.path == kernelPath || $0.path.hasSuffix(userKernelSuffix)
-                || $0.path.hasPrefix(KernelTrust.rootRepoDirectory + "/")
-        }
+    public static func managed(in table: [Entry], kernelPath: String? = nil) -> [Entry] {
+        table.filter { $0.path == kernelPath || isManagedKernel($0.path) }
     }
 
     /// Root kernels the Helper started. Only these may be signalled as root.

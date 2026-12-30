@@ -45,6 +45,8 @@ import SystemConfiguration
     /// 内核进程退出时回调（用户模式由 `terminationHandler` 驱动）。App 收到后记日志并
     /// 立即触发 `reconnect()`，以便尽快回滚系统 DNS。
     var onKernelExit: ((String) -> Void)?
+    /// 主动停止内核的开始（true）与结束（false），成对出现。
+    var onDeliberateStop: ((Bool) -> Void)?
     /// 根模式内核日志（Helper 写入），App 只读。
     static let rootKernelLogPath = "/Library/Logs/ClashHalo/mihomo-root.log"
 
@@ -1220,6 +1222,8 @@ import SystemConfiguration
             api.host = oldHost; api.port = oldPort; api.secret = oldSecret
         }
 
+        onDeliberateStop?(true)
+        defer { onDeliberateStop?(false) }
         let rootOwned = managed.contains(where: \.isRoot)
         onLog?("检测到本 App 残留内核进程（\(managed.map { String($0.pid) }.joined(separator: ", "))）在运行但控制面不可达，回收后重启…")
         if rootOwned, await XPCManager.shared.verifyConnectivity() {
@@ -1263,6 +1267,8 @@ import SystemConfiguration
 
         onLog?("检测到上次会话遗留的内核进程 (\(orphans.map { String($0.pid) }.joined(separator: ", ")))，回收后再启动")
 
+        onDeliberateStop?(true)
+        defer { onDeliberateStop?(false) }
         // Root-owned residue cannot be signalled from a user-level process; only the
         // helper can stop it.
         if orphans.contains(where: \.isRoot) {
@@ -1752,6 +1758,8 @@ import SystemConfiguration
     /// Never block MainActor on an unbounded XPC reply here: a hang leaves the system proxy
     /// pointing at a dead 127.0.0.1 and black-holes the whole Mac.
     func stopKernel() async {
+        onDeliberateStop?(true)
+        defer { onDeliberateStop?(false) }
         var gracefulAttempted = false
         if let proc = userProcess, proc.isRunning {
             proc.terminate()

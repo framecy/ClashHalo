@@ -110,7 +110,8 @@ bash Scripts/audit.sh                    # 独立审查：基线后身份/敏感
 - **关系统代理前先过 `SystemProxyOwnership`**（`systemproxyownership-tests`）：只关指向本实例端口的服务，且要覆盖离线网卡
 - **关闭网关一律走 `closeGatewayConfig`**，按 `GatewaySnapshot`（`gatewaysnapshot-tests`，存在 UserDefaults，跨重启有效）还原开启前的原文；没有快照时也必须收回 `allow-lan` 与 `0.0.0.0` 的 DNS 监听
 - **`refreshConfigs` 的并发合并由 `RefreshCoalescer` 负责**（`tunsessionstate-tests`）：刷新过程中再次刷新会就地执行，不得改成等待当前这一轮，否则会等自己而卡死。用户自己填的 `interface-name` 由 `TunEgressRecord` 保存，TUN 关闭后还原
-- **查找本应用内核进程的唯一入口是 `KernelProcessTable`**（`kernelprocess-tests`，GUI 与 Helper 共用）：返回 `nil` 是「查询失败」，不是「没有内核」，调用方必须分开处理；`KernelProcessProbe.lookup()` 的 `.unavailable` 同理
+- **查找本应用内核进程的唯一入口是 `KernelProcessTable`**（`kernelprocess-tests`，GUI 与 Helper 共用）：返回 `nil` 是「查询失败」，不是「没有内核」，调用方必须分开处理；`KernelProcessProbe.lookup()` 的 `.unavailable` 同理。识别规则只写在 `isManagedKernel`：root 内核是从 `KernelTrust.rootRepoDirectory` 执行的副本，只匹配用户目录的 `bin/mihomo` 会让内存看门狗和退出检测对 root 内核完全失效（v1.7.0~v1.8.1 的实际回归）
+- **主动停止内核必须成对触发 `engine.onDeliberateStop`**：切换内核不持有 `isBusy`，不标记就会被 1 s 存亡探针当成意外退出，触发 DNS 回滚与断线处理。检测到意外退出后只还原 DNS、关闭失效代理并等待内核恢复，不自动重启内核
 - **以 root 修复数据目录属主只能走 `DataDirectoryOwnership`**（`helpersecurity-tests`）：该目录由普通用户控制，禁止改回 `chown -R`，那会被硬链接或软链骗去改系统文件。停止 root 内核后、启动前各做一次
 - 睡前开着的功能记在 `SleepIntent`（`sleepintent-tests`）；新增用户开关时，手动关闭要调用 `userTurnedOff`，否则唤醒恢复会把它再打开
 - 备份文件按不可信输入处理：配置标识先过 `BackupService.hasSafeProfileIDs`，偏好只恢复 `restorablePreferences`
@@ -132,7 +133,7 @@ bash Scripts/audit.sh                    # 独立审查：基线后身份/敏感
 - 前台轮询分层：`refreshConfigs` 事件驱动 + 60s 慢兜底；网关设备 `/connections` 3s（网关设备列表在屏时 1s）；连接页 WebSocket + 5s 兜底 Timer；后台 30s；**禁止** DnsPage 等再起独立连接轮询
 - 高频 `@Published` 写入前做等值短路（`mode` / `tunOn` / totals / `gatewayDevices` / `dash` / `activeConnectionsCount` / `closedConns` / `rules` / `version`）
 - **App 内存警卫唯一入口是 `enforceAppMemoryGuard()`**（`AppModel+Connections.swift`）：软档 260MB / 硬档 380MB（RSS 口径，按实测 146MB 空载稳态 + 235MB 系统代理峰值校准），内部 15s 限频，徒劳退避（连续 3 次无效即暂停），启动 30s 宽限窗（突发期只观察不裁剪，启动完成时打 RSS 采样日志）。**新增任何连接快照消费方都必须调它**。禁止再写第二份内联阈值判断
-- **内核内存看板口径统一用真实 RSS**（`KernelRSS.swift`：`ps` 按可执行路径精确匹配，因为 `proc_pid_rusage` 跨 uid 读 root 内核是 EPERM）。mihomo 的 `/memory` 与 `/connections` 的 `memory` 字段是**同一个值 = Go 堆 inuse**（2026-09-28 同刻三方对拍：`/memory` == `/connections.memory` == `ps` RSS == 273.2 MiB，零差）。它不是假数字，但**在 macOS 内存压缩时会高于常驻**（9-16 实测 Go 堆 363MB 而常驻仅 148MB）。选 RSS 的理由是：看门狗的动作只能影响常驻量，且与活动监视器同口径。内核不可测（重启窗口 `ps` 查不到）时只更新显示、**不进看门狗**，否则 0 会被判成一次有效下降并吞掉待结算判定、打出假日志
+- **内核内存看板口径统一用真实 RSS**（`KernelRSS.swift`：`ps` 按可执行路径匹配，规则见 `KernelProcessTable.isManagedKernel`，因为 `proc_pid_rusage` 跨 uid 读 root 内核是 EPERM）。mihomo 的 `/memory` 与 `/connections` 的 `memory` 字段是**同一个值 = Go 堆 inuse**（2026-09-28 同刻三方对拍：`/memory` == `/connections.memory` == `ps` RSS == 273.2 MiB，零差）。它不是假数字，但**在 macOS 内存压缩时会高于常驻**（9-16 实测 Go 堆 363MB 而常驻仅 148MB）。选 RSS 的理由是：看门狗的动作只能影响常驻量，且与活动监视器同口径。内核不可测（重启窗口 `ps` 查不到）时只更新显示、**不进看门狗**，否则 0 会被判成一次有效下降并吞掉待结算判定、打出假日志
 - **静默连接判死阈值只写在 `StaleConnectionWatch`**（armed 2h / 绝对 12h，TCP only），**分级只写在 `KernelMemoryGuardPolicy`**（380MB 回收 / 500MB 加清缓存 / 徒劳 3 次暂停）。阈值必须定在**实测地板之上**：TUN 开启的全新内核实测 316~330MB 平稳，首版 320MB 定在地板之下（那是拿 9-16 的 TUN 关闭态 145MB 标定的），结果每次开机空转三轮后暂停、要到 394MB 才重新武装——早期累积阶段恰好最不可用。看门狗**不做自动重启内核**：那是唯一用户会感觉到的动作，兜不住时提示人工处理。2026-09-28 事故：六天待机攒出 1039 条 TCP 尸体（合计只走 1.2MB）撑到 RSS 426MB，根因是设置页「禁用 Keep-Alive」被开（`disable-keep-alive: true`，用户开关不是订阅默认）+ mihomo 对代理 TCP 无空闲超时 + App 从不按年龄回收
 - 连接热路径（`onConnections` / `recordHistoryOnly` / `fetchConnectionsSnapshot` 解码）必须包 `autoreleasepool`；`cachedConns` 走 `clampConnectionCaches()` 上限，截断前先按速率排序且 `activeConnectionsCount` 先赋值（计数不受截断影响）
 - 流量 sparkline series 仅在 `route == dashboard` 或菜单栏可见时追加；默认 `trafficRefreshInterval = 2s`
