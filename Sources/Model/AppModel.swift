@@ -755,12 +755,6 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
     /// and each overlapping run reloads the kernel (dropping every connection).
     var gatewayVerifyInFlight = false
 
-    /// Snapshot of allow-lan / bind-address / dns.listen before Gateway mode
-    /// overrode them, used to restore config.yaml when Gateway is disabled.
-    var preGatewayAllowLan: Bool?
-    var preGatewayBindAddress: String?
-    var preGatewayDNSListen: String?
-
     /// Bumps whenever on-disk `config.yaml` content changes (rules save, profile
     /// apply, gateway overrides, successful reload). UI that caches a YAML
     /// snapshot (e.g. RulesPage / RuleEditorModel) should reload on change —
@@ -2212,7 +2206,7 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
                     defer { engine.isBusy = false }
                     // 与 selectForApply 的网关级联同一条事务（备份→写盘→
                     // mihomo -t 校验→重载→失败回滚），不再裸写 + 盲目重试三轮。
-                    let patched = await patchPersistentTransactional(AppModel.gatewayOverrides)
+                    let patched = await reapplyGatewayOverrides()
                     if patched {
                         // 声明已确认写回：恢复睡前意图（这是成功路径，不是瞬态改写）。
                         gatewayModeOn = true
@@ -2723,6 +2717,7 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
         let (repairPatch, _, repairWarnings) = reconcileAccessControlWithGateway(repairOverrides)
         for w in repairWarnings { logKernel("网关自愈：\(w)") }
         engine.setTopLevelScalars(repairPatch)
+        persistTunStateForReload()
         do {
             try await reloadConfigExpectingTUNWindow(engine.configFilePath)
             await refreshConfigs()
@@ -2981,7 +2976,7 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
             // 校验→重载→失败回滚），不再裸写 setTopLevelScalars + reload——
             // 那份重复实现既不校验也不回滚，失败时文件已改过却无人还原。
             if gatewayModeOn {
-                let gatewayOK = await patchPersistentTransactional(AppModel.gatewayOverrides)
+                let gatewayOK = await reapplyGatewayOverrides()
                 if !gatewayOK {
                     // 事务内部已经弹出具体失败原因并回滚了文件，这里只补一条
                     // 日志说明后果，不再叠加 toast 盖掉那条更有信息量的提示。
@@ -3072,7 +3067,7 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
             if gatewayModeOn {
                 // 对齐 performReloadActiveConfig / selectForApply（LIFE-4）：
                 // 走统一事务，避免裸写 setTopLevelScalars + reload 漏校验与回滚。
-                let gatewayOK = await patchPersistentTransactional(AppModel.gatewayOverrides)
+                let gatewayOK = await reapplyGatewayOverrides()
                 if !gatewayOK {
                     logKernel("规则保存网关级联：网关配置未能重新应用（已按事务回滚），请检查「网络」页网关状态")
                 }

@@ -522,6 +522,13 @@ add_suite proxyownership-tests \
   "$ROOT/Sources/Model/SystemProxyOwnership.swift" \
   "$ROOT/Tests/SystemProxyOwnership/main.swift"
 
+# 网关收尾：开启前的配置逐键还原、重复开关不固化网关值、无快照时保守关闭。
+add_suite gatewaysnapshot-tests \
+  "$ROOT/Sources/Core/YamlEditor/YamlScalar.swift" \
+  "$ROOT/Sources/Core/YamlEditor/YamlConfigBlocks.swift" \
+  "$ROOT/Sources/Model/GatewaySnapshot.swift" \
+  "$ROOT/Tests/GatewaySnapshot/main.swift"
+
 # ── 预检：界面开关必须在内核缺省表里登记 ─────────────────────────────────
 # KernelDefaults 能保证「缺省值按内核语义」的前提是：界面上的每个开关都在表里。
 # 这里直接扫 Sources/UI 的调用点（NToggle / NPicker 取 `parent.sub`，ToggleRow 取

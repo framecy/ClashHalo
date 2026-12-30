@@ -217,6 +217,8 @@ extension AppModel {
         guard let content = store.commit(id) else { showToast("配置为空", kind: .error); return false }
         let name = store.profiles.first { $0.id == id }?.name ?? ""
         let wasTunOn = tunOn
+        // 快照描述的是上一份配置，网关未开启时不得带到新配置上。
+        if !gatewayModeOn { GatewaySnapshot.clear() }
         // Skip reload if the on-disk content matches the last applied hash.
         // `commit` just rewrote config.yaml with the same content, but the
         // kernel state is unchanged — avoid the hot-reload churn.
@@ -295,7 +297,7 @@ extension AppModel {
             // 也不回滚，失败时只有一句裸 toast，文件却已经改过 —— 与设置页
             // 那条“有保护”的路是同一个功能的两套实现。
             if gatewayModeOn {
-                let gatewayOK = await patchPersistentTransactional(Self.gatewayOverrides)
+                let gatewayOK = await reapplyGatewayOverrides(newProfile: true)
                 if !gatewayOK {
                     // 事务内部已经弹出具体失败原因并回滚了文件，这里只补一条
                     // 日志说明后果，不再叠加 toast 盖掉那条更有信息量的提示。
@@ -586,24 +588,9 @@ extension AppModel {
         // connection. Deterministic, not a race.
         if !gatewayModeOn && !gatewayApplyInFlight {
             let dnsListen = (c["dns"] as? [String: Any])?["listen"] as? String
-            if dnsListen == "0.0.0.0:53" {
-                // Soft-clean residual Gateway DNS bind so a cold start with the
-                // switch off does not keep hijacking LAN DNS / port 53.
-                logKernel("检测到残留网关 DNS 监听（0.0.0.0:53），正在清理…")
-                engine.setTopLevelScalars([
-                    "dns": [
-                        "enable": true,
-                        "listen": Self.defaultDNSListen,
-                        "enhanced-mode": "fake-ip"
-                    ]
-                ])
-                noteConfigContentChanged()
-                // Best-effort live reload; ignore failures (kernel may be down).
-                try? await reloadConfigExpectingTUNWindow(engine.configFilePath)
-                if var dns = configs["dns"] as? [String: Any] {
-                    dns["listen"] = Self.defaultDNSListen
-                    configs["dns"] = dns
-                }
+            if dnsListen == kGatewayDNSListen || GatewaySnapshot.load() != nil {
+                logKernel("检测到未收尾的网关配置，正在还原…")
+                await closeGatewayConfig(insideRefresh: true)
                 // Residual Gateway signature usually means a previous session left
                 // IP forwarding on too — clear it once when we clean the config.
                 if engine.isRoot {
@@ -1428,18 +1415,24 @@ extension AppModel {
             // Write configs for gateway mode (allow-lan and dns listen).
             let oldTun = tunOn
 
-            // Snapshot current allow-lan / bind-address / dns.listen values so
-            // Gateway disable can restore them later (avoid stale overrides).
-            preGatewayAllowLan = (configs["allow-lan"] as? Bool) ?? false
-            preGatewayBindAddress = configs["bind-address"] as? String
-            if let dns = configs["dns"] as? [String: Any] {
-                preGatewayDNSListen = dns["listen"] as? String
-            }
-
-            // Back up config.yaml before Gateway overwrites so we can
-            // roll back if the kernel crashes (e.g. port 53 conflict).
             let cfgPath = engine.configFilePath
-            let backup = try? String(contentsOfFile: cfgPath, encoding: .utf8)
+            guard let original = try? String(contentsOfFile: cfgPath, encoding: .utf8) else {
+                showToast("无法读取当前配置，未开启网关", kind: .error)
+                return
+            }
+            let previousSnapshot = GatewaySnapshot.load()
+
+            func rollback(_ message: String) async {
+                if let previousSnapshot { previousSnapshot.save() } else { GatewaySnapshot.clear() }
+                await restoreConfigSnapshot(original, at: cfgPath)
+                engine.persistTunState(enabled: tunOn || oldTun, device: pinnedTunDevice)
+                do { try await reloadConfigExpectingTUNWindow(cfgPath) }
+                catch { logKernel("网关中枢：回滚后重载失败（\(error.localizedDescription)）") }
+                await refreshConfigs()
+                gatewayModeOn = false
+                gatewayDevices.removeAll(keepingCapacity: false)
+                showToast(message, kind: .error)
+            }
 
             var overrides = Self.gatewayOverrides
             // An access-control `authentication` list that predates this enable
@@ -1452,24 +1445,19 @@ extension AppModel {
             overrides = reconciled
             for n in notes { logKernel("网关中枢：\(n)") }
 
-            engine.setTopLevelScalars(overrides)
-            // Writing only `tun.enable` here would drop the pinned device name,
-            // and the reload below re-reads the file — see `persistTunState`.
+            let applied = YamlScalar.applyingScalars(overrides, to: original)
+            captureGatewaySnapshot(original: original, applied: applied)
+            guard engine.writeConfigFile(applied, writer: "applyGatewayMode") else {
+                await rollback("网关配置写入失败，未开启网关")
+                return
+            }
             engine.persistTunState(enabled: oldTun, device: pinnedTunDevice)
             showToast("正在应用网关配置…")
             do {
                 try await reloadConfigExpectingTUNWindow(cfgPath)
                 await refreshConfigs()
             } catch {
-                if let b = backup {
-                    // CFG-8（同类）：回滚保持 0600，走统一快照还原。
-                    await restoreConfigSnapshot(b, at: cfgPath)
-                    showToast("端口冲突，正在回滚配置…", kind: .warn)
-                    try? await reloadConfigExpectingTUNWindow(cfgPath)
-                    await refreshConfigs()
-                }
-                preGatewayAllowLan = nil; preGatewayBindAddress = nil; preGatewayDNSListen = nil
-                showToast("网关配置应用失败，请检查 53 端口是否被占用", kind: .error)
+                await rollback("网关配置应用失败，请检查 53 端口是否被占用")
                 return
             }
 
@@ -1479,14 +1467,7 @@ extension AppModel {
             if oldTun && !tunOn {
                 await reapplyTUN(wasOn: true, reason: "应用网关配置")
                 guard tunOn else {
-                    if let b = backup {
-                        // CFG-8（同类）：回滚保持 0600。
-                        await restoreConfigSnapshot(b, at: cfgPath)
-                        try? await reloadConfigExpectingTUNWindow(cfgPath)
-                        await refreshConfigs()
-                    }
-                    preGatewayAllowLan = nil; preGatewayBindAddress = nil; preGatewayDNSListen = nil
-                    showToast("TUN 恢复失败，未开启网关中枢", kind: .error)
+                    await rollback("TUN 恢复失败，未开启网关中枢")
                     return
                 }
             }
@@ -1497,48 +1478,97 @@ extension AppModel {
                 noteConfigContentChanged()
                 showToast("网关中枢（旁路由）已成功开启", kind: .ok)
             } else {
-                gatewayModeOn = false
-                gatewayDevices.removeAll(keepingCapacity: false)
-                preGatewayAllowLan = nil; preGatewayBindAddress = nil; preGatewayDNSListen = nil
-                showToast("底层 IP 转发开启失败", kind: .error)
+                // 配置已对局域网开放，转发没开成就必须一并收回。
+                await rollback("底层 IP 转发开启失败，已还原配置")
             }
         } else {
-            // Restore config.yaml overrides that Gateway mode applied. The
-            // snapshot is still authoritative because `allow-lan` /
-            // `bind-address` are refused to the 访问控制 card for as long as
-            // Gateway runs, so nothing can have moved underneath it.
-            var restores: [String: Any] = [
-                "allow-lan": preGatewayAllowLan ?? false,
-                "dns": [
-                    "enable": true,
-                    "listen": preGatewayDNSListen ?? Self.defaultDNSListen,
-                    "enhanced-mode": "fake-ip"
-                ]
-            ]
-            // Only restore a bind-address the profile actually carried: writing
-            // `*` back for a config that never had the key would hand the user a
-            // setting Gateway invented.
-            if let bind = preGatewayBindAddress { restores["bind-address"] = bind }
-            preGatewayAllowLan = nil; preGatewayBindAddress = nil; preGatewayDNSListen = nil
-            engine.setTopLevelScalars(restores)
-
-            let ok = await engine.setGatewayMode(enabled: false)
-            if ok {
-                gatewayModeOn = false
-                gatewayDevices.removeAll(keepingCapacity: false)
-                do {
-                    try await reloadConfigExpectingTUNWindow(engine.configFilePath)
-                    await refreshConfigs()
-                    noteConfigContentChanged()
-                    showToast("网关中枢已关闭", kind: .ok)
-                } catch {
-                    noteConfigContentChanged()
-                    showToast("网关中枢已关闭，配置重载失败", kind: .warn)
-                }
-            } else {
-                showToast("网关中枢关闭失败", kind: .error)
+            let forwardingOff = await engine.setGatewayMode(enabled: false)
+            gatewayApplyInFlight = true
+            defer { gatewayApplyInFlight = false }
+            gatewayModeOn = false
+            gatewayDevices.removeAll(keepingCapacity: false)
+            // 即使转发没关成，也要先收回局域网访问。
+            let closed = await closeGatewayConfig()
+            if closed && forwardingOff {
+                showToast("网关中枢已关闭", kind: .ok)
+            } else if closed {
+                showToast("网关已关闭，但 IP 转发未能关闭，请检查特权服务", kind: .warn)
             }
         }
+    }
+
+    // MARK: - 网关配置的记录与收回
+
+    /// 已处于网关配置上时保留原快照，否则会把网关自己写的值当成用户原值。
+    private func captureGatewaySnapshot(original: String, applied: String, force: Bool = false) {
+        if !force, GatewaySnapshot.load() != nil, GatewaySnapshot.declaresGateway(original) { return }
+        GatewaySnapshot(original: original, applied: applied).save()
+    }
+
+    /// 重载 / 切换配置后重新写入网关声明。`newProfile` 表示磁盘上已是另一份配置的原始内容。
+    func reapplyGatewayOverrides(newProfile: Bool = false) async -> Bool {
+        if newProfile || GatewaySnapshot.load() == nil,
+           let original = try? String(contentsOfFile: engine.configFilePath, encoding: .utf8) {
+            captureGatewaySnapshot(original: original,
+                                   applied: YamlScalar.applyingScalars(Self.gatewayOverrides, to: original),
+                                   force: newProfile)
+        }
+        return await patchPersistentTransactional(Self.gatewayOverrides)
+    }
+
+    /// 收回网关对局域网开放的配置，**所有**关闭路径都必须经过这里：
+    /// 只改文件不重载，运行中的内核会继续对局域网开放代理端口与 DNS。
+    /// - Parameter insideRefresh: 由 `refreshConfigsBody` 调用时为 true，此时不得再等待 `refreshConfigs`。
+    @discardableResult
+    func closeGatewayConfig(insideRefresh: Bool = false) async -> Bool {
+        let path = engine.configFilePath
+        guard let text = try? String(contentsOfFile: path, encoding: .utf8) else {
+            // 停止内核并清空配置时文件可能已不存在，没有可收回的内容。
+            return !FileManager.default.fileExists(atPath: path)
+        }
+        let restored: String
+        if let snapshot = GatewaySnapshot.load() {
+            restored = snapshot.restoring(text)
+        } else if insideRefresh {
+            // 无快照时无法区分残留与用户自己的设置，只收回 LAN DNS 监听。
+            restored = YamlScalar.applyingScalars(["dns": ["listen": Self.defaultDNSListen]], to: text)
+        } else {
+            restored = GatewaySnapshot.closingWithoutSnapshot(text, defaultListen: Self.defaultDNSListen)
+        }
+        if restored == text, insideRefresh {
+            GatewaySnapshot.clear()
+            return true
+        }
+        if restored != text {
+            guard engine.writeConfigFile(restored, writer: "closeGatewayConfig") else {
+                showToast("网关配置还原失败，局域网可能仍可访问，请重试", kind: .error)
+                return false
+            }
+            noteConfigContentChanged()
+        }
+        GatewaySnapshot.clear()
+        guard reachable else { return true }
+
+        let allowLan = YamlConfigBlocks.parse(restored)["allow-lan"] as? Bool ?? false
+        persistTunStateForReload()
+        do {
+            try await reloadConfigExpectingTUNWindow(path)
+        } catch {
+            logKernel("网关收回：重载失败（\(error.localizedDescription)），改为直接关闭局域网监听")
+            _ = await engine.patchConfig(["allow-lan": allowLan])
+        }
+        if insideRefresh {
+            configs["allow-lan"] = allowLan
+            configs["dns"] = YamlConfigBlocks.parse(restored)["dns"]
+        } else {
+            await refreshConfigs()
+        }
+        if !allowLan, let live = try? await api.fetchConfigs(), live["allow-lan"] as? Bool == true {
+            logKernel("网关收回：内核仍允许局域网连接")
+            showToast("局域网访问未能关闭，请重启内核", kind: .error, duration: 8)
+            return false
+        }
+        return true
     }
 
     // MARK: - TUN coexistence with other tunnels
@@ -2796,6 +2826,7 @@ extension AppModel {
                 // 记下意图，下次成功开启 TUN 时随隧道一起恢复，否则内核不可达
                 // 时关一次 TUN 就把网关意图永久丢了。
                 gatewayPendingTunRestore = true
+                await closeGatewayConfig()
                 logKernel("网关中枢随 TUN 一同关闭（内核不可达），已记录状态，TUN 重新开启后会自动恢复")
                 gatewayDevices.removeAll(keepingCapacity: false)
             }
@@ -3001,7 +3032,9 @@ extension AppModel {
                 // TUN disable cascades: Gateway mode requires TUN, so if we
                 // just turned TUN off, also tear down Gateway (sysctl + UI +
                 // restore the allow-lan/dns.listen overrides Gateway applied).
-                if !want && gatewayModeOn {
+                let closesGateway = !want && gatewayModeOn
+                if closesGateway {
+                    gatewayApplyInFlight = true
                     _ = await engine.setGatewayMode(enabled: false)
                     gatewayModeOn = false
                     // The user never asked for Gateway to stop — TUN did. Remember
@@ -3010,19 +3043,6 @@ extension AppModel {
                     gatewayPendingTunRestore = true
                     logKernel("网关中枢随 TUN 一同关闭，已记录状态，TUN 重新开启后会自动恢复")
                     gatewayDevices.removeAll(keepingCapacity: false)
-                    // Restore config.yaml overrides so a later config switch /
-                    // Gateway re-enable doesn't read stale snapshot values.
-                    let restores: [String: Any] = [
-                        "allow-lan": preGatewayAllowLan ?? false,
-                        "dns": [
-                            "enable": true,
-                            "listen": preGatewayDNSListen ?? Self.defaultDNSListen,
-                            "enhanced-mode": "fake-ip"
-                        ]
-                    ]
-                    preGatewayAllowLan = nil; preGatewayBindAddress = nil; preGatewayDNSListen = nil
-                    engine.setTopLevelScalars(restores)
-                    noteConfigContentChanged()
                 }
                 // No auto-stopEngine when both proxy faces are off — keep the core
                 // warm so re-enabling TUN is a PATCH, not a full root restart.
@@ -3077,6 +3097,11 @@ extension AppModel {
                     if TunnelDNSLedger.record(for: .tun) != nil {
                         await restoreTunnelDNS()
                     }
+                    // 放在出网口与 DNS 还原之后：重载会重读文件，此前的临时值不得被带回内核。
+                    if closesGateway {
+                        await closeGatewayConfig()
+                        gatewayApplyInFlight = false
+                    }
                     // Kernel stays warm, but nothing should be flowing through it
                     // any more — release connections still pinned to the tunnel.
                     await dropAllConnectionsWhenIdle()
@@ -3104,6 +3129,15 @@ extension AppModel {
                     let rebuilt = await rebuildTunnelByRestart(want: want,
                                                                reason: "\(reason)/PATCH 未被采纳")
                     if rebuilt {
+                        if !want, gatewayModeOn {
+                            gatewayApplyInFlight = true
+                            _ = await engine.setGatewayMode(enabled: false)
+                            gatewayModeOn = false
+                            gatewayPendingTunRestore = true
+                            gatewayDevices.removeAll(keepingCapacity: false)
+                            await closeGatewayConfig()
+                            gatewayApplyInFlight = false
+                        }
                         if want, let fp = pendingCoexistenceFingerprint {
                             lastCoexistenceFingerprint = fp
                         }
@@ -4833,6 +4867,7 @@ extension AppModel {
         // 停核心时主动清理 Gateway 系统级 IP 转发（sysctl），防止残留
         if gatewayModeOn {
             _ = await engine.setGatewayMode(enabled: false)
+            await closeGatewayConfig()
         }
         gatewayModeOn = false
         // Stopping the core is an explicit teardown of everything — no TUN enable
