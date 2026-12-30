@@ -861,8 +861,11 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
     private var startupHelperCheckDone = false
     /// Combine subscriptions owned by this model (e.g. engine → UI forwarding).
     private var cancellables = Set<AnyCancellable>()
-    /// System proxy was auto-disabled by the network-offline handler; restore on reconnect.
-    private var proxyAutoDisabled = false
+    /// 自动关闭过的系统代理是否等待自动恢复（见 `restoreAutoDisabledProxyIfNeeded`）。
+    var proxyAutoRestore = ProxyAutoRestore()
+    /// 进行中的自动关闭；恢复前必须等它结束，否则恢复会被随后落地的关闭抵消。
+    private var proxyAutoOffTask: Task<Void, Never>?
+    private var proxyAutoRestoreInFlight = false
 
     private var trafficWS: WSHandle?
 
@@ -1387,18 +1390,7 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
         
         if reachable && !wasReachable {
             // Just came online
-            if !engine.isBusy {
-                if proxyAutoDisabled {
-                    proxyAutoDisabled = false
-                    // Unified restore entry: port-liveness gate + write +
-                    // SCDynamicStore verification (partial coverage is
-                    // reported, never silently treated as restored).
-                    let restored = await restoreSystemProxy(reason: "网络恢复")
-                    showToast(restored ? "网络恢复，已自动恢复系统代理"
-                                       : "网络恢复，但系统代理恢复不完整，请检查设置",
-                              kind: restored ? .ok : .warn)
-                }
-            }
+            await restoreAutoDisabledProxyIfNeeded(reason: "内核恢复")
         }
 
         guard reachable else {
@@ -1425,7 +1417,7 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
             if wasReachable && !engine.isBusy {
                 await restoreTunnelDNS()
                 if systemProxyOn {
-                    proxyAutoDisabled = true
+                    proxyAutoRestore.autoDisabled()
                     _ = await engine.setSystemProxy(enabled: false, port: proxyPort)
                     systemProxyOn = false
                     showToast("内核已断开，自动关闭系统代理以防断网", kind: .warn)
@@ -1767,6 +1759,7 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
         // 所以这里先跑它，再让网关 DNS 等依赖 API 的自愈留在 reachable 门后。
         await sweepZombieTUN()
         guard reachable else { return }
+        await restoreAutoDisabledProxyIfNeeded(reason: "网络恢复")
         // 网关 DNS 的自愈也挂在这条线上，因为它是唯一一条「不看 UI 也要跑」的
         // 定时器（60 s）。`verifyGatewayConfig` 自带节流与单飞，插一行的成本
         // 就是一次 sysctl 读（稳态下不到 1 ms），换来的是隐藏窗口时也有人看。
@@ -2017,6 +2010,7 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
                     // tunOn-gated guard. Fires both directions (also resets its
                     // own strike counter when the system is clean).
                     await self.sweepZombieTUN()
+                    await self.restoreAutoDisabledProxyIfNeeded(reason: "网络恢复")
                     healthDue = Date().addingTimeInterval(30)
                 }
 
@@ -2259,14 +2253,7 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
                 guard !sleeping else { return }
                 if api.reachable {
                     await refreshConfigs()
-                    // Restore system proxy if it was auto-disabled by the offline handler
-                    if proxyAutoDisabled && !systemProxyOn {
-                        proxyAutoDisabled = false
-                        let restored = await restoreSystemProxy(reason: "网络恢复")
-                        showToast(restored ? "网络恢复，已自动恢复系统代理"
-                                           : "网络恢复，但系统代理恢复不完整",
-                                  kind: restored ? .ok : .warn)
-                    }
+                    await restoreAutoDisabledProxyIfNeeded(reason: "网络恢复")
                     // If TUN is supposed to be on, ensure it's healthy and interface is pinned
                     if tunOn && !engine.isBusy {
                         // 二次复查：上面 refreshConfigs / restoreSystemProxy 的
@@ -2331,8 +2318,8 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
             // Network offline: disable system proxy to prevent traffic being
             // blocked by a proxy pointing at a (potentially) dead kernel.
             if systemProxyOn {
-                proxyAutoDisabled = true
-                Task {
+                proxyAutoRestore.autoDisabled()
+                proxyAutoOffTask = Task {
                     _ = await engine.setSystemProxy(enabled: false, port: proxyPort)
                     systemProxyOn = false
                     showToast("网络断开，已自动关闭系统代理", kind: .warn)
@@ -2350,6 +2337,23 @@ let kDirectExcludeAcceptedKey = "tun.directExclude.accepted"
             totalConnsCount = max(0, totalConnsCount - activeConnsSet.count)
             activeConnsSet.removeAll(keepingCapacity: false)
             logKernel("网络离线，已释放连接追踪缓存")
+        }
+    }
+
+    /// 恢复此前自动关闭的系统代理。条件不满足时保留意图，由 30 / 60 s 巡检重试。
+    func restoreAutoDisabledProxyIfNeeded(reason: String) async {
+        guard proxyAutoRestore.pending, !proxyAutoRestoreInFlight else { return }
+        proxyAutoRestoreInFlight = true
+        defer { proxyAutoRestoreInFlight = false }
+        await proxyAutoOffTask?.value
+        if systemProxyOn { proxyAutoRestore.restored(); return }
+        guard proxyAutoRestore.shouldRestore(proxyOn: systemProxyOn, reachable: reachable, busy: engine.isBusy,
+                                             online: networkOnline, sleeping: sleeping) else { return }
+        if await restoreSystemProxy(reason: reason) {
+            proxyAutoRestore.restored()
+            showToast("\(reason)，已自动恢复系统代理", kind: .ok)
+        } else if throttleAllows("proxy.autoRestore", interval: 600) {
+            showToast("\(reason)，但系统代理未能恢复，稍后会重试", kind: .warn)
         }
     }
 

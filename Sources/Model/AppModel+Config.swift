@@ -891,6 +891,7 @@ extension AppModel {
             showToast("请先导入配置后再开启系统代理", kind: .warn); return
         }
         let on = !systemProxyOn
+        proxyAutoRestore.userDecided()
         var port = proxyPort
         // Hold isBusy for the full path (start kernel + set proxy) so TUN /
         // engine / rule reload cannot interleave mid-flight.
@@ -4818,6 +4819,7 @@ extension AppModel {
 
     func stopEngine() async {
         logKernel("正在停止核心...")
+        proxyAutoRestore.userDecided()
         cancelTUNDataPlaneProbe(resetHealth: true)
         // Snapshot residual state before stopKernel clears ownership flags.
         // TUN is runtime-only, but reloads may have written tun.enable=true to

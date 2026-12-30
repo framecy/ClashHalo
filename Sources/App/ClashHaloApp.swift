@@ -194,13 +194,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSHomeDirectory() + "/Library/Application Support/ClashHalo/config.yaml", encoding: .utf8)) ?? ""
         let ourProxyPort = KernelStartupPlan.mixedPort(
             inValue: KernelStartupPlan.topLevelScalar("mixed-port", in: configText), defaultPort: 7890)
-        let currentLoopbackPort = EngineControl.currentLoopbackSystemProxyPort()
-        if currentLoopbackPort == ourProxyPort || currentLoopbackPort == nil {
-            let proxyCleared = callHelperSync { helper, done in
-                helper.setSystemProxy(enabled: false, port: ourProxyPort) { _ in done() }
+        if !EngineControl.clearableProxyServices(ourPort: ourProxyPort).isEmpty {
+            if !EngineControl.systemProxyOwnedByOther(ourPort: ourProxyPort) {
+                _ = callHelperSync { helper, done in
+                    helper.setSystemProxy(enabled: false, port: ourProxyPort, withReply: done)
+                }
             }
-            if !proxyCleared {
-                _ = EngineControl.clearSystemProxyLocalSync()
+            // Helper 失败、不可达或漏掉离线网卡时由本地补清；已清干净则立即返回。
+            if !EngineControl.clearSystemProxyLocalSync(port: ourProxyPort) {
+                AppModel.appendAppLog("[退出] 系统代理未能完全关闭，交 Helper 与下次启动继续清理")
             }
         }
 
@@ -256,7 +258,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         //    mihomo), then signal only our own user-mode kernel binary. A
         //    global `killall mihomo` would kill other clients' kernels too.
         _ = callHelperSync { helper, done in
-            helper.stopMihomo { _ in done() }
+            helper.stopMihomo(withReply: done)
         }
         terminateUserManagedKernels()
 
@@ -290,24 +292,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// One-shot privileged call over a throwaway XPC connection, bounded so quit
-    /// can never hang. Returns false if the helper is absent/unreachable/slow.
+    /// 限时的一次性特权调用。只有 Helper 明确应答成功才返回 true；
+    /// 通信出错、超时与执行失败一律为 false，由调用方走本地兜底。
     @discardableResult
     private static func callHelperSync(
         timeout: TimeInterval = 2.0,
-        _ body: (HelperProtocol, @escaping () -> Void) -> Void
+        _ body: (HelperProtocol, @escaping (Bool) -> Void) -> Void
     ) -> Bool {
         guard XPCManager.shared.checkStatus() == .enabled else { return false }
         let conn = NSXPCConnection(machServiceName: "com.clashhalo.helper", options: .privileged)
         conn.remoteObjectInterface = NSXPCInterface(with: HelperProtocol.self)
         conn.resume()
         defer { conn.invalidate() }
-        let sema = DispatchSemaphore(value: 0)
-        guard let proxy = conn.remoteObjectProxyWithErrorHandler({ _ in sema.signal() }) as? HelperProtocol else {
+        let reply = SyncReply()
+        guard let proxy = conn.remoteObjectProxyWithErrorHandler({ _ in reply.finish(false) }) as? HelperProtocol else {
             return false
         }
-        body(proxy) { sema.signal() }
-        return sema.wait(timeout: .now() + timeout) == .success
+        body(proxy) { reply.finish($0) }
+        return reply.wait(timeout: timeout)
     }
 
     private static let _cleanupOnce = DispatchSemaphore(value: 1)

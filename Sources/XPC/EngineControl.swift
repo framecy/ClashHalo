@@ -1313,26 +1313,22 @@ import SystemConfiguration
         return rc == 0
     }
 
-    /// Return the loopback port macOS system proxy currently targets (if enabled on
-    /// 127.0.0.1 / localhost), or nil when system proxy is off or non-loopback.
+    /// 系统代理当前指向的回环端口；未开启或指向非本机时为 nil。
     nonisolated static func currentLoopbackSystemProxyPort() -> Int? {
         guard let dict = SCDynamicStoreCopyProxies(nil) as? [String: Any] else { return nil }
-        func check(_ hostKey: String, _ portKey: String, _ enKey: String) -> Int? {
-            guard (dict[enKey] as? Int) == 1,
-                  let h = dict[hostKey] as? String,
-                  h == "127.0.0.1" || h == "localhost" || h == "::1",
-                  let p = dict[portKey] as? Int else { return nil }
-            return p
-        }
-        if let p = check(kCFNetworkProxiesHTTPEnable as String, kCFNetworkProxiesHTTPProxy as String, kCFNetworkProxiesHTTPEnable as String) { return p }
-        if let p = check(kCFNetworkProxiesHTTPSEnable as String, kCFNetworkProxiesHTTPSProxy as String, kCFNetworkProxiesHTTPSEnable as String) { return p }
-        if let p = check(kCFNetworkProxiesSOCKSEnable as String, kCFNetworkProxiesSOCKSPort as String, kCFNetworkProxiesSOCKSEnable as String) { return p }
-        return nil
+        return SystemProxyOwnership.loopbackPorts(in: dict).first
     }
 
-    nonisolated static func effectiveSystemProxyMatches(port: Int) -> Bool {
-        guard let current = currentLoopbackSystemProxyPort() else { return true }
-        return current == port
+    nonisolated static func clearableProxyServices(ourPort: Int) -> [String] {
+        SystemProxyOwnership.clearableServices(SystemProxyOwnership.currentConfigurations(), ourPort: ourPort) {
+            probeLoopbackTCP(port: $0, timeoutMs: 300)
+        }
+    }
+
+    /// 系统代理正被另一个仍在运行的代理应用使用。
+    nonisolated static func systemProxyOwnedByOther(ourPort: Int) -> Bool {
+        guard let current = currentLoopbackSystemProxyPort(), current != ourPort else { return false }
+        return probeLoopbackTCP(port: current, timeoutMs: 300)
     }
 
     nonisolated static func listenerLookup(onTCPPort port: Int) async -> ListenerLookup {
@@ -2597,17 +2593,7 @@ import SystemConfiguration
 
     @discardableResult
     func setSystemProxy(enabled: Bool, port: Int) async -> Bool {
-        // Ownership guard for DISABLE (GUI-side, works with Helper 1.0.36 too without
-        // requiring an upgrade): never turn off system proxy when macOS's current
-        // proxy target is another loopback port (e.g. Clash Verge Rev on 7897).
-        if !enabled, port > 0, !Self.effectiveSystemProxyMatches(port: port) {
-            // Also check if any enabled loopback service is already off — if current
-            // proxy points to a *different* loopback port, it's not ours to touch.
-            if let currentPort = Self.currentLoopbackSystemProxyPort(), currentPort != port {
-                onLog?("系统代理当前指向端口 \(currentPort)（非本实例 \(port)），跳过关闭以免干扰其他代理应用")
-                return true
-            }
-        }
+        if !enabled { return await disableSystemProxy(port: port) }
         // Go through a fresh helper connection (callSystemProxy). The cached
         // helper() proxy silently dropped these calls — the helper never logged
         // them — so the toggle reported "系统代理设置失败". A nil result means the
@@ -2625,6 +2611,28 @@ import SystemConfiguration
             return true
         }
         return await Self.setSystemProxyFallback(enabled: enabled, port: port)
+    }
+
+    /// 关闭本实例的系统代理。Helper 只覆盖当前在线的网卡，离线网卡上的残留
+    /// 必须在这里补清，否则网卡重新接入时会指向无人监听的端口。
+    private func disableSystemProxy(port: Int) async -> Bool {
+        func remaining() async -> [String] {
+            await Task.detached(priority: .userInitiated) { Self.clearableProxyServices(ourPort: port) }.value
+        }
+        guard !(await remaining()).isEmpty else { return true }
+        let foreign = await Task.detached(priority: .userInitiated) { Self.systemProxyOwnedByOther(ourPort: port) }.value
+        var helperOK = false
+        if foreign {
+            onLog?("系统代理正由其他代理应用使用，只清理本实例遗留的设置")
+        } else {
+            helperOK = await XPCManager.shared.callSystemProxy(enabled: false, port: port) == true
+        }
+        var left = await remaining()
+        if left.isEmpty { return true }
+        _ = await Self.applySystemProxyLocally(services: left, enabled: false, port: port)
+        left = await remaining()
+        if !left.isEmpty { onLog?("以下网络服务的代理设置未能关闭：\(left.joined(separator: "、"))") }
+        return left.isEmpty || helperOK
     }
 
     // MARK: - System proxy: GUI-side application (Helper-free fallback + acceptance)
@@ -2801,21 +2809,6 @@ import SystemConfiguration
                 NSLog("[ClashHalo] setSystemProxyFallback: 拒绝写系统代理 — 127.0.0.1:\(port) 无监听（内核未起或端口不符）")
                 return false
             }
-        } else if port > 0 {
-            // Ownership guard: only disable proxy on services currently pointing
-            // at OUR loopback port — never turn off Clash Verge Rev's system proxy.
-            let owned = services.filter { svc in
-                for cmd in ["-getwebproxy", "-getsecurewebproxy", "-getsocksfirewallproxy"] {
-                    guard let out = runNetworkSetupOutputSync([cmd, svc], timeout: 1.2) else { continue }
-                    let p = ProxyServicePlan.parseGetProxyOutput(out)
-                    let loopback = p.host == "127.0.0.1" || p.host == "::1" || p.host == "localhost"
-                    if p.enabled && loopback && p.port == port { return true }
-                }
-                return false
-            }
-            guard !owned.isEmpty else { return true }
-            let outcome = await applySystemProxyLocally(services: owned, enabled: false, port: port)
-            return outcome.isSuccess
         }
         let outcome = await applySystemProxyLocally(services: services, enabled: enabled, port: port)
         if outcome.isSuccess { return true }
@@ -2855,32 +2848,14 @@ import SystemConfiguration
     /// 超时返回 false，但后台的 off 命令继续尽力完成（每条按服务原子，进程退出
     /// 后 networksetup 子进程由 launchd 收养跑完，写 off 正是退出意图）。
     /// 可从任意线程调用：不依赖 MainActor，信号处理路径也安全。
-    nonisolated static func clearSystemProxyLocalSync() -> Bool {
+    nonisolated static func clearSystemProxyLocalSync(port: Int) -> Bool {
         final class Outcome { var ok = false }
         let outcome = Outcome()
         let sema = DispatchSemaphore(value: 0)
         DispatchQueue.global(qos: .userInitiated).async {
             defer { sema.signal() }
-            let services = ProxyServicePlan.liveTargetServices()
-            guard !services.isEmpty else { return }
-            // Scope to OUR configured mixed-port so quitting ClashHalo never
-            // switches off a co-resident proxy client's system proxy.
-            let diskText = try? String(contentsOfFile:
-                NSHomeDirectory() + "/Library/Application Support/ClashHalo/config.yaml", encoding: .utf8)
-            let ourPort = diskText.flatMap {
-                KernelStartupPlan.mixedPort(inValue: KernelStartupPlan.topLevelScalar("mixed-port", in: $0), defaultPort: 7890)
-            } ?? 7890
-            let ownedServices = services.filter { svc in
-                for cmd in ["-getwebproxy", "-getsecurewebproxy", "-getsocksfirewallproxy"] {
-                    guard let out = runNetworkSetupOutputSync([cmd, svc], timeout: 1.0) else { continue }
-                    let p = ProxyServicePlan.parseGetProxyOutput(out)
-                    let loopback = p.host == "127.0.0.1" || p.host == "::1" || p.host == "localhost"
-                    if p.enabled && loopback && p.port == ourPort { return true }
-                }
-                return false
-            }
-            guard !ownedServices.isEmpty else { return }
-            let targetServices = ownedServices
+            let targetServices = clearableProxyServices(ourPort: port)
+            guard !targetServices.isEmpty else { outcome.ok = true; return }
             let deadline = Date().addingTimeInterval(2.5)
             var allOK = true
             for svc in targetServices {
@@ -2898,28 +2873,6 @@ import SystemConfiguration
         }
         guard sema.wait(timeout: .now() + 3.0) == .success else { return false }
         return outcome.ok
-    }
-
-    private static func runNetworkSetupOutputSync(_ args: [String], timeout: TimeInterval) -> String? {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/sbin/networksetup")
-        p.arguments = args
-        let pipe = Pipe()
-        p.standardOutput = pipe; p.standardError = Pipe()
-        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global())
-        timer.schedule(deadline: .now() + timeout)
-        timer.setEventHandler { if p.isRunning { p.terminate() } }
-        do {
-            try p.run()
-            timer.resume()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            p.waitUntilExit()
-            timer.cancel()
-            return String(data: data, encoding: .utf8)
-        } catch {
-            timer.cancel()
-            return nil
-        }
     }
 
     /// 同步版 networksetup runner，仅供 `clearSystemProxyLocalSync` 在后台队列

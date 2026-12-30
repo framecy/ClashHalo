@@ -73,6 +73,7 @@
 		ATDG1AAAA0000000000000001 /* TUNEnableGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = BTDG1AAAA0000000000000001 /* TUNEnableGate.swift */; };
 		AKBD1AAAA0000000000000001 /* KernelDefaults.swift in Sources */ = {isa = PBXBuildFile; fileRef = BKBD1AAAA0000000000000001 /* KernelDefaults.swift */; };
 		ACWA1 /* ConfigWriteAudit.swift in Sources */ = {isa = PBXBuildFile; fileRef = BCWA1 /* ConfigWriteAudit.swift */; };
+		A4D05A2B5204332DC08EF4B7 /* SystemProxyOwnership.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4D05A2B5204332DC08EF4B7 /* SystemProxyOwnership.swift */; };
 		AKMG1 /* KernelMemoryGuard.swift in Sources */ = {isa = PBXBuildFile; fileRef = BKMG1 /* KernelMemoryGuard.swift */; };
 		AKRS1 /* KernelRSS.swift in Sources */ = {isa = PBXBuildFile; fileRef = BKRS1 /* KernelRSS.swift */; };
 		A015 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B015 /* Assets.xcassets */; };
@@ -187,6 +188,7 @@
 		BTDG1AAAA0000000000000001 /* TUNEnableGate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TUNEnableGate.swift; sourceTree = "<group>"; };
 		BKBD1AAAA0000000000000001 /* KernelDefaults.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KernelDefaults.swift; sourceTree = "<group>"; };
 		BCWA1 /* ConfigWriteAudit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConfigWriteAudit.swift; sourceTree = "<group>"; };
+		B4D05A2B5204332DC08EF4B7 /* SystemProxyOwnership.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SystemProxyOwnership.swift; path = Sources/Model/SystemProxyOwnership.swift; sourceTree = SOURCE_ROOT; };
 		BKMG1 /* KernelMemoryGuard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KernelMemoryGuard.swift; sourceTree = "<group>"; };
 		BKRS1 /* KernelRSS.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KernelRSS.swift; sourceTree = "<group>"; };
 		B015 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -262,6 +264,7 @@
 				BTDG1AAAA0000000000000001 /* TUNEnableGate.swift */,
 				BKBD1AAAA0000000000000001 /* KernelDefaults.swift */,
 				BCWA1 /* ConfigWriteAudit.swift */,
+				B4D05A2B5204332DC08EF4B7 /* SystemProxyOwnership.swift */,
 				BKMG1 /* KernelMemoryGuard.swift */,
 				BKRS1 /* KernelRSS.swift */,
 				A7EFEC0FDBC0406AA6A9D774 /* AppModel.swift */,
@@ -526,6 +529,7 @@
 				YISB00010000000000000001 /* YamlImportSheet.swift in Sources */,
 				GAVF00010000000000000001 /* GeoAssetValidator.swift in Sources */,
 				ACWA1 /* ConfigWriteAudit.swift in Sources */,
+				A4D05A2B5204332DC08EF4B7 /* SystemProxyOwnership.swift in Sources */,
 				AKMG1 /* KernelMemoryGuard.swift in Sources */,
 				AKRS1 /* KernelRSS.swift in Sources */,
 				AMP1 /* AppModel+Proxies.swift in Sources */,
