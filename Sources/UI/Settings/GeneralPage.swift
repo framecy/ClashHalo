@@ -1378,7 +1378,7 @@ struct BackupCard: View {
             M.showToast("恢复失败：无法写入配置", kind: .error)
             return
         }
-        for (key, value) in bundle.preferences {
+        for (key, value) in BackupService.restorablePreferences(of: bundle) {
             if value == "true" || value == "false" {
                 UserDefaults.standard.set(value == "true", forKey: key)
             } else if let double = Double(value) {

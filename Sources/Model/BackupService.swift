@@ -71,6 +71,7 @@ public struct BackupPreview: Equatable {
 
 public enum BackupError: LocalizedError, Equatable {
     case unsupportedSchema(Int)
+    case invalidProfileID
     case encodeFailed
     case decodeFailed
     case webDAVNotConfigured
@@ -79,6 +80,7 @@ public enum BackupError: LocalizedError, Equatable {
     public var errorDescription: String? {
         switch self {
         case .unsupportedSchema(let v): return "不支持的备份版本：\(v)"
+        case .invalidProfileID: return "备份内的配置标识无效或重复"
         case .encodeFailed: return "备份编码失败"
         case .decodeFailed: return "备份文件无法解析"
         case .webDAVNotConfigured: return "WebDAV 地址、用户名或密码不完整"
@@ -98,13 +100,27 @@ public enum BackupService {
         "kernel.channel", "ui.language"
     ]
 
+    /// 备份文件可能来自网盘或他人，只恢复本应用会导出的偏好，
+    /// 不能借此改写 MCP 权限、内核地址等其他设置。
+    public static func restorablePreferences(of bundle: BackupBundle) -> [String: String] {
+        bundle.preferences.filter { preferenceKeys.contains($0.key) }
+    }
+
+    /// 配置标识会直接拼进文件路径，含 `/` 或 `..` 时能写到配置目录之外。
+    public static func hasSafeProfileIDs(_ bundle: BackupBundle) -> Bool {
+        let ids = bundle.profiles.map(\.id)
+        let allowed = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
+        return Set(ids).count == ids.count
+            && ids.allSatisfy { !$0.isEmpty && $0.count <= 128 && $0.allSatisfy(allowed.contains) }
+    }
+
     public static func preview(of bundle: BackupBundle) -> BackupPreview {
         BackupPreview(
             createdAt: bundle.createdAt,
             appVersion: bundle.appVersion,
             profileCount: bundle.profiles.count,
             runningConfigBytes: bundle.runningConfig?.utf8.count ?? 0,
-            preferenceCount: bundle.preferences.count,
+            preferenceCount: restorablePreferences(of: bundle).count,
             activeProfileName: bundle.profiles.first(where: { $0.id == bundle.activeProfileID })?.name,
             hasOverrides: !(bundle.overrides ?? [:]).isEmpty
         )
@@ -126,6 +142,7 @@ public enum BackupService {
         guard bundle.schemaVersion <= BackupBundle.currentSchema else {
             throw BackupError.unsupportedSchema(bundle.schemaVersion)
         }
+        guard hasSafeProfileIDs(bundle) else { throw BackupError.invalidProfileID }
         return bundle
     }
 

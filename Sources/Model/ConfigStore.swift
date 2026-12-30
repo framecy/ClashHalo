@@ -214,7 +214,8 @@ struct YAMLPreview: Equatable {
     /// reloading the kernel and applying preferences after a successful return.
     @discardableResult
     func restoreBackup(_ bundle: BackupBundle) -> Bool {
-        guard bundle.schemaVersion <= BackupBundle.currentSchema else { return false }
+        guard bundle.schemaVersion <= BackupBundle.currentSchema,
+              BackupService.hasSafeProfileIDs(bundle) else { return false }
         let stamp = Int(Date().timeIntervalSince1970)
         let rollbackDir = dir + "/pre-restore-\(stamp)"
         try? fm.createDirectory(atPath: rollbackDir, withIntermediateDirectories: true,

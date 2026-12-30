@@ -61,22 +61,43 @@ do {
     expect(false, "WebDAV HTTP 应抛 BackupError")
 }
 
+let samplePass = "EXAMPLE_PASSWORD"
 let req = try BackupService.webDAVRequest(url: URL(string: "https://example.invalid/backup.json")!,
-                                          method: "PUT", username: "user", password: "pass", body: Data("x".utf8))
+                                          method: "PUT", username: "user", password: samplePass, body: Data("x".utf8))
 expect(req.httpMethod == "PUT" && req.value(forHTTPHeaderField: "Authorization")?.hasPrefix("Basic ") == true,
        "WebDAV HTTPS 请求携带 Basic 认证")
+
+// MARK: - 不可信备份
+
+func bundleWith(ids: [String], preferences: [String: String] = [:]) -> BackupBundle {
+    BackupBundle(createdAt: now, appVersion: "1", profiles: ids.map {
+        BackupProfile(id: $0, name: "n", source: "local", url: nil, importedAt: now, updatedAt: now,
+                      isApplied: nil, appliedHash: nil, content: "")
+    }, activeProfileID: ids.first ?? "", runningConfig: nil, preferences: preferences)
+}
+for bad in ["../config", "a/b", "..", "", ".hidden", "a\0b", String(repeating: "x", count: 200)] {
+    var rejected = false
+    do { _ = try BackupService.decode(BackupService.encode(bundleWith(ids: [bad]))) }
+    catch BackupError.invalidProfileID { rejected = true }
+    expect(rejected, "拒绝不安全的配置标识：\(bad.prefix(12).debugDescription)")
+}
+expect(!BackupService.hasSafeProfileIDs(bundleWith(ids: ["a", "a"])), "拒绝重复的配置标识")
+expect(BackupService.hasSafeProfileIDs(bundleWith(ids: [UUID().uuidString, "profile-1", "default_2"])), "正常标识可用")
+let mixed = bundleWith(ids: ["a"], preferences: ["showDock": "true", "mcp.write.policy": "trusted", "mihomo.host": "192.0.2.1"])
+expect(BackupService.restorablePreferences(of: mixed) == ["showDock": "true"], "只恢复允许的偏好，不改其他设置")
+expect(BackupService.preview(of: mixed).preferenceCount == 1, "预览数量与实际恢复一致")
 
 // MARK: - Diagnostic redaction
 
 let rawDiag = """
-secret: my-real-secret
-url: https://sub.example.com/link?token=abc
+secret: EXAMPLE_SECRET
+url: https://sub.example.com/link?token=EXAMPLE_TOKEN
 server: 192.0.2.20:7890
 user: someone@example.com
 path: /Users/example/Library/Logs/ClashHalo/app.log
 """
 let redacted = DiagnosticPackage.redact(rawDiag)
-expect(!redacted.contains("my-real-secret"), "诊断包脱敏 secret")
+expect(!redacted.contains("EXAMPLE_SECRET"), "诊断包脱敏 secret")
 expect(!redacted.contains("sub.example.com"), "诊断包脱敏订阅 URL")
 expect(redacted.contains("1.2.3.4"), "诊断包替换 IP 为占位符")
 expect(redacted.contains("user@example.com"), "诊断包替换邮箱为占位符")
