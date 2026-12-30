@@ -6,7 +6,7 @@ import CryptoKit
 /// both the Helper binary and the main app so the two cannot drift.
 /// An installed Helper is only replaced when the version compares higher, so a
 /// Helper-side fix that ships without a bump never reaches existing installs.
-public let kSharedHelperVersion = "1.0.36"
+public let kSharedHelperVersion = "1.0.37"
 
 // MARK: - Helper client trust requirement
 
@@ -793,6 +793,94 @@ public enum RouteInputValidator {
 }
 
 // MARK: - Root kernel trust store
+
+/// Gives files a root kernel created in the user's data directory back to the user.
+/// Otherwise the next user-mode kernel can read but not write them, and silently
+/// loses store-selected, GEO, subscription and rule-set updates.
+///
+/// Root walks a directory the user controls, so a planted link must never redirect
+/// the ownership change to a system file. Every entry is opened without following
+/// links and changed through that descriptor. Files with more than one hard link,
+/// set-id files, files others cannot read and other volumes are skipped; a root
+/// kernel creates none of these (it writes 0644 files and 0755 directories).
+public enum DataDirectoryOwnership {
+    public struct Report: Equatable {
+        public var scanned = 0
+        public var repaired = 0
+        public var skipped = 0
+        public var failed = 0
+        /// False when the time or depth limit stopped the walk early.
+        public var complete = true
+
+        public init() {}
+    }
+
+    private static let maxDepth = 24
+
+    /// Changes the owner only, never the group. Returns nil when `path` cannot be
+    /// opened as a directory without following any symbolic link.
+    public static func repair(path: String, owner: uid_t, within seconds: TimeInterval,
+                              changeOwner: (Int32, uid_t) -> Int32 = { fchown($0, $1, gid_t.max) }) -> Report? {
+        let fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY)
+        guard fd >= 0 else { return nil }
+        var info = stat()
+        guard fstat(fd, &info) == 0 else { close(fd); return nil }
+        var report = Report()
+        walk(directory: fd, info: info, device: info.st_dev, owner: owner, depth: 0,
+             deadline: Date().addingTimeInterval(seconds), report: &report, changeOwner: changeOwner)
+        return report
+    }
+
+    /// Takes ownership of `directory` and closes it.
+    private static func walk(directory: Int32, info: stat, device: dev_t, owner: uid_t, depth: Int,
+                             deadline: Date, report: inout Report, changeOwner: (Int32, uid_t) -> Int32) {
+        fix(directory, info: info, owner: owner, report: &report, changeOwner: changeOwner)
+        guard depth < maxDepth, let stream = fdopendir(directory) else {
+            close(directory)
+            report.complete = false
+            return
+        }
+        defer { closedir(stream) }
+        while let entry = readdir(stream) {
+            guard Date() < deadline else { report.complete = false; return }
+            let name = withUnsafePointer(to: &entry.pointee.d_name) {
+                $0.withMemoryRebound(to: CChar.self, capacity: Int(NAME_MAX) + 1) { String(cString: $0) }
+            }
+            guard name != ".", name != ".." else { continue }
+            // Check the type before opening: opening a device or FIFO can have side effects.
+            var before = stat()
+            guard fstatat(directory, name, &before, AT_SYMLINK_NOFOLLOW) == 0 else { continue }
+            let kind = before.st_mode & S_IFMT
+            guard kind == S_IFDIR || (kind == S_IFREG && before.st_uid != owner) else { continue }
+            let fd = openat(directory, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+            guard fd >= 0 else { report.failed += 1; continue }
+            var opened = stat()
+            guard fstat(fd, &opened) == 0, opened.st_dev == device else {
+                close(fd)
+                report.skipped += 1
+                continue
+            }
+            if opened.st_mode & S_IFMT == S_IFDIR {
+                walk(directory: fd, info: opened, device: device, owner: owner, depth: depth + 1,
+                     deadline: deadline, report: &report, changeOwner: changeOwner)
+            } else {
+                fix(fd, info: opened, owner: owner, report: &report, changeOwner: changeOwner)
+                close(fd)
+            }
+        }
+    }
+
+    private static func fix(_ fd: Int32, info: stat, owner: uid_t, report: inout Report,
+                            changeOwner: (Int32, uid_t) -> Int32) {
+        report.scanned += 1
+        guard info.st_uid != owner else { return }
+        let kind = info.st_mode & S_IFMT
+        let safe = info.st_mode & (S_ISUID | S_ISGID) == 0 && info.st_mode & S_IROTH != 0
+            && (kind == S_IFDIR || (kind == S_IFREG && info.st_nlink == 1))
+        guard safe else { report.skipped += 1; return }
+        if changeOwner(fd, owner) == 0 { report.repaired += 1 } else { report.failed += 1 }
+    }
+}
 
 /// Finds this app's own kernel processes. Matched by executable path, never by
 /// name: a `mihomo` started by another client or by the user is not ours.

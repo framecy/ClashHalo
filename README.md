@@ -15,7 +15,7 @@
 
 少一层中间件，少一层不稳定。ClashHalo 用纯 Swift 原生编排：应用层负责界面与状态，独立签名的 Helper 处理特权操作，内核层直接驱动 `mihomo`。
 
-> 当前版本 **v1.8.1**（build 174，Helper 1.0.36），仅支持 Apple Silicon（arm64）。历史变更见 [CHANGELOG.md](CHANGELOG.md)。
+> 当前版本 **v1.8.1**（build 174，Helper 1.0.37），仅支持 Apple Silicon（arm64）。历史变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 目录
 

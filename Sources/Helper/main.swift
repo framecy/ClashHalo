@@ -302,6 +302,20 @@ private func terminateOwnedRootKernelsLocked() {
     for pid in remaining { kill(pid, SIGKILL) }
 }
 
+/// The target comes from the passwd database, never from the caller. The time limit
+/// keeps the caller inside the GUI's XPC timeout.
+private func repairDataDirectoryOwnership(within seconds: TimeInterval) {
+    guard let target = consoleRepairTarget() else { return }
+    guard let report = DataDirectoryOwnership.repair(path: target.dir, owner: target.uid, within: seconds) else {
+        if FileManager.default.fileExists(atPath: target.dir) {
+            log("repairDataDirectoryOwnership: 数据目录无法安全打开（路径可能包含软链），未修复属主")
+        }
+        return
+    }
+    guard report.repaired + report.skipped + report.failed > 0 || !report.complete else { return }
+    log("repairDataDirectoryOwnership: repaired=\(report.repaired) skipped=\(report.skipped) failed=\(report.failed) scanned=\(report.scanned) complete=\(report.complete)")
+}
+
 /// 尺寸闸是读-改-写，log() 会被多条 XPC 线程并发调用；
 /// 无锁时两个线程可能同时判超、同时截断，把尾部写重。
 private let logFileLock = NSLock()
@@ -466,28 +480,8 @@ class Helper: NSObject, HelperProtocol {
 
         terminateOwnedRootKernelsLocked()
 
-        // A root session leaves cache.db, providers/, ruleset/ and ui/ owned by root;
-        // the next user-mode kernel then fails on permission denied and silently loses
-        // store-selected and GEO updates. Return the tree to the console user before
-        // every root spawn. This is a root chown, so use only `target` (rebuilt from the
-        // passwd database), never the caller's path. Owner only, never group. The stat
-        // skips the recursive walk when the owner is correct, to stay within the GUI's 8s XPC timeout.
-        var dst = stat()
-        if stat(target.dir, &dst) == 0, dst.st_uid != target.uid {
-            let fix = Process()
-            fix.executableURL = URL(fileURLWithPath: "/usr/sbin/chown")
-            fix.arguments = ["-R", String(target.uid), target.dir]
-            let errPipe = Pipe()
-            fix.standardOutput = Pipe(); fix.standardError = errPipe
-            try? fix.run(); fix.waitUntilExit()
-            if fix.terminationStatus != 0 {
-                let tail = String(data: errPipe.fileHandleForReading
-                    .readDataToEndOfFile().prefix(512), encoding: .utf8) ?? ""
-                log("startMihomo: chown \(target.uid) \(target.dir) status \(fix.terminationStatus) \(tail)")
-            } else {
-                log("startMihomo: repaired data-dir ownership to uid \(target.uid)")
-            }
-        }
+        // Covers a kernel that crashed and never went through stopMihomoInternal.
+        repairDataDirectoryOwnership(within: 1.5)
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executablePath)
@@ -564,6 +558,8 @@ class Helper: NSObject, HelperProtocol {
             mihomoProcess = nil
         }
         terminateOwnedRootKernelsLocked()
+        // Must finish before the reply: the GUI may start a user-mode kernel right after it.
+        repairDataDirectoryOwnership(within: 0.5)
     }
 
     func stopMihomo(withReply reply: @escaping (Bool) -> Void) {

@@ -56,7 +56,7 @@ cat > "$HELPER_PLIST" <<EOF
     <key>CFBundleIdentifier</key><string>com.clashhalo.helper</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundleName</key><string>ClashHaloHelper</string>
-    <key>CFBundleVersion</key><string>$(plutil -extract CFBundleVersion raw "$PROJECT_DIR/Helper-Info.plist" 2>/dev/null || echo 1.0.36)</string>
+    <key>CFBundleVersion</key><string>$(plutil -extract CFBundleVersion raw "$PROJECT_DIR/Helper-Info.plist" 2>/dev/null || echo 1.0.37)</string>
     <key>SMAuthorizedClients</key>
     <array>
         <string>anchor apple generic and identifier "com.clashhalo.app" and certificate leaf[subject.OU] = "$TEAM_ID"</string>

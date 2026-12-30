@@ -827,7 +827,7 @@ import SystemConfiguration
                 // Helper replied false (rejected / spawn failed) or timed out (nil). Clear
                 // isRoot only on nil, then fall back to user mode.
                 if result == nil {
-                    // 超时 ≠ 没启动：Helper 可能只是慢（start 前的 chown -R 无上限）。
+                    // 超时 ≠ 没启动：Helper 可能只是慢。
                     // 已有 root mihomo 就等它就绪；此时回退用户态会 spawn 出第二个内核，
                     // 与迟到的 root 启动竞态并撕裂数据目录属主。
                     // 查不到进程表时同样等待，不能当成没有 root 内核。

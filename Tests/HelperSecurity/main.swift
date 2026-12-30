@@ -87,6 +87,66 @@ expect(mergedM.count == 2, "合并官方清单保留已下载内核的哈希且�
 expect(KernelTrust.isTrusted(hash: e1.sha256, in: mergedM), "合并后旧的内核哈希仍在官方清单中")
 expect(KernelTrust.isTrusted(hash: e2.sha256, in: mergedM), "合并后内置内核哈希在官方清单中")
 
+// MARK: - Data directory ownership
+
+let fm = FileManager.default
+let base = "/private/tmp/clashhalo-owner-" + UUID().uuidString
+let data = base + "/data"
+try fm.createDirectory(atPath: data + "/providers/deep", withIntermediateDirectories: true)
+try fm.createDirectory(atPath: base + "/outside/dir", withIntermediateDirectories: true)
+func put(_ path: String, _ mode: Int = 0o644) {
+    fm.createFile(atPath: path, contents: Data("x".utf8), attributes: [.posixPermissions: mode])
+}
+for name in ["data/cache.db", "data/providers/p.yaml", "data/providers/deep/r.mrs", "outside/system", "outside/dir/file"] {
+    put(base + "/" + name)
+}
+put(data + "/private", 0o600)
+put(data + "/setid", 0o4755)
+chmod(data + "/setid", 0o4755)
+link(base + "/outside/system", data + "/hardlink")
+symlink(base + "/outside/system", data + "/symlink")
+symlink(base + "/outside/dir", data + "/linkdir")
+mkfifo(data + "/fifo", 0o644)
+
+/// 测试没有 root 权限：把当前用户的文件都当成「属主不对」，记录修复会改到哪些路径。
+func changed(_ path: String, owner: uid_t = getuid() + 1, within: TimeInterval = 5,
+             result: Int32 = 0) -> (report: DataDirectoryOwnership.Report?, paths: Set<String>) {
+    var paths: Set<String> = []
+    let report = DataDirectoryOwnership.repair(path: path, owner: owner, within: within) { fd, _ in
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        if fcntl(fd, F_GETPATH, &buffer) == 0 {
+            paths.insert(String(cString: buffer).replacingOccurrences(of: base + "/", with: ""))
+        }
+        return result
+    }
+    return (report, paths)
+}
+let repair = changed(data)
+expect(repair.paths == ["data", "data/cache.db", "data/providers", "data/providers/p.yaml",
+                        "data/providers/deep", "data/providers/deep/r.mrs"], "目录内各层文件都会修复，不只看最外层：\(repair.paths.sorted())")
+expect(!repair.paths.contains { $0.hasPrefix("outside") }, "软链指向的目录外文件不会被改")
+expect(!repair.paths.contains("data/hardlink"), "硬链接到别处的文件不会被改")
+expect(!repair.paths.contains("data/private") && !repair.paths.contains("data/setid"), "他人不可读或带 set-id 的文件不会被改")
+expect(repair.report?.skipped == 3 && repair.report?.complete == true, "跳过的文件如实计数")
+let healthy = changed(data, owner: getuid())
+expect(healthy.paths.isEmpty && healthy.report?.skipped == 0, "属主正确时不改动")
+expect(changed(data, result: -1).report?.failed == 6, "修改失败如实计数")
+expect(changed(data, within: -1).report?.complete == false, "超过时限就停止并标记未完成")
+symlink(data, base + "/alias")
+expect(changed(base + "/alias").report == nil, "数据目录本身是软链时拒绝处理")
+expect(changed(base + "/alias/providers").report == nil, "路径中间有软链时也拒绝处理")
+expect(changed(base + "/missing").report == nil, "目录不存在时返回空")
+
+for d in 0..<40 {
+    try fm.createDirectory(atPath: data + "/bulk/\(d)", withIntermediateDirectories: true)
+    for f in 0..<50 { put(data + "/bulk/\(d)/\(f)") }
+}
+let started = Date()
+let bulk = changed(data, owner: getuid()).report
+let elapsed = Date().timeIntervalSince(started)
+expect(bulk?.complete == true && elapsed < 0.5, "2000 个文件在停止内核的 0.5 秒时限内检查完（\(Int(elapsed * 1000)) ms）")
+try? fm.removeItem(atPath: base)
+
 print(failures == 0 ? "PASS \(assertions) 断言" : "FAIL \(failures)/\(assertions)")
 fflush(stdout)
 exit(failures == 0 ? 0 : 1)
