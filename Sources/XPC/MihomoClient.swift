@@ -156,7 +156,9 @@ import SwiftUI
 
     /// Health-check a subscription (triggers delay test for all its nodes).
     func healthCheckProvider(_ name: String) async throws {
-        guard let req = request("/providers/proxies/\(Self.pathSegment(name))/healthcheck") else { throw MihomoError.badURL }
+        guard var req = request("/providers/proxies/\(Self.pathSegment(name))/healthcheck") else { throw MihomoError.badURL }
+        // 内核测完整组才应答；30 个不通的节点实测要 15 秒，默认的 6 秒必然误判。
+        req.timeoutInterval = 60
         let (data, resp) = try await session.data(for: req)
         // C3：401/404 等失败必须可分辨，不能把错误响应当「已触发」。
         try ensure2xx(resp, data: data)

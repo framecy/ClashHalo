@@ -55,6 +55,25 @@ legacy.applyCompatibilityDelay(0)
 expect(legacy.state == .untested && legacy.delay == 0, "刷新归零映射为未测")
 expect(legacy.lastKnownDelay == 55, "刷新归零保留上次成功")
 
+// 订阅整组测速
+let begin = Date(timeIntervalSince1970: 1_800_000_000)
+let older = begin.addingTimeInterval(-600), newer = begin.addingTimeInterval(3)
+func outcome(_ delay: Int?, _ at: Date?, _ done: Bool) -> ProviderDelayOutcome {
+    ProviderDelayOutcome.resolve(lastDelay: delay, lastTestedAt: at, startedAt: begin, checkCompleted: done)
+}
+expect(outcome(88, newer, true) == .measured(88), "整组测完：有延迟即成功")
+expect(outcome(0, newer, true) == .unreachable, "整组测完：延迟 0 是真的不通")
+expect(outcome(88, older, false) == .unfinished, "整组中断：上一轮的旧延迟不当作本次结果")
+expect(outcome(0, older, false) == .unfinished, "整组中断：旧的失败不当作本次超时")
+expect(outcome(88, newer, false) == .measured(88), "整组中断：已测到的节点保留本次结果")
+expect(outcome(0, newer, false) == .unreachable, "整组中断：本次测到不通仍算超时")
+expect(outcome(nil, nil, false) == .unfinished, "整组中断：没有历史记录算未完成")
+let nano = ProviderDelayOutcome.parseTime("2026-10-20T08:00:00.123456789+08:00")
+let plain = ProviderDelayOutcome.parseTime("2026-10-20T00:00:00Z")
+expect(nano != nil && plain != nil && abs(nano!.timeIntervalSince(plain!) - 0.123456789) < 0.001,
+       "能解析内核带纳秒与时区的时间")
+expect(ProviderDelayOutcome.parseTime("") == nil, "空时间不解析")
+
 print(failures == 0 ? "PASS \(assertions) 断言" : "FAIL \(failures)/\(assertions)")
 fflush(stdout)
 exit(failures == 0 ? 0 : 1)

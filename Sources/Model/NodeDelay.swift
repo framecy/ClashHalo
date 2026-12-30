@@ -113,3 +113,31 @@ struct DelayStateMachine: Equatable {
         }
     }
 }
+
+/// 订阅整组测速后，怎样解读一个节点的历史记录。
+///
+/// 内核测完一个节点就写一条历史。整组请求失败（超时、断连）时，还没测到的节点
+/// 只有上一轮的旧记录，不能当成这次的结果，也不能说成「超时」。
+enum ProviderDelayOutcome: Equatable {
+    case measured(Int)
+    case unreachable
+    case unfinished
+
+    static func resolve(lastDelay: Int?, lastTestedAt: Date?, startedAt: Date,
+                        checkCompleted: Bool) -> ProviderDelayOutcome {
+        if !checkCompleted {
+            guard let lastTestedAt, lastTestedAt >= startedAt else { return .unfinished }
+        }
+        guard let lastDelay, lastDelay > 0 else { return .unreachable }
+        return .measured(lastDelay)
+    }
+
+    /// 内核写的是带纳秒的 RFC 3339 时间，`ISO8601DateFormatter` 只认到毫秒。
+    static func parseTime(_ raw: String) -> Date? {
+        let trimmed = raw.replacingOccurrences(of: #"\.\d+"#, with: "", options: .regularExpression)
+        guard let whole = ISO8601DateFormatter().date(from: trimmed) else { return nil }
+        guard let r = raw.range(of: #"\.\d+"#, options: .regularExpression),
+              let fraction = Double("0" + raw[r]) else { return whole }
+        return whole.addingTimeInterval(fraction)
+    }
+}

@@ -51,6 +51,10 @@ let delayURL = MockURLProtocol.lastRequest?.url?.absoluteString ?? ""
 expect(delay == 123, "延迟值正确解码")
 expect(delayURL.contains("/proxies/Node%2FA%3Fb%23c/delay"), "节点名特殊字符编码为单段：\(delayURL)")
 
+MockURLProtocol.handler = { _ in (204, [:], Data()) }
+try await client.healthCheckProvider("Sub")
+expect((MockURLProtocol.lastRequest?.timeoutInterval ?? 0) >= 60, "整组测速留足时间，不沿用默认短超时")
+
 // 2b. Provider-only nodes 404 on /proxies/{name}/delay and fall back to
 // /providers/proxies/{provider}/{node}/healthcheck.
 final class RequestLog {

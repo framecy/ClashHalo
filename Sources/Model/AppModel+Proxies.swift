@@ -258,28 +258,29 @@ extension AppModel {
         // then reading updated delay from the provider's proxy history.
         for provName in providerNames {
             Task {
-                try? await api.healthCheckProvider(provName)
-                // Re-fetch provider to get updated delays
-                if let updated = try? await api.fetchProviders() {
-                    if let prov = updated.providers[provName], let proxies = prov.proxies {
-                        for px in proxies {
-                            let delay = px.history?.last?.delay ?? 0
-                            if nodes[px.name] != nil {
-                                if delay > 0 {
-                                    nodes[px.name]?.delayState.succeed(delay)
-                                } else {
-                                    nodes[px.name]?.delayState.fail(.timeout, allowRetry: false)
-                                }
-                            }
-                            testing.remove(px.name)
+                let startedAt = Date()
+                var checkCompleted = true
+                do { try await api.healthCheckProvider(provName) } catch { checkCompleted = false }
+                let results = (try? await api.fetchProviders())?.providers[provName]?.proxies
+                for px in results ?? [] {
+                    if nodes[px.name] != nil {
+                        let last = px.history?.last
+                        switch ProviderDelayOutcome.resolve(
+                            lastDelay: last?.delay,
+                            lastTestedAt: last.flatMap { ProviderDelayOutcome.parseTime($0.time) },
+                            startedAt: startedAt, checkCompleted: checkCompleted) {
+                        case .measured(let ms): nodes[px.name]?.delayState.succeed(ms)
+                        case .unreachable: nodes[px.name]?.delayState.fail(.timeout, allowRetry: false)
+                        case .unfinished: nodes[px.name]?.delayState.fail(.error("测速未完成"), allowRetry: false)
                         }
                     }
-                } else {
-                    // Fallback: clear testing state for all nodes in this provider
-                    for n in providerNodeNames where nodeToProvider[n] == provName {
-                        nodes[n]?.delayState.fail(.error("刷新失败"), allowRetry: false)
-                        testing.remove(n)
-                    }
+                    testing.remove(px.name)
+                }
+                // 结果没取到，或节点在测速期间被订阅更新移除：不能让它一直停在「测速中」。
+                let returned = Set((results ?? []).map(\.name))
+                for n in providerNodeNames where nodeToProvider[n] == provName && !returned.contains(n) {
+                    nodes[n]?.delayState.fail(.error("测速未完成"), allowRetry: false)
+                    testing.remove(n)
                 }
             }
         }
