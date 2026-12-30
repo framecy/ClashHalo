@@ -66,24 +66,72 @@ private func awaitCore(_ core: MCPServerCore, line: String, context: MCPSessionC
     return box.value
 }
 
+/// 记录仍在服务的连接，停止时能把它们一起断开。
+///
+/// 关闭 fd 和断开 fd 必须在同一把锁里：fd 号关闭后会立即被系统复用，
+/// 停止流程可能因此断开别人的连接。
+final class MCPConnectionRegistry: @unchecked Sendable {
+    private let lock = NSLock()
+    private var fds: Set<Int32> = []
+    private var closed = true
+
+    var isClosed: Bool { lock.withLock { closed } }
+
+    func open() { lock.withLock { closed = false } }
+
+    /// 已经停止时返回 false，调用方不得再服务这个连接。
+    func add(_ fd: Int32) -> Bool {
+        lock.withLock {
+            guard !closed else { return false }
+            fds.insert(fd)
+            return true
+        }
+    }
+
+    func close(_ fd: Int32) {
+        lock.withLock {
+            fds.remove(fd)
+            _ = Darwin.close(fd)
+        }
+    }
+
+    func disconnectAll() {
+        lock.withLock {
+            closed = true
+            for fd in fds { _ = Darwin.shutdown(fd, SHUT_RDWR) }
+        }
+    }
+}
+
 // MARK: - Audit file sink
 
 final class MCPFileAuditSink: MCPAuditSink, @unchecked Sendable {
     private let path: String
+    private let maxBytes: UInt64
     private let queue = DispatchQueue(label: "com.clashhalo.mcp.audit", qos: .utility)
 
-    init(path: String = MCPTransportPaths.auditLogPath) {
+    init(path: String = MCPTransportPaths.auditLogPath, maxBytes: UInt64 = 5 * 1024 * 1024) {
         self.path = path
+        self.maxBytes = maxBytes
     }
+
+    /// 等待已提交的记录写完（测试用）。
+    func flush() { queue.sync {} }
 
     func record(_ entry: MCPAuditEntry) {
         let path = self.path
+        let maxBytes = self.maxBytes
         queue.async {
             guard let data = try? JSONEncoder().encode(entry) else { return }
             let dir = (path as NSString).deletingLastPathComponent
             try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
             var line = data
             line.append(0x0A)
+            let size = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? NSNumber)?.uint64Value ?? 0
+            if size + UInt64(line.count) > maxBytes {
+                try? FileManager.default.removeItem(atPath: path + ".1")
+                try? FileManager.default.moveItem(atPath: path, toPath: path + ".1")
+            }
             if let handle = FileHandle(forWritingAtPath: path) {
                 handle.seekToEndOfFile()
                 handle.write(line)
@@ -104,7 +152,7 @@ final class MCPUDSServer: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.clashhalo.mcp.uds", qos: .userInitiated)
     private var listenFD: Int32 = -1
     private var source: DispatchSourceRead?
-    private var stopped = false
+    private let connections = MCPConnectionRegistry()
 
     init(path: String, core: MCPServerCore) {
         self.path = path
@@ -154,7 +202,7 @@ final class MCPUDSServer: @unchecked Sendable {
         let flags = fcntl(fd, F_GETFL, 0)
         _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
         listenFD = fd
-        stopped = false
+        connections.open()
 
         let src = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
         src.setEventHandler { [weak self] in self?.acceptPending() }
@@ -164,7 +212,7 @@ final class MCPUDSServer: @unchecked Sendable {
     }
 
     func stop() {
-        stopped = true
+        connections.disconnectAll()
         source?.cancel()
         source = nil
         listenFD = -1
@@ -172,7 +220,7 @@ final class MCPUDSServer: @unchecked Sendable {
     }
 
     private func acceptPending() {
-        while !stopped {
+        while !connections.isClosed {
             let cfd = accept(listenFD, nil, nil)
             if cfd < 0 { break }
             var uid: uid_t = 0
@@ -187,14 +235,13 @@ final class MCPUDSServer: @unchecked Sendable {
             let cflags = fcntl(cfd, F_GETFL, 0)
             _ = fcntl(cfd, F_SETFL, cflags & ~O_NONBLOCK)
             setNoSigPipe(cfd)
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                self?.serve(fd: cfd)
-            }
+            guard connections.add(cfd) else { close(cfd); break }
+            DispatchQueue.global(qos: .userInitiated).async { [self] in serve(fd: cfd) }
         }
     }
 
     private func serve(fd: Int32) {
-        defer { close(fd) }
+        defer { connections.close(fd) }
         let context = MCPSessionContext(
             id: "uds-" + UUID().uuidString,
             transport: "uds",
@@ -203,7 +250,7 @@ final class MCPUDSServer: @unchecked Sendable {
             isRemote: false)
         var buffer = Data()
         let chunkSize = 64 * 1024
-        while !stopped {
+        while !connections.isClosed {
             var chunk = [UInt8](repeating: 0, count: chunkSize)
             let n = chunk.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }
             if n <= 0 {
@@ -216,6 +263,7 @@ final class MCPUDSServer: @unchecked Sendable {
                 buffer.removeSubrange(buffer.startIndex...newline)
                 guard let line = String(data: lineData, encoding: .utf8)?
                     .trimmingCharacters(in: .whitespacesAndNewlines), !line.isEmpty else { continue }
+                if connections.isClosed { return }
                 if let response = awaitCore(core, line: line, context: context) {
                     if !writeAllFD(fd, Data((response + "\n").utf8)) { return }
                 }
@@ -236,7 +284,7 @@ final class MCPHTTPServer: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.clashhalo.mcp.http", qos: .userInitiated)
     private var listenFD: Int32 = -1
     private var source: DispatchSourceRead?
-    private var stopped = false
+    private let connections = MCPConnectionRegistry()
     private(set) var running = false
     private let sessionLock = NSLock()
     private var sessionOwners: [String: String] = [:]
@@ -282,7 +330,7 @@ final class MCPHTTPServer: @unchecked Sendable {
         let flags = fcntl(fd, F_GETFL, 0)
         _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
         listenFD = fd
-        stopped = false
+        connections.open()
         running = true
 
         let src = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
@@ -293,7 +341,7 @@ final class MCPHTTPServer: @unchecked Sendable {
     }
 
     func stop() {
-        stopped = true
+        connections.disconnectAll()
         running = false
         sessionLock.lock()
         sessionOwners.removeAll()
@@ -343,7 +391,7 @@ final class MCPHTTPServer: @unchecked Sendable {
     }
 
     private func acceptPending() {
-        while !stopped {
+        while !connections.isClosed {
             var peer = sockaddr_in()
             var peerLen = socklen_t(MemoryLayout<sockaddr_in>.size)
             let cfd = withUnsafeMutablePointer(to: &peer) { ptr in
@@ -357,14 +405,13 @@ final class MCPHTTPServer: @unchecked Sendable {
             let cflags = fcntl(cfd, F_GETFL, 0)
             _ = fcntl(cfd, F_SETFL, cflags & ~O_NONBLOCK)
             setNoSigPipe(cfd)
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                self?.serve(fd: cfd, isRemote: isRemote)
-            }
+            guard connections.add(cfd) else { close(cfd); break }
+            DispatchQueue.global(qos: .userInitiated).async { [self] in serve(fd: cfd, isRemote: isRemote) }
         }
     }
 
     private func serve(fd: Int32, isRemote: Bool) {
-        defer { close(fd) }
+        defer { connections.close(fd) }
         var timeout = timeval(tv_sec: 15, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
@@ -487,6 +534,7 @@ final class MCPHTTPServer: @unchecked Sendable {
             clientLabel: record.name,
             scopes: record.scopeSet,
             isRemote: isRemote)
+        if connections.isClosed { return }
         let response = awaitCore(core, line: bodyText, context: context)
         let sessionHeader = ["Mcp-Session-Id": sessionID]
         if let response {
@@ -669,7 +717,9 @@ final class MCPService: @unchecked Sendable {
         }
     }
 
+    /// 停止后不可重新启动，设置变更时新建一个实例。
     func stop() {
+        core.shutdown()
         http?.stop()
         http = nil
         httpRunning = false

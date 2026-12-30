@@ -263,5 +263,60 @@ guard let missTarget = YamlRuleASTEngine.parseLine("- DOMAIN-SUFFIX,example.com,
 let missRemoval = YamlRuleASTEngine.removeExactRuleLines(node: missTarget, from: multiTargetYaml)
 check(missRemoval.removed.isEmpty && missRemoval.yaml == multiTargetYaml, "目标不匹配时不误删任何规则")
 
+// ── 恢复只写进 rules 块，位置跟着邻居走 ──
+let undoBase = """
+mode: rule
+rules:
+  - DOMAIN,a.com,DIRECT
+  - DOMAIN,b.com,DIRECT
+  - DOMAIN,c.com,DIRECT
+  - DOMAIN,d.com,DIRECT
+  - MATCH,DIRECT
+"""
+func removing(_ rule: String, from yaml: String) -> (yaml: String, removed: [YamlRuleASTEngine.RemovedRuleLine]) {
+    YamlRuleASTEngine.removeExactRuleLines(node: YamlRuleASTEngine.parseLine(rule)!, from: yaml)
+}
+let cut = removing("- DOMAIN,c.com,DIRECT", from: undoBase)
+check(YamlRuleASTEngine.restoreRemovedRuleLines(cut.removed, into: cut.yaml) == undoBase, "配置没变时逐字节还原")
+
+let grown = "proxies:\n  - {name: A, type: direct}\n  - {name: B, type: direct}\n  - {name: C, type: direct}\n  - {name: D, type: direct}\n  - {name: E, type: direct}\n" + cut.yaml
+check(YamlRuleASTEngine.restoreRemovedRuleLines(cut.removed, into: grown)
+      == grown.replacingOccurrences(of: "  - DOMAIN,d.com,DIRECT", with: "  - DOMAIN,c.com,DIRECT\n  - DOMAIN,d.com,DIRECT"),
+      "前面加了节点后仍回到原来两条规则之间，不会写进 proxies")
+
+let legacy = cut.removed.map { YamlRuleASTEngine.RemovedRuleLine(lineIndex: $0.lineIndex, text: $0.text) }
+let legacyRestored = YamlRuleASTEngine.restoreRemovedRuleLines(legacy, into: grown) ?? ""
+check(YamlRuleASTEngine.extractRules(from: legacyRestored).count == 5, "旧版撤销记录只有行号时也写进 rules 块")
+
+let noB = cut.yaml.replacingOccurrences(of: "  - DOMAIN,b.com,DIRECT\n", with: "")
+check(YamlRuleASTEngine.restoreRemovedRuleLines(cut.removed, into: noB)?.contains("c.com,DIRECT\n  - DOMAIN,d.com") == true,
+      "一个邻居也被删掉时按剩下的邻居定位")
+
+let replaced = "mode: rule\nrules:\n  - DOMAIN,x.com,DIRECT\n  - MATCH,DIRECT\n"
+let beforeMatch = YamlRuleASTEngine.extractRules(from: YamlRuleASTEngine.restoreRemovedRuleLines(cut.removed, into: replaced) ?? "")
+check(beforeMatch.last?.type == .match && beforeMatch.count == 3, "找不到邻居时放在 MATCH 之前")
+
+let wide = cut.yaml.replacingOccurrences(of: "  - ", with: "    - ")
+check(YamlRuleASTEngine.restoreRemovedRuleLines(cut.removed, into: wide)?.contains("\n    - DOMAIN,c.com,DIRECT\n") == true,
+      "恢复时沿用当前列表的缩进")
+check(YamlRuleASTEngine.restoreRemovedRuleLines(cut.removed, into: "mode: rule\n") == nil, "没有 rules 块时拒绝恢复")
+check(YamlRuleASTEngine.restoreRemovedRuleLines(cut.removed, into: "rules: [\"MATCH,DIRECT\"]\n") == nil, "单行列表时拒绝恢复")
+
+let pair = removing("- DOMAIN,b.com,DIRECT", from: undoBase.replacingOccurrences(of: "c.com", with: "b.com"))
+check(YamlRuleASTEngine.restoreRemovedRuleLines(pair.removed, into: pair.yaml)
+      == undoBase.replacingOccurrences(of: "c.com", with: "b.com"), "相邻两条一起删除后按原顺序还原")
+
+// ── 插入 ──
+for breaking in ["- DOMAIN,a.com,DIRECT\n  - MATCH,REJECT", "- DOMAIN,a.com,DIRECT\r  - MATCH,REJECT",
+                 "- DOMAIN,a.com,DIRECT\u{2028}  - MATCH,REJECT"] {
+    check(YamlRuleASTEngine.insertRuleLine(breaking, into: undoBase) == nil, "规则内含换行时拒绝插入")
+}
+check(YamlRuleASTEngine.insertRuleLine("- DOMAIN,z.com,DIRECT", into: "rules:\n- MATCH,DIRECT\n")
+      == "rules:\n- DOMAIN,z.com,DIRECT\n- MATCH,DIRECT\n", "列表不缩进时插入行也不缩进")
+check(YamlRuleASTEngine.insertRuleLine("- DOMAIN,z.com,DIRECT", into: "rules:\n    - MATCH,DIRECT\n")
+      == "rules:\n    - DOMAIN,z.com,DIRECT\n    - MATCH,DIRECT\n", "列表 4 空格缩进时插入行一致")
+check(YamlRuleASTEngine.insertRuleLine("- DOMAIN,z.com,DIRECT", into: "\"rules\":\n  - MATCH,DIRECT\n") == nil,
+      "带引号的 rules 键不重复追加")
+
 print("\n\(total - failed)/\(total) 通过")
 exit(failed == 0 ? 0 : 1)

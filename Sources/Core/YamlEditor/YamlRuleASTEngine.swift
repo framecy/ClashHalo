@@ -231,8 +231,11 @@ public final class YamlRuleASTEngine {
     /// 只处理块状写法（`rules:` 裸键或 `rules: []`）。其它内联形式无法在不破坏语义
     /// 的前提下安全插入，返回 nil 让调用方如实报错，而不是写出一份坏 YAML。
     public static func insertRuleLine(_ line: String, into yaml: String) -> String? {
-        let serialized = line.trimmingCharacters(in: .whitespaces)
+        let serialized = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        // 换行会让一条规则变成多行 YAML，等于夹带写入别的配置。
+        guard isSingleLine(serialized) else { return nil }
         let lines = configLines(yaml)
+        let indent = rulesBlock(in: lines).flatMap { ruleIndent(in: lines[$0]) } ?? "  "
         var out: [String] = []
         out.reserveCapacity(lines.count + 1)
         var inserted = false
@@ -250,7 +253,7 @@ public final class YamlRuleASTEngine {
                     .trimmingCharacters(in: .whitespaces)
                 if head == "rules:" {
                     out.append(raw)          // 原行照抄，行尾注释不能丢
-                    out.append("  " + serialized)
+                    out.append(indent + serialized)
                     inserted = true
                     continue
                 }
@@ -267,6 +270,8 @@ public final class YamlRuleASTEngine {
         }
 
         guard inserted else {
+            // 写成 `"rules":` 时再补一个同名键，内核会以重复键拒绝整份配置。
+            guard !lines.contains(where: { YamlConfigBlocks.topLevelEntry($0)?.key == "rules" }) else { return nil }
             // 没有 rules: 块：末尾补一个（与 injectRules 的兜底一致）。
             if let last = out.last, !last.isEmpty { out.append("") }
             out.append("rules:")
@@ -305,16 +310,45 @@ public final class YamlRuleASTEngine {
         return out.joined(separator: "\n")
     }
 
-    /// Exact-match removal result for undo: keeps the original raw line and its
-    /// 0-based index in the LF-normalized line array so undo can restore the
-    /// exact bytes (indent, inline comment, parameters) at the original position.
+    /// 一条规则只能占一行。
+    public static func isSingleLine(_ text: String) -> Bool {
+        !text.contains(where: \.isNewline)
+    }
+
+    /// `rules:` 块内容的行范围（不含键所在行）；没有块状 `rules:` 时返回 nil。
+    private static func rulesBlock(in lines: [String]) -> Range<Int>? {
+        func isTopLevelKey(_ line: String) -> Bool {
+            guard let first = line.first else { return false }
+            return !first.isWhitespace && first != "-" && first != "#"
+        }
+        guard let key = lines.firstIndex(where: { isTopLevelKey($0) && $0.hasPrefix("rules:") }) else { return nil }
+        let head = YamlScalar.stripInlineComment(lines[key]).replacingOccurrences(of: " ", with: "")
+        guard head == "rules:" else { return nil }
+        let end = lines[(key + 1)...].firstIndex(where: isTopLevelKey) ?? lines.count
+        return (key + 1)..<end
+    }
+
+    /// 块内已有规则的缩进。同一个列表里混用两种缩进，内核会拒绝整份配置。
+    private static func ruleIndent(in block: ArraySlice<String>) -> String? {
+        block.first { $0.trimmingCharacters(in: .whitespaces).hasPrefix("-") }
+            .map { String($0.prefix { $0 == " " || $0 == "\t" }) }
+    }
+
+    /// 被删除的规则行，保留原文与位置，供撤销使用。
     public struct RemovedRuleLine: Equatable, Sendable {
+        /// 删除前所在的行号（换行归一为 LF 后，从 0 开始）。
         public let lineIndex: Int
         public let text: String
+        /// 删除后仍留在 `rules:` 块内的上一行和下一行。行号会因别处的编辑失效，
+        /// 邻居不会；旧版本保存的撤销记录没有这两项。
+        public let previous: String?
+        public let next: String?
 
-        public init(lineIndex: Int, text: String) {
+        public init(lineIndex: Int, text: String, previous: String? = nil, next: String? = nil) {
             self.lineIndex = lineIndex
             self.text = text
+            self.previous = previous
+            self.next = next
         }
     }
 
@@ -327,7 +361,7 @@ public final class YamlRuleASTEngine {
         let lines = configLines(yaml)
         var out: [String] = []
         out.reserveCapacity(lines.count)
-        var removed: [RemovedRuleLine] = []
+        var hits: [Int] = []
         var inRulesBlock = false
 
         for (idx, raw) in lines.enumerated() {
@@ -344,24 +378,68 @@ public final class YamlRuleASTEngine {
                node.action == target.action,
                (node.proxyGroup ?? "") == (target.proxyGroup ?? ""),
                node.isEnabled == target.isEnabled {
-                removed.append(RemovedRuleLine(lineIndex: idx, text: raw))
+                hits.append(idx)
                 continue
             }
             out.append(raw)
         }
+        let block = rulesBlock(in: lines) ?? 0..<0
+        let kept = block.filter { !hits.contains($0) }
+        let removed = hits.map { idx in
+            RemovedRuleLine(lineIndex: idx, text: lines[idx],
+                            previous: kept.last { $0 < idx }.map { lines[$0] },
+                            next: kept.first { $0 > idx }.map { lines[$0] })
+        }
         return (out.joined(separator: "\n"), removed)
     }
 
-    /// Inserts previously removed lines back at their original positions
-    /// (ascending index order so indices from the same snapshot don't shift
-    /// each other). Indices are clamped if surrounding lines were edited since.
-    public static func restoreRemovedRuleLines(_ removed: [RemovedRuleLine], into yaml: String) -> String {
-        var out = configLines(yaml)
+    /// 把删除的规则放回原位，只会写进 `rules:` 块；没有这个块时返回 nil。
+    ///
+    /// 依次尝试：前后邻居都在 → 只剩一个邻居 → 原行号（限制在块内，且不越过
+    /// 兜底的 MATCH，否则恢复的规则永远不会命中）。
+    public static func restoreRemovedRuleLines(_ removed: [RemovedRuleLine], into yaml: String) -> String? {
+        var lines = configLines(yaml)
+        var runs: [[RemovedRuleLine]] = []
         for item in removed.sorted(by: { $0.lineIndex < $1.lineIndex }) {
-            let pos = Swift.min(Swift.max(0, item.lineIndex), out.count)
-            out.insert(item.text, at: pos)
+            if let last = runs.last?.last, last.lineIndex + 1 == item.lineIndex {
+                runs[runs.count - 1].append(item)
+            } else {
+                runs.append([item])
+            }
         }
-        return out.joined(separator: "\n")
+        for run in runs {
+            guard let block = rulesBlock(in: lines), let first = run.first else { return nil }
+            let position = restorePosition(for: first, in: lines, block: block)
+            let indent = ruleIndent(in: lines[block])
+            lines.insert(contentsOf: run.map { item in
+                let body = item.text.trimmingCharacters(in: .whitespaces)
+                guard let indent, body.hasPrefix("-") else { return item.text }
+                return indent + item.text.drop { $0 == " " || $0 == "\t" }
+            }, at: position)
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private static func restorePosition(for item: RemovedRuleLine, in lines: [String], block: Range<Int>) -> Int {
+        func isAnchor(_ text: String?) -> Bool {
+            !(text ?? "").trimmingCharacters(in: .whitespaces).isEmpty
+        }
+        func nearest(_ slots: [Int]) -> Int? {
+            slots.min { abs($0 - item.lineIndex) < abs($1 - item.lineIndex) }
+        }
+        let slots = Array(block.lowerBound...block.upperBound)
+        func before(_ slot: Int) -> String? { slot > block.lowerBound ? lines[slot - 1] : nil }
+        func after(_ slot: Int) -> String? { slot < block.upperBound ? lines[slot] : nil }
+
+        if isAnchor(item.previous) || isAnchor(item.next) {
+            if let slot = nearest(slots.filter { before($0) == item.previous && after($0) == item.next }) { return slot }
+            if isAnchor(item.previous), let slot = nearest(slots.filter { before($0) == item.previous }) { return slot }
+            if isAnchor(item.next), let slot = nearest(slots.filter { after($0) == item.next }) { return slot }
+        }
+        let lastRule = lines[block].lastIndex { $0.trimmingCharacters(in: .whitespaces).hasPrefix("-") }
+        let match = lines[block].firstIndex { parseLine($0).map { $0.isEnabled && $0.type == .match } ?? false }
+        let upper = match ?? lastRule.map { $0 + 1 } ?? block.lowerBound
+        return min(max(item.lineIndex, block.lowerBound), upper)
     }
 
     /// Count enabled/disabled RULE-SET rules that reference a provider name.

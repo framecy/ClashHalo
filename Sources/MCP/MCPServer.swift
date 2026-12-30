@@ -35,7 +35,6 @@ public actor MCPServerCore {
         var clientName: String?
         var clientVersion: String?
         var protocolVersion: String?
-        var rateLimiter = MCPRateLimiter()
         var tokenID: String?
         var lastSeen = Date()
     }
@@ -48,7 +47,18 @@ public actor MCPServerCore {
         let expiresAtEpoch: Double
     }
 
+    /// `shutdown()` 要在服务停止时同步生效，不能排在 actor 里已有的请求后面。
+    private final class ShutdownFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = false
+        var isSet: Bool { lock.withLock { value } }
+        func set() { lock.withLock { value = true } }
+    }
+
     private static let maxOperations = 200
+    static let maxPendingApprovals = 50
+    static let maxPendingApprovalsPerClient = 10
+    static let maxFinishedApprovals = 100
     private static let maxSessions = 512
     private static let sessionIdleTTL: TimeInterval = 3600
 
@@ -63,9 +73,15 @@ public actor MCPServerCore {
     private let approvalTTL: TimeInterval
     private let operationsFileURL: URL?
     private var sessions: [String: SessionState] = [:]
+    private var rateLimiters: [String: MCPRateLimiter] = [:]
     private var approvals: [String: ApprovalRecord] = [:]
+    /// 已有结果的审批，先完成的在前。
+    private var finishedApprovals: [String] = []
+    /// 已过期、但还没通知界面的审批。
+    private var unreportedExpirations: Set<String> = []
     private var operations: [MCPOperationRecord] = []
     private var revertingIDs: Set<String> = []
+    private nonisolated let shutdownFlag = ShutdownFlag()
 
     public init(catalog: MCPToolCatalog, provider: MCPDataProvider, serverInfo: MCPServerInfo,
                 instructions: String = MCPProtocolDefaults.instructions,
@@ -87,6 +103,9 @@ public actor MCPServerCore {
         self.operationsFileURL = operationsFileURL
         self.operations = Self.loadOperations(from: operationsFileURL, cap: Self.maxOperations)
     }
+
+    /// 服务停止后不再执行任何请求或审批。已经开始执行的操作会做完并留下记录。
+    public nonisolated func shutdown() { shutdownFlag.set() }
 
     /// Handles one newline-delimited JSON-RPC message (or a batch array).
     /// Returns the response line (without trailing newline), or nil when the
@@ -119,12 +138,19 @@ public actor MCPServerCore {
         case .invalid(let id, let message):
             return JSONRPC.failure(id: id, code: JSONRPCErrorCode.invalidRequest, message: message)
         case .request(let request):
+            guard !shutdownFlag.isSet else {
+                return request.id.map {
+                    JSONRPC.failure(id: $0, code: JSONRPCErrorCode.serverError, message: "server stopped")
+                }
+            }
             if sessions[context.id] == nil, sessions.count >= Self.maxSessions {
                 pruneIdleSessions()
                 if sessions.count >= Self.maxSessions {
                     let fallback = sessions.min { $0.value.lastSeen < $1.value.lastSeen }?.key
                     if let fallback { sessions.removeValue(forKey: fallback) }
                 }
+                let live = Set(sessions.keys).union(sessions.values.compactMap(\.tokenID))
+                rateLimiters = rateLimiters.filter { live.contains($0.key) }
             }
             var state = sessions[context.id] ?? SessionState()
             if let bound = state.tokenID, let current = context.tokenID, bound != current {
@@ -174,7 +200,7 @@ public actor MCPServerCore {
 
             case "tools/call":
                 guard state.initialized else { return notInitialized(id) }
-                return await handleToolCall(id: id, params: request.params ?? .object([:]), context: context, state: &state)
+                return await handleToolCall(id: id, params: request.params ?? .object([:]), context: context)
 
             case "resources/list":
                 guard state.initialized else { return notInitialized(id) }
@@ -229,8 +255,12 @@ public actor MCPServerCore {
 
     // MARK: Tools
 
-    private func handleToolCall(id: JSONValue, params: JSONValue, context: MCPSessionContext,
-                                state: inout SessionState) async -> JSONValue {
+    /// 按令牌限流：同一个令牌多开几个会话不能换来更多额度。
+    private func allowCall(from context: MCPSessionContext) -> Bool {
+        rateLimiters[context.tokenID ?? context.id, default: MCPRateLimiter()].allow()
+    }
+
+    private func handleToolCall(id: JSONValue, params: JSONValue, context: MCPSessionContext) async -> JSONValue {
         guard let name = params["name"]?.stringValue, !name.isEmpty else {
             return JSONRPC.failure(id: id, code: JSONRPCErrorCode.invalidParams, message: "missing tool name")
         }
@@ -239,6 +269,11 @@ public actor MCPServerCore {
             return JSONRPC.failure(id: id, code: JSONRPCErrorCode.invalidParams, message: "unknown tool: \(name)")
         }
         let definition = tool.definition
+        // 必须在创建审批之前：需要确认的请求同样会占用内存并弹到用户面前。
+        guard allowCall(from: context) else {
+            return rejectOverload(id: id, definition: definition, args: args, context: context,
+                                  message: "rate limited")
+        }
         let decision = MCPPolicy.evaluate(
             toolName: name,
             scope: definition.scope,
@@ -262,6 +297,12 @@ public actor MCPServerCore {
         }
         if decision.requiresApproval {
             pruneExpiredApprovals()
+            let pending = approvals.values.filter { $0.view.status == .pending }
+            let mine = pending.filter { ($0.context.tokenID ?? $0.context.id) == (context.tokenID ?? context.id) }
+            guard pending.count < Self.maxPendingApprovals, mine.count < Self.maxPendingApprovalsPerClient else {
+                return rejectOverload(id: id, definition: definition, args: args, context: context,
+                                      message: "待确认的请求过多，请等用户在 ClashHalo 内处理后再提交")
+            }
             let approval = makeApproval(tool: definition, args: args, context: context, reason: decision.reason)
             approvals[approval.view.id] = approval
             approvalSink?.requestApproval(approval.view)
@@ -280,17 +321,19 @@ public actor MCPServerCore {
                     "expires_at": .string(approval.view.expiresAt)
                 ]))
         }
-        return await executeToolCall(id: id, tool: tool, args: args, context: context, state: &state)
+        return await executeToolCall(id: id, tool: tool, args: args, context: context)
+    }
+
+    private func rejectOverload(id: JSONValue, definition: MCPToolDefinition, args: JSONValue,
+                                context: MCPSessionContext, message: String) -> JSONValue {
+        emitAudit(context: context, method: "tools/call", tool: definition.name, scope: definition.scope.rawValue,
+                  args: MCPRedaction.redactArgs(args), outcome: "rate_limited", detail: message, durationMs: 0)
+        return JSONRPC.failure(id: id, code: JSONRPCErrorCode.serverError, message: message)
     }
 
     private func executeToolCall(id: JSONValue, tool: MCPTool, args: JSONValue,
-                                 context: MCPSessionContext, state: inout SessionState) async -> JSONValue {
+                                 context: MCPSessionContext) async -> JSONValue {
         let name = tool.definition.name
-        guard state.rateLimiter.allow() else {
-            emitAudit(context: context, method: "tools/call", tool: name, scope: tool.definition.scope.rawValue,
-                      args: MCPRedaction.redactArgs(args), outcome: "rate_limited", detail: nil, durationMs: 0)
-            return JSONRPC.failure(id: id, code: JSONRPCErrorCode.serverError, message: "rate limited")
-        }
         let started = Date()
         let result: MCPToolResult
         let scopes = effectiveScopes(for: context)
@@ -388,10 +431,9 @@ public actor MCPServerCore {
         guard let operationID = args["operation_id"]?.stringValue, !operationID.isEmpty else {
             return .error("缺少参数：operation_id")
         }
-        guard let index = operations.firstIndex(where: { $0.id == operationID }) else {
+        guard let original = operations.first(where: { $0.id == operationID }) else {
             return .error("未找到操作记录：\(operationID)")
         }
-        let original = operations[index]
         guard original.reversible, let undo = original.undo else {
             return .error("该操作不可撤销：\(operationID)")
         }
@@ -421,9 +463,12 @@ public actor MCPServerCore {
         let newState = receipt.structured?["state"]?.stringValue ?? "failed"
         if newState == "applied" || newState == "noop" {
             let newID = receipt.structured?["operation_id"]?.stringValue ?? ""
-            operations[index].undone = true
-            operations[index].undoneBy = newID
-            persistOperations()
+            // 重新按 id 查找：等待期间以及上面的 recordWrite 都可能让下标移位。
+            if let index = operations.firstIndex(where: { $0.id == operationID }) {
+                operations[index].undone = true
+                operations[index].undoneBy = newID
+                persistOperations()
+            }
         }
         return receipt
     }
@@ -484,28 +529,33 @@ public actor MCPServerCore {
                               expiresAtEpoch: expires.timeIntervalSince1970)
     }
 
-    private func replaceApproval(_ id: String, view: MCPApprovalView, from record: ApprovalRecord) {
-        approvals[id] = ApprovalRecord(view: view, toolName: record.toolName, args: record.args,
-                                       context: record.context, expiresAtEpoch: record.expiresAtEpoch)
-    }
-
-    @discardableResult
-    private func pruneExpiredApprovals(now: Date = Date()) -> Set<String> {
-        var expired: Set<String> = []
-        for (id, record) in approvals where record.view.status == .pending {
-            if now.timeIntervalSince1970 > record.expiresAtEpoch {
-                var view = record.view
-                view.status = .expired
-                replaceApproval(id, view: view, from: record)
-                expired.insert(id)
-            }
+    private func updateApproval(_ id: String, view: MCPApprovalView) {
+        guard approvals[id] != nil else { return }
+        approvals[id]?.view = view
+        guard view.status != .pending, view.status != .executing else { return }
+        finishedApprovals.append(id)
+        while finishedApprovals.count > Self.maxFinishedApprovals {
+            approvals.removeValue(forKey: finishedApprovals.removeFirst())
         }
-        return expired
     }
 
-    /// Prune expired approvals from an external timer (UI sync).
+    private func pruneExpiredApprovals(now: Date = Date()) {
+        let expired = approvals.filter {
+            $0.value.view.status == .pending && now.timeIntervalSince1970 > $0.value.expiresAtEpoch
+        }
+        for (id, record) in expired.sorted(by: { $0.value.expiresAtEpoch < $1.value.expiresAtEpoch }) {
+            var view = record.view
+            view.status = .expired
+            unreportedExpirations.insert(id)
+            updateApproval(id, view: view)
+        }
+    }
+
+    /// 供界面定时调用。返回上次调用以来过期的审批，包括由其他请求顺带清理掉的。
     public func expireStaleApprovals() -> Set<String> {
         pruneExpiredApprovals()
+        defer { unreportedExpirations.removeAll() }
+        return unreportedExpirations
     }
 
     private static func loadOperations(from url: URL?, cap: Int) -> [MCPOperationRecord] {
@@ -535,15 +585,16 @@ public actor MCPServerCore {
     /// Approval executes the stored tool call exactly once and records a
     /// normal operation receipt.
     public func resolveApproval(id: String, approved: Bool) async -> MCPApprovalView? {
+        guard !shutdownFlag.isSet else { return nil }
         pruneExpiredApprovals()
+        unreportedExpirations.remove(id)
         guard let record = approvals[id] else { return nil }
         guard record.view.status == .pending else { return record.view }
 
         if !approved {
             var view = record.view
             view.status = .denied
-            approvals[id] = ApprovalRecord(view: view, toolName: record.toolName, args: record.args,
-                                           context: record.context, expiresAtEpoch: record.expiresAtEpoch)
+            updateApproval(id, view: view)
             let scope = catalog.byName[record.toolName]?.definition.scope.rawValue ?? MCPScope.operate.rawValue
             emitAudit(context: record.context, method: "approvals/resolve", tool: record.toolName,
                       scope: scope, args: MCPRedaction.redactArgs(record.args),
@@ -555,8 +606,7 @@ public actor MCPServerCore {
             var view = record.view
             view.status = .failed
             view.error = "工具已不存在：\(record.toolName)"
-            approvals[id] = ApprovalRecord(view: view, toolName: record.toolName, args: record.args,
-                                           context: record.context, expiresAtEpoch: record.expiresAtEpoch)
+            updateApproval(id, view: view)
             return view
         }
 
@@ -568,8 +618,7 @@ public actor MCPServerCore {
             var view = record.view
             view.status = .denied
             view.error = "令牌已被撤销或不再具备 \(currentTool.definition.scope.rawValue) 权限"
-            approvals[id] = ApprovalRecord(view: view, toolName: record.toolName, args: record.args,
-                                           context: record.context, expiresAtEpoch: record.expiresAtEpoch)
+            updateApproval(id, view: view)
             emitAudit(context: record.context, method: "approvals/resolve", tool: record.toolName,
                       scope: currentTool.definition.scope.rawValue, args: MCPRedaction.redactArgs(record.args),
                       outcome: "denied", detail: view.error, durationMs: 0)
@@ -581,21 +630,17 @@ public actor MCPServerCore {
         // running the side-effecting tool twice.
         var executingView = record.view
         executingView.status = .executing
-        approvals[id] = ApprovalRecord(view: executingView, toolName: record.toolName, args: record.args,
-                                       context: record.context, expiresAtEpoch: record.expiresAtEpoch)
+        updateApproval(id, view: executingView)
 
         guard let tool = catalog.byName[record.toolName] else {
             return executingView
         }
 
-        var tempState = SessionState()
-        tempState.initialized = true
         let response = await executeToolCall(
             id: .string("approval"),
             tool: tool,
             args: record.args,
-            context: record.context,
-            state: &tempState)
+            context: record.context)
         let result = response["result"]
         let isError = result?["isError"]?.boolValue ?? false
         let structured = result?["structuredContent"]
@@ -610,8 +655,7 @@ public actor MCPServerCore {
         }
         view.operationID = structured?["operation_id"]?.stringValue
         view.result = structured
-        approvals[id] = ApprovalRecord(view: view, toolName: record.toolName, args: record.args,
-                                       context: record.context, expiresAtEpoch: record.expiresAtEpoch)
+        updateApproval(id, view: view)
         emitAudit(context: record.context, method: "approvals/resolve", tool: record.toolName,
                   scope: tool.definition.scope.rawValue, args: MCPRedaction.redactArgs(record.args),
                   outcome: view.status == .executed ? "executed" : "failed",

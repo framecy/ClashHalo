@@ -542,10 +542,15 @@ extension AppModel {
         guard action == "add" || action == "remove" else {
             return mcpWritePayload(state: "failed", error: "action 只能是 add 或 remove")
         }
+        let rule = rule.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard YamlRuleASTEngine.isSingleLine(rule) else {
+            return mcpWritePayload(state: "failed", error: "一次只能提交一条规则，规则内不能包含换行")
+        }
         guard let node = YamlRuleASTEngine.parseLine(rule) else {
             return mcpWritePayload(state: "failed", error: "无法解析规则行（需要含 - 前缀，例如 - DOMAIN-SUFFIX,example.com,Proxy）")
         }
         let path = engine.configFilePath
+        let profileID = store.activeID
         guard let original = try? String(contentsOfFile: path, encoding: .utf8) else {
             return mcpWritePayload(state: "failed", error: "读取 config.yaml 失败")
         }
@@ -578,11 +583,12 @@ extension AppModel {
             }
             next = removal.yaml
             let inverseItems = removal.removed.map {
-                JSONValue.object(["line_index": .int(Int64($0.lineIndex)), "text": .string($0.text)])
+                JSONValue.object(["line_index": .int(Int64($0.lineIndex)), "text": .string($0.text),
+                                  "previous": $0.previous.map { .string($0) } ?? .null,
+                                  "next": $0.next.map { .string($0) } ?? .null])
             }
-            let ok = await applyMCPRuleYAML(original: original, next: next)
-            guard ok else {
-                return mcpWritePayload(state: "failed", error: "规则保存或重载失败（已回滚）")
+            if let error = await applyMCPRuleYAML(original: original, next: next) {
+                return mcpWritePayload(state: "failed", error: error)
             }
             return mcpWritePayload(
                 state: "applied",
@@ -597,11 +603,12 @@ extension AppModel {
                          "removed_lines": .int(Int64(removal.removed.count))],
                 undo: [
                     "kind": .string("restore_rules"),
+                    "profile_id": .string(profileID),
                     "lines": .array(inverseItems)
                 ])
         }
-        guard await applyMCPRuleYAML(original: original, next: next) else {
-            return mcpWritePayload(state: "failed", error: "规则保存或重载失败（已回滚）")
+        if let error = await applyMCPRuleYAML(original: original, next: next) {
+            return mcpWritePayload(state: "failed", error: error)
         }
         return mcpWritePayload(
             state: "applied",
@@ -614,16 +621,26 @@ extension AppModel {
             result: ["action": .string(action), "rule": .string(rule)],
             undo: [
                 "kind": .string("apply_rule_change"),
+                "profile_id": .string(profileID),
                 "action": .string("remove"),
                 "rule": .string(YamlRuleASTEngine.serialize(node: node))
             ])
     }
 
-    private func applyMCPRuleYAML(original: String, next: String) async -> Bool {
+    /// 写入并重载；成功返回 nil，失败返回原因。
+    ///
+    /// 等待内核空闲最长 60 秒，期间配置可能被切换或编辑，写入前必须确认文件
+    /// 仍是当初读到的内容，否则会用旧内容覆盖新配置。
+    private func applyMCPRuleYAML(original: String, next: String) async -> String? {
         let path = engine.configFilePath
         let before = ConfigWriteAudit.flattenedScalars(in: original)
         let after = ConfigWriteAudit.flattenedScalars(in: next)
+        var changedMeanwhile = false
         let save: () -> Bool = {
+            guard (try? String(contentsOfFile: path, encoding: .utf8)) == original else {
+                changedMeanwhile = true
+                return false
+            }
             do {
                 try next.write(toFile: path, atomically: true, encoding: .utf8)
                 try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
@@ -637,13 +654,17 @@ extension AppModel {
         let ok = await awaitEngineIdle("MCP 修改规则") { () -> Bool in
             await self.applyRuleEditorSaveAsync(save: save)
         }
-        return ok ?? false
+        if changedMeanwhile { return "等待期间配置已被其他操作修改，未写入，请重试" }
+        guard let ok else { return "等待内核空闲超时，未写入规则" }
+        return ok ? nil : "规则保存或重载失败（已回滚）"
     }
 
     private func mcpRestoreRemovedRules(_ lines: JSONValue) async -> JSONValue {
         let items = (lines.arrayValue ?? []).compactMap { item -> YamlRuleASTEngine.RemovedRuleLine? in
             guard let idx = item["line_index"]?.intValue, let text = item["text"]?.stringValue else { return nil }
-            return YamlRuleASTEngine.RemovedRuleLine(lineIndex: idx, text: text)
+            return YamlRuleASTEngine.RemovedRuleLine(lineIndex: idx, text: text,
+                                                     previous: item["previous"]?.stringValue,
+                                                     next: item["next"]?.stringValue)
         }
         guard !items.isEmpty else {
             return mcpWritePayload(state: "failed", error: "撤销参数缺少被删规则行")
@@ -652,16 +673,19 @@ extension AppModel {
         guard let original = try? String(contentsOfFile: path, encoding: .utf8) else {
             return mcpWritePayload(state: "failed", error: "读取 config.yaml 失败")
         }
-        let next = YamlRuleASTEngine.restoreRemovedRuleLines(items, into: original)
+        guard let next = YamlRuleASTEngine.restoreRemovedRuleLines(items, into: original) else {
+            return mcpWritePayload(state: "failed", error: "当前配置没有可写入的规则列表，未恢复")
+        }
         guard next != original else {
             return mcpWritePayload(state: "noop", verified: ["rules_count": .int(Int64(rules.count))])
         }
-        let ok = await applyMCPRuleYAML(original: original, next: next)
+        let error = await applyMCPRuleYAML(original: original, next: next)
+        let ok = error == nil
         return mcpWritePayload(
             state: ok ? "applied" : "failed",
             verified: ["restored_lines": .int(Int64(items.count)), "rules_count": .int(Int64(rules.count))],
             result: ["restored": .bool(ok)],
-            error: ok ? nil : "规则恢复或重载失败（已回滚）")
+            error: error)
     }
 
     // MARK: Privileged operations (P2)
@@ -1122,6 +1146,11 @@ extension AppModel {
         guard let kind = descriptor["kind"]?.stringValue else {
             return mcpWritePayload(state: "failed", error: "撤销描述缺少 kind")
         }
+        // 规则属于当时那份配置；切换配置后撤销会改错文件。
+        if let profileID = descriptor["profile_id"]?.stringValue,
+           kind == "apply_rule_change" || kind == "restore_rules", profileID != store.activeID {
+            return mcpWritePayload(state: "failed", error: "这次修改属于另一份配置，请先切换回去再撤销")
+        }
         switch kind {
         case "select_proxy":
             guard let group = descriptor["group"]?.stringValue,
@@ -1482,7 +1511,8 @@ final class MCPAppFacade: MCPDataProvider, @unchecked Sendable {
     func validateRule(rule: String) async -> JSONValue {
         await MainActor.run {
             let m = AppModel.shared
-            guard let node = YamlRuleASTEngine.parseLine(rule) else {
+            let rule = rule.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard YamlRuleASTEngine.isSingleLine(rule), let node = YamlRuleASTEngine.parseLine(rule) else {
                 return .object([
                     "valid": .bool(false),
                     "parsed": .bool(false),

@@ -422,6 +422,51 @@ do {
     http.stop()
 }
 
+print("── 停止时断开已有连接 ──")
+do {
+    let path = tmpDir + "/stop.sock"
+    let uds = MCPUDSServer(path: path, core: core)
+    try uds.start()
+    let fd = connectUnix(path)
+    check(fd >= 0, "停止前可连接")
+    var tv = timeval(tv_sec: 3, tv_usec: 0)
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+    _ = writeAll(fd, Data("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n".utf8))
+    var buf = [UInt8](repeating: 0, count: 4096)
+    check(buf.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) } > 0, "停止前正常应答")
+    uds.stop()
+    _ = writeAll(fd, Data("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n".utf8))
+    checkEq(buf.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }, 0, "停止后已连接的客户端被断开")
+    close(fd)
+
+    try uds.start()
+    let again = connectUnix(path)
+    check(again >= 0, "同一监听器可以重新启动")
+    if again >= 0 { close(again) }
+    uds.stop()
+
+    let idle = MCPConnectionRegistry()
+    check(!idle.add(999), "停止状态不接受新连接")
+}
+
+print("── 审计日志大小上限 ──")
+do {
+    let path = tmpDir + "/audit.jsonl"
+    let sink = MCPFileAuditSink(path: path, maxBytes: 2000)
+    for i in 0..<60 {
+        sink.record(MCPAuditEntry(session: "s", transport: "uds", client: nil, remote: false, method: "tools/call",
+                                  tool: "get_status", scope: "observe", args: "\(i)", outcome: "ok", detail: nil, durationMs: 0))
+    }
+    sink.flush()
+    func size(_ p: String) -> Int { ((try? FileManager.default.attributesOfItem(atPath: p))?[.size] as? NSNumber)?.intValue ?? -1 }
+    check(size(path) > 0 && size(path) <= 2000, "当前日志不超过上限（\(size(path)) 字节）")
+    check(size(path + ".1") > 0 && size(path + ".1") <= 2000, "只保留一份旧日志")
+    let last = (try? String(contentsOfFile: path, encoding: .utf8))?.split(separator: "\n").last.flatMap { json(String($0)) }
+    checkEq(last?["args"]?.stringValue, "59", "最新一条仍在当前日志")
+    let perms = ((try? FileManager.default.attributesOfItem(atPath: path))?[.posixPermissions] as? NSNumber)?.intValue ?? 0
+    checkEq(perms & 0o777, 0o600, "轮换后的日志仍为 0600")
+}
+
 try? FileManager.default.removeItem(atPath: tmpDir)
 
 print("")

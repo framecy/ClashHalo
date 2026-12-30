@@ -885,6 +885,130 @@ do {
     checkEq(noVer?["error"]?["code"]?.intValue, JSONRPCErrorCode.invalidRequest, "缺 jsonrpc 字段判 invalidRequest")
 }
 
+print("── 18. 撤销定位 / 停止 / 审批上限 ──")
+do {
+    let initLine = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\"}}"
+    func makeCore(_ policy: MCPWritePolicy, provider: FakeProvider = FakeProvider(), ttl: TimeInterval = 300) -> MCPServerCore {
+        MCPServerCore(catalog: MCPToolCatalog.default(), provider: provider,
+                      serverInfo: MCPServerInfo(version: "test"),
+                      writePolicyBox: MCPWritePolicyBox(policy), approvalTTL: ttl)
+    }
+    func uds(_ id: String) -> MCPSessionContext {
+        MCPSessionContext(id: id, transport: "uds", scopes: [.observe, .simulate, .operate], isRemote: false)
+    }
+    func http(_ id: String, token: String) -> MCPSessionContext {
+        MCPSessionContext(id: id, transport: "http", tokenID: token, scopes: [.observe, .simulate, .operate], isRemote: false)
+    }
+    let select = "{\"group\":\"G\",\"name\":\"N\"}"
+
+    // 记录满 200 条后撤销最早一条
+    let provider = FakeProvider()
+    let full = makeCore(.trusted, provider: provider)
+    var ids: [String] = []
+    for c in 0..<20 {
+        let ctx = uds("fill-\(c)")
+        _ = await full.handle(initLine, context: ctx)
+        for i in 0..<10 {
+            let r = decodeResponse(await full.handle(toolCallLine(i, "select_proxy", select), context: ctx))
+            ids.append(r?["result"]?["structuredContent"]?["operation_id"]?.stringValue ?? "")
+        }
+    }
+    checkEq(Set(ids).count, 200, "记录写满 200 条")
+    let undoCtx = uds("undo")
+    _ = await full.handle(initLine, context: undoCtx)
+    let target = ids[1]
+    let undoLine = toolCallLine(2, "revert_operation", "{\"operation_id\":\"\(target)\"}")
+    let undone = decodeResponse(await full.handle(undoLine, context: undoCtx))
+    checkEq(undone?["result"]?["structuredContent"]?["state"]?.stringValue, "applied", "撤销成功")
+    func isUndone(_ id: String) async -> Bool? {
+        decodeResponse(await full.handle(toolCallLine(3, "get_operation", "{\"operation_id\":\"\(id)\"}"), context: undoCtx))?["result"]?["structuredContent"]?["undone"]?.boolValue
+    }
+    checkEq(await isUndone(target), true, "已撤销标记落在被撤销的那条上")
+    checkEq(await isUndone(ids[2]), false, "相邻记录不受影响")
+    let undosBefore = provider.undoLog().count
+    _ = await full.handle(undoLine, context: undoCtx)
+    checkEq(provider.undoLog().count, undosBefore, "同一操作不会被撤销两次")
+
+    // 停止
+    let stopping = makeCore(.confirm)
+    let stopCtx = uds("stop")
+    _ = await stopping.handle(initLine, context: stopCtx)
+    let need = decodeResponse(await stopping.handle(toolCallLine(2, "select_proxy", select), context: stopCtx))
+    let pendingID = need?["error"]?["data"]?["approval_id"]?.stringValue ?? ""
+    check(!pendingID.isEmpty, "停止前有一条待确认")
+    stopping.shutdown()
+    let late = decodeResponse(await stopping.handle(toolCallLine(3, "get_status"), context: stopCtx))
+    checkEq(late?["error"]?["code"]?.intValue, JSONRPCErrorCode.serverError, "停止后不再执行请求")
+    check(await stopping.resolveApproval(id: pendingID, approved: true) == nil, "停止后不再执行审批")
+
+    // 单个客户端的待确认上限，处理一条后恢复
+    let capped = makeCore(.confirm)
+    let capCtx = uds("cap")
+    _ = await capped.handle(initLine, context: capCtx)
+    var approvals: [String] = []
+    for i in 0..<15 {
+        let r = decodeResponse(await capped.handle(toolCallLine(i, "select_proxy", select), context: capCtx))
+        if let id = r?["error"]?["data"]?["approval_id"]?.stringValue { approvals.append(id) }
+    }
+    checkEq(approvals.count, MCPServerCore.maxPendingApprovalsPerClient, "单个客户端的待确认请求有上限")
+    _ = await capped.resolveApproval(id: approvals[0], approved: false)
+    let again = decodeResponse(await capped.handle(toolCallLine(99, "select_proxy", select), context: capCtx))
+    checkEq(again?["error"]?["code"]?.intValue, JSONRPCErrorCode.approvalRequired, "处理一条后可以继续提交")
+
+    // 全部客户端合计上限
+    let global = makeCore(.confirm)
+    var total = 0
+    for c in 0..<8 {
+        let ctx = uds("g-\(c)")
+        _ = await global.handle(initLine, context: ctx)
+        for i in 0..<10 {
+            let r = decodeResponse(await global.handle(toolCallLine(i, "select_proxy", select), context: ctx))
+            if r?["error"]?["code"]?.intValue == JSONRPCErrorCode.approvalRequired { total += 1 }
+        }
+    }
+    checkEq(total, MCPServerCore.maxPendingApprovals, "所有客户端合计的待确认请求有上限")
+
+    // 需要确认的请求也受限流；同一令牌换会话不重置额度
+    let limited = makeCore(.confirm)
+    var refused = 0
+    for c in 0..<3 {
+        let ctx = http("s-\(c)", token: "tok")
+        _ = await limited.handle(initLine, context: ctx)
+        for i in 0..<12 {
+            let r = decodeResponse(await limited.handle(toolCallLine(i, "get_status"), context: ctx))
+            if r?["error"]?["message"]?.stringValue == "rate limited" { refused += 1 }
+        }
+    }
+    check(refused >= 10, "同一令牌多开会话共用限流额度（拒绝 \(refused) 次）")
+
+    // 已处理的审批只保留最近一批
+    let finished = makeCore(.confirm)
+    var done: [String] = []
+    for c in 0..<11 {
+        let ctx = uds("f-\(c)")
+        _ = await finished.handle(initLine, context: ctx)
+        for i in 0..<10 {
+            let r = decodeResponse(await finished.handle(toolCallLine(i, "select_proxy", select), context: ctx))
+            let id = r?["error"]?["data"]?["approval_id"]?.stringValue ?? ""
+            _ = await finished.resolveApproval(id: id, approved: false)
+            done.append(id)
+        }
+    }
+    check(await finished.resolveApproval(id: done[0], approved: true) == nil, "最早处理完的审批被清理")
+    checkEq(await finished.resolveApproval(id: done[109], approved: true)?.status, .denied, "最近处理完的仍可查询")
+
+    // 其他请求先清理掉的过期审批，界面仍会收到通知
+    let expiring = makeCore(.confirm, ttl: 0.1)
+    let expCtx = uds("exp")
+    _ = await expiring.handle(initLine, context: expCtx)
+    let soon = decodeResponse(await expiring.handle(toolCallLine(2, "select_proxy", select), context: expCtx))
+    let soonID = soon?["error"]?["data"]?["approval_id"]?.stringValue ?? ""
+    try? await Task.sleep(nanoseconds: 200_000_000)
+    _ = await expiring.handle(toolCallLine(3, "get_approval", "{\"approval_id\":\"\(soonID)\"}"), context: expCtx)
+    check(await expiring.expireStaleApprovals().contains(soonID), "被查询顺带清理的过期审批仍会通知界面")
+    check(await expiring.expireStaleApprovals().isEmpty, "过期只通知一次")
+}
+
 print("")
 if failed == 0 {
     print("全部通过（\(total) 项断言）")
